@@ -10,6 +10,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 mantle-engine = { path = "../mantle-engine" }
+mantle-renderer = { path = "../mantle-renderer" }
 rustscript-compiler = { path = "../rustscript-compiler" }
 rustscript-vm = { path = "../rustscript-vm" }
 serde_json = "1"

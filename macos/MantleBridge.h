@@ -1,6 +1,7 @@
 #ifndef MANTLE_BRIDGE_H
 #define MANTLE_BRIDGE_H
 #include <stdint.h>
+#include "MantleRenderer.h"
 /* Trusted native embedding only: serialize all calls for one handle on its
  * creating thread. Inputs are NUL-terminated UTF-8, valid for the call.
  * Measurement callbacks must not reenter or destroy the handle.

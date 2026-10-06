@@ -8,7 +8,8 @@ product; STATUS.md distinguishes implemented code from future work.
 Build a lightweight Rustscript-first browser for macOS, iPhone and iPad. The
 user has approved a new engine that owns a small HTML/CSS subset and runs a
 strict TypeScript-like language compiled to typed register bytecode in Rust.
-Use native platform rendering/input and small independent parser/layout crates.
+Use `wgpu` for page painting, native platform input/shaping services and small
+independent parser/layout crates.
 See [LIGHTWEIGHT_ENGINE.md](LIGHTWEIGHT_ENGINE.md) for the current implementation
 contract and [RUSTSCRIPT.md](RUSTSCRIPT.md) for the language.
 
@@ -44,13 +45,29 @@ The active architecture is the new Mantle engine:
 | Rust document engine | Bounded HTML/CSS parsing, DOM, cascade, block/flex layout and display list |
 | Rustscript compiler/VM | Typed bytecode, document-owned tasks, bounded host calls and cancellation |
 | Rust native embedding | Typed document UI/events and trusted C ABI to the platform shell |
-| Apple platform layer | Window/navigation, HTTPS loading, CoreText/CoreGraphics, native text input and accessibility |
+| Rust renderer | wgpu 29.0.4/Metal, ordered page quads, bounded textures, surface recovery and GPU readback |
+| Apple platform layer | Window/navigation, HTTPS loading, CoreText shaping/glyph rasterization, nonpainting input responders and accessibility |
 
 The first scope is one macOS window with HTTPS/bundled documents, counter/form/
 scroll fixtures, system fonts and PNGs. Browser dependencies and supported
 features stay explicit. The JavaScript translation bridge may later target the
 typed compiler boundary, with semantic differential tests and explicit rejection
 of unsupported behavior. It is not a substitute for implementing missing web APIs.
+
+All page pixels, including editable text, selection and caret, pass through the
+GPU renderer. AppKit retains native browser chrome and scrolling services. Swift
+owns a viewport-sized `CAMetalLayer`; Rust owns the renderer and its bounded
+resources through a trusted native ABI. Layout and VM execution stay on the CPU.
+The current text cache uses raster coverage and color glyphs; SDF/MSDF and
+gradient/image-filled text remain future work. The proposed MSDF prewarm covers
+available characters in U+0000–U+07FF, excluding controls and missing glyphs,
+deduplicating glyphs and retaining on-demand fallback for other shaped runs.
+No raster-cache prewarm is implemented.
+
+GPU readback and offscreen Metal checks do not establish visible surface
+presentation, physical input quality or browser-exposed WebGPU. Keep their
+results separate in STATUS.md, including locked-session validation blockers
+and the deferred Rustscript timeout reported from interactive use.
 
 Use Swift/Apple frameworks where they directly provide the required service.
 The browser, WALA and authentication repositories remain separate. Preserve the

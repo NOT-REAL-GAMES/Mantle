@@ -5,7 +5,8 @@ TypeScript-like language compiled to typed bytecode and executed by a stackless
 Rust VM.
 
 The current macOS prototype has its own bounded HTML/CSS document engine,
-block/flex layout, native text input and document-owned scripting. It supports
+block/flex layout, `wgpu` page rendering, native input integration and
+document-owned scripting. It supports
 an explicit subset of the web platform. General website compatibility, the
 JavaScript-to-Rustscript translation bridge and iOS support are future work.
 
@@ -39,7 +40,7 @@ open artifacts/Mantle.app
 ```
 
 The window provides an address bar, back/forward/reload, root scrolling, buttons
-and native text fields. It accepts HTTPS and bundled fixture URLs. The default
+and editable text. It accepts HTTPS and bundled fixture URLs. The default
 counter page runs Rustscript directly in its document VM; the form demonstrates
 input events, Unicode text and document mutation.
 
@@ -51,18 +52,27 @@ The HTML/CSS subset, resource limits and native embedding contract are documente
 in [LIGHTWEIGHT_ENGINE.md](docs/LIGHTWEIGHT_ENGINE.md). This is a feasibility
 prototype, not a general-purpose or security-hardened browser.
 
-## Rendering direction
+## Rendering
 
-The next renderer is planned around `wgpu` for all page painting, with an
-SDF-family glyph cache and MSDF under consideration for preserving sharp corners.
-HTML/CSS layout and Rustscript execution stay on the CPU. Platform integration
-continues to provide windowing, text shaping, input methods and accessibility.
+All page pixels go through **wgpu 29.0.4 with the Metal backend**: boxes, borders,
+PNGs, text, buttons, input selection, composition underlines and caret. The GPU
+surface is viewport-sized. Layout and Rustscript stay on the CPU; AppKit provides
+window chrome, scrolling, event routing, input methods and accessibility.
 
-The current measured prototype uses CoreGraphics/CoreText and native AppKit
-controls; the GPU migration has not been implemented yet. Gradient-filled and
-image-filled text using `background-clip: text` are the planned text-rendering
-acceptance cases. They are not supported by the current painter. The new backend
-will be compared against the recorded size, memory, startup and idle CPU baseline.
+CoreText shapes text using system fonts and rasterizes glyphs into bounded
+coverage/color atlases. Page controls are nonpainting responders, including a
+custom `NSTextInputClient`; they do not put native control pixels above the GPU
+surface. Drawing responds to invalidation, and caret blinking does not advance
+the VM. Renderer failures are reported in the browser chrome.
+
+SDF/MSDF text and gradient/image fills using `background-clip: text` remain the
+next milestone. The current raster cache fills on demand; it does not prewarm
+characters. The proposed MSDF cache will prewarm available printable characters
+in U+0000–U+07FF, deduplicate glyphs, and fill additional shaped glyphs on demand.
+The `text-fill` fixture supplies the future filled-text acceptance cases.
+The installed application target is **64 MiB**.
+See [STATUS.md](docs/STATUS.md) for measurements and separate offscreen GPU,
+visible-window and physical-interaction results.
 
 ## Rustscript
 
@@ -89,14 +99,26 @@ node scripts/check.mjs
 MANTLE_REPORT_DIR="$PWD/artifacts/mantle-native-ui" \
   artifacts/Mantle.app/Contents/MacOS/Mantle --self-test
 node scripts/measure-mantle.mjs
+# GPU verification without presenting a native window:
+MANTLE_REPORT_DIR="$PWD/artifacts/mantle-offscreen" \
+  artifacts/Mantle.app/Contents/MacOS/Mantle --offscreen-test
+node scripts/measure-mantle.mjs --offscreen
 ```
 
 The portable runner checks Rust tests, formatting, Clippy, Node tests and the
-preserved standalone WASM/native diagnostic probe. The native self-test records
-AppKit actions and screenshots in the displayed window; inspect its JSON results.
+preserved standalone WASM/native diagnostic probe. The native self-test exercises
+programmatic AppKit actions and captures page pixels through GPU readback;
+inspect its JSON results. The `gpu` fixture covers raster text, clipping, borders,
+images and editable text. Offscreen mode uses real Metal at 2× by default, but
+does not verify `CAMetalLayer` presentation, visible-window performance or human
+keyboard/IME interactions. The locked-session validation blocker and the
+previously observed Rustscript timeout remain recorded in STATUS.md; passing
+immediate input tests does not resolve that timeout.
+
 The measurement runner records ten fresh launches plus separate 30-second blank
-and counter idle samples. Builds, recordings, screenshots and local reports stay
-outside Git under ignored `target/` and `artifacts/` directories.
+and counter idle samples, with VM frame counts and GPU resource/submission
+statistics. Builds, captures and local reports stay outside Git under ignored
+`target/` and `artifacts/` directories.
 
 The standalone WASM probe is separate research; it does not establish native
 calls from a browser page's WASM runtime. Camera, tracking, video recording,
@@ -106,6 +128,7 @@ physical-device support and worldwide iOS distribution remain unverified gates.
 
 - `crates/mantle-engine`: HTML/CSS document, cascade, block/flex layout and display list.
 - `crates/mantle-native`: document-owned Rustscript UI/event host and trusted C boundary.
+- `crates/mantle-renderer`: ordered Metal page rendering, bounded GPU resources and trusted native renderer ABI.
 - `crates/rustscript-compiler`: bounded parsing, type checking and bytecode compilation.
 - `crates/rustscript-vm`: verified bytecode, tracing heap, cooperative tasks and limits.
 - `crates/rustscript-cli`: language checking, execution and benchmark entry point.

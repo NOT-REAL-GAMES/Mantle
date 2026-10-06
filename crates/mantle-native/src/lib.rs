@@ -1,6 +1,7 @@
 //! Document-owned Rustscript runtime. The C ABI is a trusted native embedding
 //! boundary, never a guest FFI. All calls for one handle must stay on one thread.
 use mantle_engine::{Document, TextMeasurer};
+pub use mantle_renderer::*;
 use rustscript_compiler::compile_with_hosts;
 use rustscript_vm::bytecode::{HostSignature, Type, standard_hosts};
 use rustscript_vm::{CompletionId, Host, HostResult, HostValue, Limits, StandardHost, Step, Vm};

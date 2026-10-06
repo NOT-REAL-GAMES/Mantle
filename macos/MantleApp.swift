@@ -17,7 +17,7 @@ private func sourceText(_ data: Data) -> String? {
     return text
 }
 
-private struct PaintItem: Decodable {
+struct PaintItem: Decodable {
     let id: UInt64
     let kind: String
     let x, y, width, height: Double
@@ -33,7 +33,7 @@ private struct PaintItem: Decodable {
         return NSRect(x: clip[0], y: clip[1], width: max(0, clip[2]), height: max(0, clip[3]))
     }
 }
-private struct Scene: Decodable {
+struct Scene: Decodable {
     let title, url: String
     let width, height, contentHeight: Double
     let items: [PaintItem]
@@ -56,14 +56,14 @@ private func decoded<T: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?) -> T
     decoder.keyDecodingStrategy = .convertFromSnakeCase
     return try? decoder.decode(T.self, from: data)
 }
-private func font(_ size: CGFloat, _ bold: Bool) -> NSFont {
+func font(_ size: CGFloat, _ bold: Bool) -> NSFont {
     NSFont.systemFont(ofSize: max(1, size), weight: bold ? .semibold : .regular)
 }
-private func color(_ components: [Double]) -> NSColor {
+func color(_ components: [Double]) -> NSColor {
     guard components.count == 4 else { return .clear }
     return NSColor(srgbRed: components[0], green: components[1], blue: components[2], alpha: components[3])
 }
-private func textAttributes(_ size: CGFloat, _ bold: Bool, _ foreground: NSColor = .labelColor) -> [NSAttributedString.Key: Any] {
+func textAttributes(_ size: CGFloat, _ bold: Bool, _ foreground: NSColor = .labelColor) -> [NSAttributedString.Key: Any] {
     [.font: font(size, bold), .foregroundColor: foreground]
 }
 
@@ -147,9 +147,6 @@ private final class ResourceFetch: NSObject, URLSessionDataDelegate {
     }
 }
 
-private final class ControlClip: NSView {
-    override var isFlipped: Bool { true }
-}
 private final class WindowContent: NSView {
     override var isOpaque: Bool { true }
     override func draw(_ dirtyRect: NSRect) {
@@ -157,186 +154,7 @@ private final class WindowContent: NSView {
         dirtyRect.fill()
     }
 }
-private final class Canvas: NSView, NSTextFieldDelegate {
-    weak var browser: Browser?
-    var scene: Scene?
-    var images: [String: NSImage] = [:]
-    private(set) var controls: [UInt64: NSControl] = [:]
-    private var wrappers: [UInt64: ControlClip] = [:]
-    private var itemsByID: [UInt64: PaintItem] = [:]
-    private var acceptedInput: [UInt64: String] = [:]
-    override var isFlipped: Bool { true }
-    override var isOpaque: Bool { true }
-
-    func clear() {
-        window?.makeFirstResponder(nil)
-        controls.removeAll()
-        for wrapper in wrappers.values { wrapper.removeFromSuperview() }
-        wrappers.removeAll()
-        itemsByID.removeAll()
-        acceptedInput.removeAll()
-        scene = nil
-        images.removeAll()
-        needsDisplay = true
-    }
-
-    func install(_ scene: Scene, viewport: NSSize) {
-        self.scene = scene
-        frame.size = NSSize(width: max(1, viewport.width), height: max(viewport.height, CGFloat(scene.contentHeight)))
-        itemsByID = Dictionary(uniqueKeysWithValues: scene.items.filter { ["button", "link", "input"].contains($0.kind) }.map { ($0.id, $0) })
-        for (id, control) in controls where itemsByID[id] == nil {
-            control.removeFromSuperview()
-            wrappers.removeValue(forKey: id)?.removeFromSuperview()
-            controls.removeValue(forKey: id)
-        }
-        for item in scene.items where ["button", "link", "input"].contains(item.kind) {
-            let control: NSControl
-            if let existing = controls[item.id], (item.kind == "input") == (existing is NSTextField) {
-                control = existing
-            } else {
-                controls[item.id]?.removeFromSuperview()
-                if item.kind == "input" {
-                    let field = NSTextField()
-                    field.delegate = self
-                    field.isEditable = true
-                    field.isSelectable = true
-                    field.bezelStyle = .roundedBezel
-                    field.setAccessibilityRole(.textField)
-                    control = field
-                } else {
-                    let button = NSButton()
-                    button.target = self
-                    button.action = #selector(activate(_:))
-                    button.bezelStyle = .rounded
-                    // The document's CSS paints the box; AppKit retains native
-                    // activation, keyboard focus and accessibility for the title.
-                    button.isBordered = false
-                    button.setAccessibilityRole(item.kind == "link" ? .link : .button)
-                    control = button
-                }
-                control.identifier = NSUserInterfaceItemIdentifier(String(item.id))
-                controls[item.id] = control
-                let wrapper = wrappers[item.id] ?? ControlClip()
-                wrapper.clipsToBounds = true
-                wrappers[item.id] = wrapper
-                if wrapper.superview == nil { addSubview(wrapper) }
-                wrapper.addSubview(control)
-            }
-            let visible = item.clippingRect.map { item.rect.intersection($0) } ?? item.rect
-            let rectangle = visible.isEmpty || visible.isNull ? NSRect(origin: item.rect.origin, size: .zero) : visible
-            wrappers[item.id]?.frame = rectangle
-            wrappers[item.id]?.isHidden = rectangle.isEmpty
-            control.frame = NSRect(x: item.x - rectangle.minX, y: item.y - rectangle.minY, width: max(0, item.width), height: max(0, item.height))
-            control.font = font(CGFloat(item.fontSize), item.bold)
-            if let field = control as? NSTextField {
-                // Preserve composition; ordinary model changes still update a
-                // focused editor while retaining the selection when possible.
-                if let editor = field.currentEditor() as? NSTextView {
-                    if !editor.hasMarkedText(), editor.string != item.text {
-                        let selection = editor.selectedRange()
-                        editor.string = item.text
-                        let length = item.text.utf16.count
-                        let location = min(selection.location, length)
-                        editor.setSelectedRange(NSRange(location: location, length: min(selection.length, length - location)))
-                        field.stringValue = item.text
-                    }
-                } else { field.stringValue = item.text }
-                field.textColor = color(item.color)
-                field.backgroundColor = color(item.background)
-                acceptedInput[item.id] = item.text
-                field.setAccessibilityLabel(item.label ?? "Text input")
-            } else if let button = control as? NSButton {
-                button.title = item.text
-                button.contentTintColor = color(item.color)
-                button.bezelColor = (item.background.last ?? 0) > 0 ? color(item.background) : nil
-                button.alignment = item.kind == "link" ? .left : .center
-                button.setAccessibilityLabel(item.label ?? item.text)
-            }
-        }
-        setAccessibilityRole(.group)
-        setAccessibilityLabel(scene.title.isEmpty ? "Document" : scene.title)
-        let accessibilityItems: [Any] = scene.items.compactMap { item -> Any? in
-            if let control = controls[item.id], ["button", "link", "input"].contains(item.kind) { return control }
-            guard item.kind == "text", !item.text.isEmpty else { return nil }
-            let element = NSAccessibilityElement()
-            element.setAccessibilityRole(.staticText)
-            element.setAccessibilityLabel(item.text)
-            element.setAccessibilityParent(self)
-            if let window { element.setAccessibilityFrame(window.convertToScreen(convert(item.rect, to: nil))) }
-            return element
-        }
-        setAccessibilityChildren(accessibilityItems)
-        needsDisplay = true
-    }
-    @objc private func activate(_ sender: NSControl) {
-        guard let id = sender.identifier.flatMap({ UInt64($0.rawValue) }), let item = itemsByID[id] else { return }
-        browser?.sendEvent(id, "click", "", "")
-        if item.kind == "link", !item.href.isEmpty { browser?.navigate(item.href) }
-    }
-    func controlTextDidChange(_ notification: Notification) {
-        guard let field = notification.object as? NSTextField,
-              let id = field.identifier.flatMap({ UInt64($0.rawValue) }) else { return }
-        let value = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
-        if value.contains("\0") || value.utf8.count > 8192 || browser?.sendEvent(id, "input", value, "") == false {
-            let previous = acceptedInput[id] ?? ""
-            field.stringValue = previous
-            if let editor = field.currentEditor() as? NSTextView { editor.unmarkText(); editor.string = previous }
-            if value.contains("\0") || value.utf8.count > 8192 { browser?.inputRejected() }
-        } else { acceptedInput[id] = value }
-    }
-    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
-        if commandSelector == #selector(NSResponder.insertNewline(_:)),
-           let id = control.identifier.flatMap({ UInt64($0.rawValue) }) {
-            browser?.sendEvent(id, "keydown", (control as? NSTextField)?.stringValue ?? "", "Enter")
-            return true
-        }
-        return false
-    }
-    override func draw(_ dirtyRect: NSRect) {
-        NSColor.white.setFill()
-        dirtyRect.fill()
-        guard let context = NSGraphicsContext.current?.cgContext else { return }
-        if let scene {
-            for item in scene.items where item.rect.intersects(dirtyRect) {
-                context.saveGState()
-                if let clip = item.clippingRect { context.clip(to: clip) }
-                let rectangle = item.rect
-                if item.kind == "box" || item.kind == "button" {
-                    let shape = NSBezierPath(roundedRect: rectangle, xRadius: CGFloat(item.radius), yRadius: CGFloat(item.radius))
-                    color(item.background).setFill()
-                    shape.fill()
-                    if item.borderWidth > 0 {
-                        color(item.borderColor).setStroke()
-                        shape.lineWidth = CGFloat(item.borderWidth)
-                        shape.stroke()
-                    }
-                } else if item.kind == "text" {
-                    let attributed = NSAttributedString(string: item.text, attributes: textAttributes(CGFloat(item.fontSize), item.bold, color(item.color)))
-                    let framesetter = CTFramesetterCreateWithAttributedString(attributed)
-                    context.saveGState()
-                    context.textMatrix = .identity
-                    context.translateBy(x: rectangle.minX, y: rectangle.maxY)
-                    context.scaleBy(x: 1, y: -1)
-                    let path = CGPath(rect: CGRect(origin: .zero, size: rectangle.size), transform: nil)
-                    let frame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), path, nil)
-                    CTFrameDraw(frame, context)
-                    context.restoreGState()
-                } else if item.kind == "image" {
-                    if let image = images[item.src] {
-                        image.draw(in: rectangle, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-                    } else {
-                        NSColor(white: 0.94, alpha: 1).setFill()
-                        rectangle.fill()
-                    }
-                }
-                context.restoreGState()
-            }
-        }
-        browser?.didPaint()
-    }
-}
-
-private final class Browser: NSObject, NSWindowDelegate {
+final class Browser: NSObject, NSWindowDelegate {
     let window: NSWindow
     let address = NSTextField()
     let status = NSTextField(labelWithString: "")
@@ -382,8 +200,19 @@ private final class Browser: NSObject, NSWindowDelegate {
         window.center()
         canvas.browser = self
         setupViews()
-        window.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        window.contentView?.layoutSubtreeIfNeeded()
+        if !CommandLine.arguments.contains("--offscreen-test") && !CommandLine.arguments.contains("--offscreen") {
+            window.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        if CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--offscreen-test") || CommandLine.arguments.contains("--metrics") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
+                guard let self, self.readyPaintMs == nil else { return }
+                self.tests.append(["name": "first_gpu_frame_available", "passed": false,
+                                   "error": self.canvas.lastError ?? "No visible GPU frame; the window may be occluded or the Mac locked"])
+                self.finishSelfTest()
+            }
+        }
     }
     deinit { activeFetch?.cancel(); wakeTimer?.invalidate(); mantle_destroy(engine) }
 
@@ -408,9 +237,11 @@ private final class Browser: NSObject, NSWindowDelegate {
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = false
         scroll.autohidesScrollers = true
-        scroll.drawsBackground = true
+        scroll.drawsBackground = false
         scroll.backgroundColor = .white
         scroll.documentView = canvas
+        scroll.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(self, selector: #selector(scrollChanged), name: NSView.boundsDidChangeNotification, object: scroll.contentView)
         status.font = .systemFont(ofSize: 11)
         status.textColor = .secondaryLabelColor
         status.lineBreakMode = .byTruncatingTail
@@ -435,6 +266,8 @@ private final class Browser: NSObject, NSWindowDelegate {
     @objc private func goForward() { if historyIndex + 1 < history.count { historyIndex += 1; navigate(history[historyIndex], recordHistory: false) } }
     @objc private func reloadPage() { if let documentURL { navigate(documentURL.absoluteString, recordHistory: false) } }
     private func updateHistoryButtons() { back.isEnabled = historyIndex > 0; forward.isEnabled = historyIndex + 1 < history.count }
+    @objc private func scrollChanged(_ notification: Notification) { canvas.invalidate() }
+    func gpuFailed(_ message: String) { status.stringValue = "GPU renderer: \(message)" }
     func windowDidResize(_ notification: Notification) { scheduleFrame() }
     func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
 
@@ -553,7 +386,7 @@ private final class Browser: NSObject, NSWindowDelegate {
             case .failure(let error): self.reportError("\(resource.kind): \(error.localizedDescription)")
             case .success(let (data, _)):
                 if resource.kind == "image" {
-                    if let image = self.decodePNG(data, cacheKey: resource.url) { self.canvas.images[resource.url] = image; self.canvas.needsDisplay = true }
+                    if let image = self.decodePNG(data, cacheKey: resource.url) { do { try self.canvas.installImage(image, url: resource.url) } catch { self.gpuFailed(error.localizedDescription) } }
                     else { self.reportError("Image rejected: PNG required, 4M pixels per image and 8M per document") }
                 } else if let source = sourceText(data) {
                     if resource.kind == "stylesheet" { _ = mantle_add_style_for(self.engine, resource.url, source) }
@@ -565,7 +398,7 @@ private final class Browser: NSObject, NSWindowDelegate {
             DispatchQueue.main.async { [weak self] in self?.loadNext(current) }
         }
     }
-    private func decodePNG(_ data: Data, cacheKey: String? = nil) -> NSImage? {
+    private func decodePNG(_ data: Data, cacheKey: String? = nil) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
               CGImageSourceGetType(source) as String? == UTType.png.identifier,
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
@@ -579,7 +412,7 @@ private final class Browser: NSObject, NSWindowDelegate {
         guard pixels <= 8_000_000 - usedPixels,
               let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         if let cacheKey { decodedImagePixels[cacheKey] = pixels }
-        return NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
+        return image
     }
     private func showError(_ message: String, url: String) {
         loading = false
@@ -617,13 +450,13 @@ private final class Browser: NSObject, NSWindowDelegate {
             renderedGeneration = generation
             window.title = scene.title.isEmpty ? "Mantle" : "\(scene.title) — Mantle"
         }
-        if let diagnostic = result.diagnostics.last ?? canvas.scene?.diagnostics.last { status.stringValue = diagnostic }
+        if let diagnostic = canvas.lastError ?? result.diagnostics.last ?? canvas.scene?.diagnostics.last { status.stringValue = diagnostic }
         else { status.stringValue = loading ? "Loading…" : "Ready" }
         if result.runtimeState == "runnable" { scheduleFrame() }
         else if result.runtimeState == "waiting", let delay = result.nextWakeMs {
             wakeTimer = Timer.scheduledTimer(withTimeInterval: max(0.001, delay / 1000), repeats: false) { [weak self] _ in self?.scheduleFrame() }
         }
-        if !loading, readyPaintMs == nil { canvas.needsDisplay = true }
+        if !loading, readyPaintMs == nil { canvas.invalidate() }
     }
     func didPaint() {
         if firstPaintMs == nil, canvas.scene != nil {
@@ -638,7 +471,7 @@ private final class Browser: NSObject, NSWindowDelegate {
     }
     private func triggerModesIfReady() {
         guard !loading, canvas.scene != nil, readyPaintMs != nil, runtimeState != "runnable" else { return }
-        if CommandLine.arguments.contains("--self-test"), !selfTestStarted {
+        if (CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--offscreen-test")), !selfTestStarted {
             selfTestStarted = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.runSelfTest() }
         }
@@ -669,9 +502,18 @@ private final class Browser: NSObject, NSWindowDelegate {
             }
         }
         tests.append(["name": "image_rejects_invalid_png", "passed": decodePNG(Data("not a PNG".utf8)) == nil])
+        if let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 16384, pixelsHigh: 1, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 16384 * 4, bitsPerPixel: 32), let pixels = bitmap.bitmapData {
+            memset(pixels, 255, 16384 * 4)
+            do {
+                guard let png = bitmap.representation(using: .png, properties: [:]), let image = decodePNG(png) else { throw GPUFailure(message: "Skinny PNG decode failed") }
+                try canvas.installImage(image, url: "mantle://fixture/test-wide.png")
+                tests.append(["name": "gpu_tiles_skinny_png_within_pixel_budget", "passed": canvas.images["mantle://fixture/test-wide.png"]?.count == 3])
+            } catch { tests.append(["name": "gpu_tiles_skinny_png_within_pixel_budget", "passed": false, "error": error.localizedDescription]) }
+        } else { tests.append(["name": "gpu_tiles_skinny_png_within_pixel_budget", "passed": false]) }
         tests.append(["name": "source_rejects_nul_before_c_abi", "passed": sourceText(Data("console.log(1);\0invalid suffix".utf8)) == nil])
+        tests.append(contentsOf: GPUTextInput.runSemanticChecks())
         let initial = canvas.scene?.items.map(\.text).filter { !$0.isEmpty } ?? []
-        if let button = canvas.controls.values.compactMap({ $0 as? NSButton }).first(where: { $0.title == "Add one" }) {
+        if let button = canvas.controls.values.compactMap({ $0 as? GPUActionControl }).first(where: { $0.title == "Add one" }) {
             button.performClick(nil)
             tests.append(["name": "native_counter_button_action", "dispatched": true])
         } else { tests.append(["name": "native_counter_button_action", "dispatched": false]) }
@@ -680,7 +522,7 @@ private final class Browser: NSObject, NSWindowDelegate {
             let after = self.canvas.scene?.items.map(\.text).filter { !$0.isEmpty } ?? []
             self.tests.append(["name": "counter_scene_changed", "passed": initial != after, "before": initial, "after": after])
             self.exportEvidence("counter")
-            if let link = self.canvas.controls.values.compactMap({ $0 as? NSButton }).first(where: { $0.title == "Open the form" }) { link.performClick(nil) }
+            if let link = self.canvas.controls.values.compactMap({ $0 as? GPUActionControl }).first(where: { $0.title == "Open the form" }) { link.performClick(nil) }
             else { self.tests.append(["name": "native_link", "passed": false]); self.navigate("mantle://fixture/form/index.html") }
             self.waitUntilReady { [weak self] in self?.testForm() }
         }
@@ -691,37 +533,30 @@ private final class Browser: NSObject, NSWindowDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.waitUntilReady(attempt + 1, action) }
     }
     private func testForm() {
-        guard let field = canvas.controls.values.compactMap({ $0 as? NSTextField }).first else {
+        guard let field = canvas.controls.values.compactMap({ $0 as? GPUTextInput }).first else {
             tests.append(["name": "native_form", "passed": false]); testScroll(); return
         }
         window.makeFirstResponder(field)
         tests.append(["name": "native_input_accessibility_label", "passed": field.accessibilityLabel() == "Your name"])
         let identity = ObjectIdentifier(field)
-        if let editor = field.currentEditor() as? NSTextView { editor.insertText("Mantle native input", replacementRange: NSRange(location: 0, length: editor.string.utf16.count)) }
-        else { field.stringValue = "Mantle native input"; canvas.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field)) }
+        field.insertText("Mantle native input", replacementRange: NSRange(location: 0, length: field.stringValue.utf16.count))
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             guard let self else { return }
             let reused = self.canvas.controls.values.contains { ObjectIdentifier($0) == identity }
-            self.tests.append(["name": "focused_input_reused", "passed": reused && field.currentEditor() != nil])
+            self.tests.append(["name": "focused_input_reused", "passed": reused && field.isFocused])
             self.tests.append(["name": "native_input_updates_document", "passed": self.canvas.scene?.items.contains { $0.text == "Hello, Mantle native input" } == true])
-            if let editor = field.currentEditor() as? NSTextView { _ = self.canvas.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))) }
+            field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             self.exportEvidence("form")
-            if let clear = self.canvas.controls.values.compactMap({ $0 as? NSButton }).first(where: { $0.title == "Clear name" }) { clear.performClick(nil) }
+            if let clear = self.canvas.controls.values.compactMap({ $0 as? GPUActionControl }).first(where: { $0.title == "Clear name" }) { clear.performClick(nil) }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
                 guard let self else { return }
-                let displayed = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
+                let displayed = field.displayValue
                 self.tests.append(["name": "focused_input_clear_updates_editor", "passed": displayed.isEmpty && self.canvas.scene?.items.contains { $0.text.trimmingCharacters(in: .whitespaces) == "Hello," } == true])
                 // A rejected oversized input must restore the last accepted value.
-                field.stringValue = String(repeating: "a", count: 8193)
-                if let editor = field.currentEditor() as? NSTextView { editor.string = field.stringValue }
-                self.canvas.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
-                let restored = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
-                self.tests.append(["name": "native_input_byte_limit_restores_value", "passed": restored.isEmpty])
-                field.stringValue = "safe\0suffix"
-                if let editor = field.currentEditor() as? NSTextView { editor.string = field.stringValue }
-                self.canvas.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
-                let nulRestored = (field.currentEditor() as? NSTextView)?.string ?? field.stringValue
-                self.tests.append(["name": "native_input_rejects_nul", "passed": nulRestored.isEmpty])
+                field.insertText(String(repeating: "a", count: 8193), replacementRange: NSRange(location: 0, length: field.displayValue.utf16.count))
+                self.tests.append(["name": "native_input_byte_limit_restores_value", "passed": field.displayValue.isEmpty])
+                field.insertText("safe\0suffix", replacementRange: NSRange(location: 0, length: field.displayValue.utf16.count))
+                self.tests.append(["name": "native_input_rejects_nul", "passed": field.displayValue.isEmpty])
                 self.exportEvidence("form-cleared")
                 self.testScroll()
             }
@@ -770,9 +605,35 @@ private final class Browser: NSObject, NSWindowDelegate {
                     guard let self else { return }
                     let newIDs = Set(self.canvas.scene?.items.map(\.id) ?? [])
                     self.tests.append(["name": "native_reload_replaces_document", "passed": oldIDs.isDisjoint(with: newIDs) && !newIDs.isEmpty])
-                    self.finishSelfTest()
+                    self.testGPUFixture()
                 }
             }
+        }
+    }
+    private func testGPUFixture() {
+        navigate("mantle://fixture/gpu/index.html")
+        waitUntilReady { [weak self] in
+            guard let self else { return }
+            let directory = self.reportDirectory()
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let frames = self.frameCount
+            for scale: CGFloat in [1, 2] {
+                do {
+                    let url = directory.appendingPathComponent("gpu-\(Int(scale))x.png")
+                    try self.canvas.capturePNG(to: url, scale: scale)
+                    let source = CGImageSourceCreateWithURL(url as CFURL, nil)
+                    let properties = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) as? [CFString: Any] }
+                    let width = (properties?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+                    let height = (properties?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+                    self.tests.append(["name": "gpu_capture_\(Int(scale))x", "passed": width == Int((self.scroll.contentSize.width * scale).rounded()) && height == Int((self.scroll.contentSize.height * scale).rounded()), "width": width, "height": height])
+                } catch { self.tests.append(["name": "gpu_capture_\(Int(scale))x", "passed": false, "error": error.localizedDescription]) }
+            }
+            self.canvas.renderNow()
+            self.tests.append(["name": "gpu_repaint_does_not_step_vm", "passed": frames == self.frameCount])
+            self.tests.append(["name": "page_controls_have_no_native_painter", "passed": self.canvas.controls.values.allSatisfy { $0 is GPUTextInput || $0 is GPUActionControl }])
+            self.tests.append(contentsOf: self.canvas.cacheChecks())
+            self.exportEvidence("gpu")
+            self.finishSelfTest()
         }
     }
     private func reportDirectory() -> URL {
@@ -789,19 +650,18 @@ private final class Browser: NSObject, NSWindowDelegate {
     private func exportEvidence(_ name: String) {
         let directory = reportDirectory()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        window.contentView?.displayIfNeeded()
-        if let view = window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-            view.cacheDisplay(in: view.bounds, to: bitmap)
-            if let png = bitmap.representation(using: .png, properties: [:]) { try? png.write(to: directory.appendingPathComponent("\(name).png")) }
-        }
-        let evidence: [String: Any] = ["url": address.stringValue, "title": window.title, "texts": canvas.scene?.items.map(\.text).filter { !$0.isEmpty } ?? [], "diagnostics": canvas.scene?.diagnostics ?? [], "status": status.stringValue, "contentHeight": canvas.scene?.contentHeight ?? 0, "viewportHeight": scroll.contentSize.height, "controls": canvas.controls.count]
+        do { try canvas.capturePNG(to: directory.appendingPathComponent("\(name).png")) }
+        catch { tests.append(["name": "gpu_capture_\(name)", "passed": false, "error": error.localizedDescription]) }
+        let evidence: [String: Any] = ["url": address.stringValue, "title": window.title, "texts": canvas.scene?.items.map(\.text).filter { !$0.isEmpty } ?? [], "diagnostics": canvas.scene?.diagnostics ?? [], "status": status.stringValue, "contentHeight": canvas.scene?.contentHeight ?? 0, "viewportHeight": scroll.contentSize.height, "controls": canvas.controls.count, "gpu": canvas.statistics, "capture": "GPU viewport readback through the page pipeline"]
         if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: directory.appendingPathComponent("\(name).json")) }
     }
     private func finishSelfTest() {
         let directory = reportDirectory()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let result: [String: Any] = ["tests": tests, "firstPaintMs": firstPaintMs ?? -1, "readyPaintMs": readyPaintMs ?? -1, "firstPaintUnixSeconds": firstPaintUnixSeconds ?? 0, "readyPaintUnixSeconds": readyPaintUnixSeconds ?? 0, "startupMeasurement": "Swift application entry to first document paint, excluding dynamic-loader startup", "physicalFootprintBytes": footprint() ?? 0, "frameCalls": frameCount, "physicalUserInteractionVerified": false, "nativeWindowActionsVerified": true, "runtime": "Mantle document-owned Rustscript VM", "renderer": "Mantle HTML/CSS display list with AppKit/CoreText"]
+        let result: [String: Any] = ["tests": tests, "firstPaintMs": firstPaintMs ?? -1, "readyPaintMs": readyPaintMs ?? -1, "firstPaintUnixSeconds": firstPaintUnixSeconds ?? 0, "readyPaintUnixSeconds": readyPaintUnixSeconds ?? 0, "startupMeasurement": "Swift entry to first submitted GPU frame, excluding loader time; submission is not physical display presentation", "physicalFootprintBytes": footprint() ?? 0, "frameCalls": frameCount, "gpu": canvas.statistics, "physicalUserInteractionVerified": false, "nativeWindowActionsVerified": !CommandLine.arguments.contains("--offscreen-test") && readyPaintMs != nil && tests.allSatisfy { ($0["passed"] as? Bool) ?? ($0["dispatched"] as? Bool) ?? false }, "nativeSurfaceSubmissionVerified": !CommandLine.arguments.contains("--offscreen-test") && readyPaintMs != nil, "offscreenOnly": CommandLine.arguments.contains("--offscreen-test"), "runtime": "Mantle document-owned Rustscript VM", "renderer": "wgpu 29.0.4 / Metal; CoreText glyph atlas"]
         if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: directory.appendingPathComponent("self-test.json")) }
+        let failed = tests.contains { ($0["passed"] as? Bool) == false || ($0["dispatched"] as? Bool) == false }
+        if failed { exit(1) }
         NSApp.terminate(nil)
     }
     private func cpuTime() -> Double {
@@ -813,6 +673,7 @@ private final class Browser: NSObject, NSWindowDelegate {
         let startCPU = cpuTime()
         let startWall = ProcessInfo.processInfo.systemUptime
         let startFrames = frameCount
+        let startGPU = canvas.statistics
         let startMemory = footprint() ?? 0
         let configuredSeconds = ProcessInfo.processInfo.environment["MANTLE_METRICS_SECONDS"] ?? ProcessInfo.processInfo.environment["MANTLE_METRICS_IDLE_SECONDS"] ?? "30"
         let seconds = CommandLine.arguments.contains("--startup-only") ? 0 : min(60, max(0, Double(configuredSeconds) ?? 30))
@@ -821,15 +682,17 @@ private final class Browser: NSObject, NSWindowDelegate {
             let wall = ProcessInfo.processInfo.systemUptime - startWall
             let cpu = self.cpuTime() - startCPU
             let report: [String: Any] = [
+                "measurementScope": CommandLine.arguments.contains("--offscreen") ? "offscreen-metal-2x" : "window-metal",
                 "url": self.address.stringValue, "firstPaintMs": self.firstPaintMs ?? -1,
                 "readyPaintMs": self.readyPaintMs ?? -1,
                 "firstPaintUnixSeconds": self.firstPaintUnixSeconds ?? 0,
                 "readyPaintUnixSeconds": self.readyPaintUnixSeconds ?? 0,
-                "startupMeasurement": "Swift application entry to first document paint, excluding dynamic-loader startup",
+                "startupMeasurement": "Swift entry to first submitted GPU frame, excluding loader time; submission is not physical display presentation",
                 "physicalFootprintBeforeIdleBytes": startMemory,
                 "physicalFootprintAfterIdleBytes": self.footprint() ?? 0,
                 "idleWallSeconds": wall, "idleCpuSeconds": cpu,
                 "idleCpuPercentOneCore": cpu / wall * 100,
+                "gpuBeforeIdle": startGPU, "gpuAfterIdle": self.canvas.statistics,
                 "frameCallsBeforeIdle": startFrames, "frameCallsAfterIdle": self.frameCount,
                 "runtimeState": self.runtimeState,
                 "diagnostics": self.canvas.scene?.diagnostics ?? [],

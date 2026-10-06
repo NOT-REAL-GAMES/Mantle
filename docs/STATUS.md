@@ -3,7 +3,137 @@
 Date: 2026-10-06. Current continuation: macOS arm64. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
-## Lightweight Rustscript browser: current implementation
+## wgpu core renderer: implemented, surface verification pending
+
+The current application paints all page content through **wgpu 29.0.4 / Metal**:
+boxes, rounded borders, images, glyphs, buttons, links, input text, selection,
+marked-text underlines, focus outlines and caret. Browser chrome and scrolling
+remain AppKit. CoreText supplies measurement/shaping/system fallback and
+rasterizes only atlas misses; native page controls are nonpainting responders.
+No browser-facing WebGPU API or JavaScript support is established by this port.
+
+`mantle-renderer` enables only `std`, `parking_lot`, `metal`, and `wgsl` on the
+pinned wgpu dependency. A trusted C API owns surface/device resources separately
+from the document VM. The Metal layer is viewport-sized, and scroll/caret/expose
+redraws do not call `mantle_frame`. Hidden windows suspend painting. Surface
+recovery and one device reconstruction retain resource ownership explicitly;
+persistent failure is reported without a CoreGraphics page fallback.
+
+The raster cache is demand-driven: 16 MiB glyph-texture budget and 4 MiB charged
+shaping cache, with current-frame pinning, eviction, navigation/scale reset and
+actual fallback-font identity in keys. Coverage pages start at 1024², color
+pages at 256² and grow for larger glyphs. CPU atlas storage and Rust's retained
+upload copies are additional allocations, reported separately. Renderer limits
+are 64 MiB source textures, 65,536 commands and 16M viewport pixels; owned GPU
+counts exclude driver/swapchain allocations. PNG tiling preserves pixel-based
+admission for images wider/taller than an 8192-pixel texture. RGBA filtering
+interpolates premultiplied linear colors, including emoji opacity; PNG upload
+orientation was checked against the registration-stripe fixture.
+
+GPU text inputs implement native input-method queries, UTF-16/composed-character
+editing, selection and caret geometry, marked-text commit/cancel, private-test
+clipboard operations, bounded undo/redo, keyboard traversal and accessibility
+values/actions. They never use an on-screen NSTextField or NSTextView painter.
+This is not full IME, VoiceOver or physical-user conformance.
+
+### Verification on the Apple M2 host
+
+- **100 Rust tests and 4 Node tests pass**, including eight actual Metal readback
+  tests for order, clipping, rounded borders, RGBA/R8 filtering and alpha, scroll
+  transforms, resource bounds, device reconstruction and C ownership. Workspace
+  formatting, Clippy with warnings denied, the WASM release build/WASM Clippy
+  and native diagnostic probe pass. Final portable report:
+  `artifacts/wgpu-portable-checks.json`, timestamp `2026-10-06T15:31:25.893Z`.
+- The command-line release app and Xcode Debug app each pass **58 integrated
+  offscreen checks**, including 26 text-editing/IME-geometry checks, GPU captures
+  at 1×/2×, four real-upload cache checks, skinny-image tiling and existing
+  interaction/navigation/policy cases. Test failures now return a nonzero exit.
+- Xcode **Debug and Release build successfully**. The command-line release
+  bundle passes strict ad-hoc signature verification. Swift links Metal and
+  QuartzCore; dependency defaults do not pull in other GPU backends. Debug/test
+  checks used `CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+  CARGO_INCREMENTAL=0` to conserve disk; the pinned toolchain was unchanged.
+- GPU-readback counter/form/scroll/image and dedicated GPU-fixture captures were
+  inspected for upright Unicode text, emoji, control text and PNG orientation.
+  These PNGs contain the page viewport, not a screenshot of the window chrome.
+- **Visible surface verification is blocked by the locked Mac.** The actual
+  window run reached no GPU submission and exited via its 20-second watchdog.
+  `artifacts/wgpu-window-attempt/self-test.json` records a failed availability
+  check, `nativeSurfaceSubmissionVerified:false` and
+  `nativeWindowActionsVerified:false`. Offscreen passes do not replace it.
+  Real mouse/keyboard/IME/VoiceOver behavior and display-scale transitions still
+  need an unlocked desktop; physical-device/iOS gates remain separate.
+
+### Current measurements
+
+The user raised the installed application target to **64 MiB** during this
+milestone. Blank/demo footprint (64/96 MiB), median startup (500 ms), and idle CPU
+(<0.5% of one core) targets are unchanged. The earlier 10 MiB target in the
+historical baseline below is preserved as the criterion used at that time.
+
+Final offscreen-only release run recorded `2026-10-06T15:36:00.384Z` after build/test
+processes completed. This uses actual Metal rendering at 2200×1414 (2×), without
+CAMetalLayer presentation. It is not a visible-window performance pass or proof
+of improvement over the earlier CoreGraphics drawing-callback measurements.
+
+| Measurement | Offscreen result | Target |
+| --- | --- | --- |
+| Installed logical bundle size | 6,298,322 bytes / 6.01 MiB | ≤64 MiB |
+| Blank physical footprint, before → after 30s idle | 41.44 → 34.67 MiB | ≤64 MiB |
+| Counter physical footprint, before → after 30s idle | 48.16 → 39.81 MiB | ≤96 MiB |
+| Median of ten process launches → first GPU submission | 192.5 ms | ≤500 ms |
+| Blank / counter idle CPU, one-core percentage | 0.103% / 0.057% | <0.5% |
+| Blank / counter GPU submissions across idle | 2 → 2 / 3 → 3 | No idle redraw |
+
+All numerical targets pass in this **offscreen** scope. Launch samples range
+from 186.5 to 1297.7 ms; the maximum exceeds 500 ms, which is a median
+target. Median launch to ready submission is 193.4 ms. VM calls remain 1 → 1 for
+blank and 3 → 3 for counter. Owned textures are 11.87 / 12.87 MiB, including
+the offscreen target; counter additionally retains a 1 MiB Swift coverage atlas,
+a 1 MiB Rust source copy, 65,552 GPU buffer bytes and 67,260 charged shaping bytes.
+These logical counts and process footprint overlap on unified memory and must
+not be added as independent physical allocations. First submission is not GPU
+completion or physical presentation. OS/Metal caches were not flushed; this was
+a normal development host. Window/swapchain costs remain unmeasured.
+
+Binary SHA-256: `07ec3de36209425ff7552cef6575ffe471b730563c10dcb8a2f9dd7c004014db`.
+The earlier exploratory run overlapping build activity is preserved separately
+in `wgpu-offscreen-measurements-during-build/`; the table uses the final run.
+
+### Reproduction, evidence and remaining work
+
+Source/lockfile/fixtures/Xcode/build and measurement scripts are tracked. The
+reproducible change is also saved as `artifacts/wgpu-core-renderer.patch` against
+`f6fcb4f`; hashes and evidence paths are in `artifacts/wgpu-evidence.json`.
+Native builds and generated evidence remain ignored. Reports include
+`wgpu-build.log`, `wgpu-portable.log`, `wgpu-xcode-debug.log`,
+`wgpu-xcode-release.log`, `wgpu-offscreen-final/`, `wgpu-xcode-offscreen/`,
+`wgpu-window-attempt/` and `wgpu-offscreen-measurements/`.
+
+```sh
+node scripts/build-mantle.mjs
+MANTLE_REPORT_DIR="$PWD/artifacts/wgpu-offscreen" \
+  artifacts/Mantle.app/Contents/MacOS/Mantle --offscreen-test
+node scripts/measure-mantle.mjs --offscreen
+# After unlocking the Mac, verify the actual surface and repeat measurements:
+MANTLE_REPORT_DIR="$PWD/artifacts/wgpu-visible" \
+  artifacts/Mantle.app/Contents/MacOS/Mantle --self-test
+node scripts/measure-mantle.mjs
+```
+
+The screenshot's **Rustscript execution-wall-time timeout remains unresolved**,
+as requested. Passing bounded immediate interactions does not disprove the
+interactive idle/resume failure. No VM deadline/fuel changes were made here.
+
+SDF/MSDF and gradient/image `background-clip:text` remain the next text milestone.
+For MSDF, the chosen prewarm is available U+0000–U+07FF characters (one/two UTF-8
+bytes), skipping missing/control characters and deduplicating glyph IDs.
+Additional characters, fallback fonts and contextual shaping glyphs are built
+on demand. This prewarm is not part of the current size-specific raster atlas.
+The future JavaScript-to-Rustscript bridge and all original shipping gates remain
+pending.
+
+## Pre-wgpu implementation and measurements (commit f6fcb4f)
 
 The user explicitly selected a new engine built around Rustscript, replacing
 Servo as the active implementation path. The approved first milestone is a
@@ -135,11 +265,8 @@ records final evidence hashes; `lightweight-engine.patch` preserves the source
 patch against the preceding commit. Source, fixtures, the lockfile and build /
 measurement scripts are tracked; native binaries and screenshots are not.
 
-The proposed next renderer uses `wgpu` for all page painting and an SDF-family
-glyph cache, evaluating MSDF for sharper outline corners. This direction is
-recorded in LIGHTWEIGHT_ENGINE.md; the measured application currently uses
-CoreGraphics/CoreText/AppKit. GPU rendering and distance-field text have not
-been implemented or measured yet.
+This historical baseline predates the wgpu port described above. Its measurements
+exclude GPU-renderer costs. Distance-field text remains future work.
 
 `fixtures/browser/text-fill/` is the requested acceptance fixture for
 `background-clip: text`: gradient and local-PNG fills, solid controls, a
