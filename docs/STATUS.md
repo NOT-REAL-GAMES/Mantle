@@ -97,20 +97,28 @@ After the startup correction, **180 Rust tests** pass (one opt-in benchmark stay
 ignored), along with formatting, Clippy with warnings denied, all **4 Node tests**,
 the WASM build and native diagnostic probe. Both **macOS and signed iOS Xcode
 Debug/Release builds** pass, as does the command-line Mac build. The latest Mac
-offscreen run passes **147 checks**. Its visible-window rerun could not obtain a
-GPU frame while the window was occluded or the Mac locked; the preceding port
-revision had passed all 147 visible checks. The failed rerun is retained in
-`artifacts/ios-macos-final-regression/self-test.json`, not reported as a pass.
+offscreen run passes **147 checks**. After unlocking, the latest visible-window
+rerun also passes **147/147 checks**, including native surface submissions:
+`artifacts/ios-macos-reconnected-visible/self-test.json`. The earlier failed
+locked/occluded run remains retained in
+`artifacts/ios-macos-final-regression/self-test.json`.
 
-The phone passed 27 Debug and Release checks before the startup correction.
-The latest correction adds an initial-runtime check, but its physical rerun is
-**pending**: installation failed with CoreDevice error 4016 because trusted
-connectivity/device services were unavailable. The new signed build is ready in
-`artifacts/xcode/Build/Products/Release-iphoneos/Mantle.app`. The user was asked to
-reconnect/unlock the phone. See `artifacts/ios-device-final-checks/runner.json`.
-The user's supplied landscape screenshot establishes visible page/chrome output
-on the preceding build; physical gesture quality and rotation transitions remain
-unverified. The simulator remains stopped.
+After reconnecting/unlocking the iPhone, the latest signed Release build installed
+and passed **28/28 physical-device checks**. The fresh run UUID matches the runner
+report; `initial_document_runtime_no_error` passes before fixture navigation,
+the Rustscript counter action works, and the final status is empty. This closes
+the startup-correction device rerun blocker for the tested launch. Evidence:
+`artifacts/ios-device-reconnected-checks/{runner,self-test}.json` and four copied
+GPU PNGs. The A17 Pro still reports 15 available / 3 requested inter-stage variables.
+App-delegate entry to first submission was **433.35 ms**, a single sample excluding
+the loader. The final signed bundle is **8,503,528 bytes / 8.11 MiB**. It was
+relaunched normally after the checks and remains installed on the phone.
+
+The earlier failed connection attempt (CoreDevice error 4016) is preserved in
+`artifacts/ios-device-final-checks/runner.json`. The user's supplied landscape
+screenshot establishes visible page/chrome output on the preceding build;
+physical gesture quality, rotation transitions, mobile text editing and sustained
+performance remain unverified. No simulator was started.
 
 The latest Mac offscreen measurement uses ten launches and separate 30-second
 blank/counter idle samples after builds finished. Its **6,861,360-byte / 6.54 MiB**
@@ -120,10 +128,15 @@ targets (preceding baseline: 6.54 MiB and 216.6 ms). Blank footprint is
 0.033% / 0.035% of one core, with unchanged VM calls (1 / 3) and GPU submissions
 (2 / 3). All eight recorded targets pass. Evidence:
 `artifacts/ios-port-macos-final-offscreen-measurements/summary.json`.
-The port's preceding visible run measured 233.80 ms and passed all targets
-(`artifacts/ios-port-macos-visible-measurements/summary.json`); visible measurements
-of the final startup correction remain pending while presentation is unavailable.
-These local samples are not a controlled phone-versus-Mac benchmark.
+After unlocking, the final visible Mac measurement also passes **all eight targets**:
+**266.06 ms** median launch-to-first-submission across ten fresh processes;
+blank footprint 31.31 → 26.53 MiB;
+counter footprint 39.06 → 34.06 MiB;
+and blank/counter idle CPU 0.054% / 0.043% of one core.
+GPU submissions and VM calls remain unchanged during both 30-second idle samples.
+Evidence: `artifacts/ios-port-macos-reconnected-visible-measurements/summary.json`.
+The preceding visible port run measured 233.80 ms. These local samples are not a
+controlled phone-versus-Mac benchmark.
 
 Reproducible source changes are saved in `artifacts/unified-apple-source.patch`,
 based on commit `d1f0084dec14b522c182ff2030f3b924860e59d9`, with hashes and patch
