@@ -1,14 +1,32 @@
 # Mantle
 
 Public repository: [NOT-REAL-GAMES/Mantle](https://github.com/NOT-REAL-GAMES/Mantle).
-Mantle is the browser product; Rustscript is its native capability API.
+Mantle is the browser product. Rustscript is its typed scripting language and
+capability API research project.
 
-Custom browser research for macOS, iPhone and iPad. **Rustscript** is its proposed
-page-WASM native capability API. This repository implements the portable part of
-the first feasibility milestone, not a usable browser or an ARKit integration.
+Custom browser research for macOS, iPhone and iPad, with a standalone TypeScript-like
+language prototype implemented in Rust. The existing page-WASM capability experiment
+is preserved separately. This repository is not a usable browser or ARKit integration.
 
 Read [the design](docs/DESIGN.md), [implementation status](docs/STATUS.md), and
 [engine/distribution assessment](docs/FEASIBILITY.md) before continuing on a Mac.
+
+## Rustscript language prototype
+
+See [the language guide](docs/RUSTSCRIPT.md) for the supported subset, execution
+limits and benchmarks. Rustscript compiles source into internal typed bytecode
+and runs it in its own Rust interpreter. It does not invoke rustc or a WASM runtime.
+
+```sh
+cargo run --locked -p rustscript-cli -- check examples/rustscript/basics.rts
+cargo run --locked -p rustscript-cli -- run examples/rustscript/basics.rts
+cargo run --locked --release -p rustscript-cli -- bench
+```
+
+This standalone CLI does not establish Mantle page execution or native browser
+permissions. Diagnostic host access is opt-in test-harness authority. The initial
+interpreter has no demonstrated 10× speedup over JavaScript; compare measured
+startup and execution results separately.
 
 ## Run the implemented prototype
 
@@ -90,6 +108,9 @@ that gate. See FEASIBILITY.md for primary sources and explicit stop conditions.
 
 ## Repository contents
 
+- `rustscript-compiler`: bounded source parsing, type checking and register-bytecode compilation.
+- `rustscript-vm`: bytecode verification, tracing heap, cooperative tasks and bounded execution.
+- `rustscript-cli`: language checking, execution and reproducible benchmark entry point.
 - `rustscript-sdk`: dependency-free WASM diagnostic imports and ABI errors.
 - `bridge-probe`: compiled Rust guest with no wasm-bindgen or JS glue.
 - `rustscript-core`: native page authority, ephemeral grants and buffer bounds.

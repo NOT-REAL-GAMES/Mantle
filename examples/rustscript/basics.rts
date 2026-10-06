@@ -1,0 +1,16 @@
+function factorial(n: number): number {
+    if (n <= 1) { return 1; }
+    return n * factorial(n - 1);
+}
+
+const point = { x: 3, y: 4 };
+const values: number[] = [1, 2, 3, 4];
+let i = 0;
+while (i < values.length) {
+    values[i] = values[i] * point.x;
+    i = i + 1;
+}
+point.y = values[3];
+console.write("factorial(5), transformed last value:");
+console.log(factorial(5));
+console.log(point.y);

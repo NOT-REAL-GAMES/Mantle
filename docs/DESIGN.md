@@ -7,8 +7,16 @@ product; STATUS.md distinguishes implemented code from future work.
 
 Build a full browser for macOS, iPhone and iPad that supports normal websites and
 lets Rust compiled to WebAssembly call permitted native capabilities directly from
-the page's WASM runtime. **Rustscript** initially names an SDK and capability ABI,
-not a new source language. JavaScript remains available to normal web applications.
+the page's WASM runtime. The original **Rustscript** SDK and capability ABI remain
+intact. The user has additionally approved a strict TypeScript-like language,
+compiled on load to typed register bytecode and interpreted by a Rust VM. Its
+first milestone is a standalone compiler/CLI; see [RUSTSCRIPT.md](RUSTSCRIPT.md).
+JavaScript remains available to normal web applications.
+
+This language expansion is an explicit product decision. A successful CLI program
+is not a substitute for the original page-WASM native-import proof or browser
+isolation checks. Browser integration of the new language is a later milestone;
+the language work may proceed independently of the currently blocked engine build.
 
 The first application is WALA virtual production: native ARKit position/orientation
 tracking, plus independently selectable camera-movement and camera-video recording.

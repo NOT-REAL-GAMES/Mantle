@@ -249,6 +249,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "rustscript-cli"
+version = "0.1.0"
+dependencies = [
+ "rustscript-compiler",
+ "rustscript-vm",
+]
+
+[[package]]
+name = "rustscript-compiler"
+version = "0.1.0"
+dependencies = [
+ "rustscript-vm",
+]
+
+[[package]]
 name = "rustscript-core"
 version = "0.1.0"
 dependencies = [
@@ -257,6 +272,10 @@ dependencies = [
 
 [[package]]
 name = "rustscript-sdk"
+version = "0.1.0"
+
+[[package]]
+name = "rustscript-vm"
 version = "0.1.0"
 
 [[package]]

@@ -1,0 +1,2 @@
+// Run with --allow-diagnostic. This is CLI harness authority only.
+console.log(diagnostic.probeAdd(20, 22));

@@ -1,0 +1,9 @@
+export function run() {
+  let sum = 0;
+  let i = 0;
+  while (i < 20000) {
+    sum = sum + i;
+    i = i + 1;
+  }
+  return sum;
+}

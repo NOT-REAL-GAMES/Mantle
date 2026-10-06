@@ -1,0 +1,9 @@
+async function delayed(value: number): Task<number> {
+    await sleep(1);
+    return value;
+}
+
+// Calling both functions before awaiting allows both tasks to make progress.
+const first = delayed(20);
+const second = delayed(22);
+console.log(await first + await second);
