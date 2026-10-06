@@ -143,13 +143,22 @@ impl Broker {
         let current = self.pages.get_mut(&page).ok_or(Error::StalePage)?;
         current.foreground = foreground;
         if !foreground {
-            current.activation_epoch = current
-                .activation_epoch
-                .checked_add(1)
-                .ok_or(Error::LimitExceeded)?;
-            self.grants.retain(|_, (owner, _)| *owner != page);
+            self.revoke_page(page)?;
         }
         Ok(())
+    }
+
+    fn invalidate_activation(&mut self, page: PageToken) -> Result<(), Error> {
+        let current = self.pages.get_mut(&page).ok_or(Error::StalePage)?;
+        if let Some(epoch) = current.activation_epoch.checked_add(1) {
+            current.activation_epoch = epoch;
+            return Ok(());
+        }
+        // Exhaustion must destroy authority rather than leave an old activation valid.
+        self.pages.remove(&page);
+        self.tabs.retain(|_, owner| *owner != page);
+        self.grants.retain(|_, (owner, _)| *owner != page);
+        Err(Error::LimitExceeded)
     }
 
     fn eligible(&self, page: PageToken) -> Result<(), Error> {
@@ -227,8 +236,20 @@ impl Broker {
         Ok(())
     }
 
+    /// Revoke one grant and cancel pending approvals for its page. Other grants
+    /// remain valid; use `revoke_page` for native page-wide cancellation.
     pub fn revoke(&mut self, handle: Handle) {
-        self.grants.remove(&handle);
+        if let Some((page, _)) = self.grants.remove(&handle) {
+            // Any error leaves the owner stale, so authority still fails closed.
+            let _ = self.invalidate_activation(page);
+        }
+    }
+
+    /// Cancel all grants and pending approvals, including a request made before
+    /// the first grant. The document remains eligible for a fresh native action.
+    pub fn revoke_page(&mut self, page: PageToken) -> Result<(), Error> {
+        self.grants.retain(|_, (owner, _)| *owner != page);
+        self.invalidate_activation(page)
     }
 }
 
@@ -320,6 +341,89 @@ mod tests {
             Err(Error::InsecureOrigin)
         );
         assert_eq!(broker.origin(page), Err(Error::StalePage));
+    }
+
+    #[test]
+    fn revocation_cancels_pending_approval_without_affecting_other_pages() {
+        let mut broker = Broker::new(1);
+        let page = broker
+            .navigate(1, 1, "https://example.org/", true, false)
+            .unwrap();
+        let other = broker
+            .navigate(1, 2, "https://example.org/", true, false)
+            .unwrap();
+        let handle = broker
+            .approve(page, Capability::Diagnostic, broker.activate(page).unwrap())
+            .unwrap();
+        let pending = broker.activate(page).unwrap();
+        let other_pending = broker.activate(other).unwrap();
+        broker.revoke(handle);
+        assert_eq!(
+            broker.approve(page, Capability::Diagnostic, pending),
+            Err(Error::ActivationRequired)
+        );
+        assert!(
+            broker
+                .approve(other, Capability::Diagnostic, other_pending)
+                .is_ok()
+        );
+        assert!(
+            broker
+                .approve(page, Capability::Diagnostic, broker.activate(page).unwrap())
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn page_revocation_cancels_first_approval_and_all_existing_grants() {
+        let mut broker = Broker::new(1);
+        let page = broker
+            .navigate(1, 1, "https://example.org/", true, false)
+            .unwrap();
+        let pending = broker.activate(page).unwrap();
+        broker.revoke_page(page).unwrap();
+        assert_eq!(
+            broker.approve(page, Capability::Diagnostic, pending),
+            Err(Error::ActivationRequired)
+        );
+        let first = broker
+            .approve(page, Capability::Diagnostic, broker.activate(page).unwrap())
+            .unwrap();
+        let second = broker
+            .approve(page, Capability::Diagnostic, broker.activate(page).unwrap())
+            .unwrap();
+        broker.revoke_page(page).unwrap();
+        for handle in [first, second] {
+            assert_eq!(
+                broker.validate(page, handle, Capability::Diagnostic),
+                Err(Error::ExpiredHandle)
+            );
+        }
+        assert_eq!(broker.origin(page), Ok("https://example.org"));
+    }
+
+    #[test]
+    fn activation_epoch_exhaustion_destroys_authority() {
+        let mut broker = Broker::new(1);
+        let page = broker
+            .navigate(1, 1, "https://example.org/", true, false)
+            .unwrap();
+        broker.pages.get_mut(&page).unwrap().activation_epoch = u64::MAX;
+        let pending = broker.activate(page).unwrap();
+        let handle = broker
+            .approve(page, Capability::Diagnostic, broker.activate(page).unwrap())
+            .unwrap();
+        assert_eq!(broker.revoke_page(page), Err(Error::LimitExceeded));
+        assert_eq!(broker.origin(page), Err(Error::StalePage));
+        assert_eq!(
+            broker.validate(page, handle, Capability::Diagnostic),
+            Err(Error::StalePage)
+        );
+        assert_eq!(
+            broker.approve(page, Capability::Diagnostic, pending),
+            Err(Error::StalePage)
+        );
+        assert!(!broker.tabs.contains_key(&(1, 1)));
     }
 
     #[test]

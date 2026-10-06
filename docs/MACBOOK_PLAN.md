@@ -127,9 +127,13 @@ A GPU clear alone does not pass the WALA compositor check.
 
 ### Resolve the native-core toolchain boundary first
 
-All current Mantle crates inherit `rust-version = "1.99"`. Linking
-`rustscript-core` directly into Servo's 1.97.1 build will currently fail Cargo's
+At the initial handoff, all Mantle crates inherited `rust-version = "1.99"`. Linking
+`rustscript-core` directly into Servo's 1.97.1 build would fail Cargo's
 MSRV check even if its source is compatible.
+
+The macOS continuation has since proved the locked core under 1.97.1 and given
+only that crate an explicit MSRV. See STATUS.md for commands and actual results;
+repeat compatibility checks if its source or dependency lock changes.
 
 Test the core and its locked dependencies under 1.97.1 before changing metadata:
 

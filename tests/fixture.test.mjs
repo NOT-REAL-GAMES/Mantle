@@ -16,10 +16,35 @@ test('actual Rust guest has exactly the native diagnostic ABI and explicit failu
   assert.equal(missing.status, 'unavailable');
   assert.equal(missing.browserPageRuntimeVerified, false);
   await assert.rejects(WebAssembly.instantiate(module, {}));
-  for (const [abi, caps, add, expected] of [[2, 1, 42, -2], [1, 0, 42, -3], [1, 1, 41, -4]]) {
-    const result = await probeNativeImports(module, { abi_version: () => abi, capabilities: () => caps, probe_add: () => add });
+  for (const [abi, caps, add, expected, expectedCalls] of [
+    [2, 1, 42, -2, [1, 0, 0]],
+    [1, 0, 42, -3, [1, 1, 0]],
+    [1, 1, 41, -4, [1, 1, 1]],
+  ]) {
+    const calls = [0, 0, 0];
+    const result = await probeNativeImports(module, {
+      abi_version: () => { calls[0]++; return abi; },
+      capabilities: () => { calls[1]++; return caps; },
+      probe_add: () => { calls[2]++; return add; },
+    });
     assert.equal(result.result, expected);
     assert.equal(result.status, 'failed');
+    assert.deepEqual(calls, expectedCalls);
+  }
+});
+
+test('the actual Rust guest propagates a denied import without continuing or falling back', async () => {
+  // This tests guest control flow only; JS mocks cannot prove native authority.
+  for (let denied = 0; denied < requiredImports.length; denied++) {
+    const calls = [];
+    const failure = new Error('Diagnostic authority denied');
+    const host = Object.fromEntries(requiredImports.map((name, index) => [name, () => {
+      calls.push(name);
+      if (index === denied) throw failure;
+      return [1, 1, 42][index];
+    }]));
+    await assert.rejects(probeNativeImports(module, host), error => error === failure);
+    assert.deepEqual(calls, requiredImports.slice(0, denied + 1));
   }
 });
 

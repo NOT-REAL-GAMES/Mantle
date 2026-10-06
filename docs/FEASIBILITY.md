@@ -1,8 +1,8 @@
 # Mantle Gate A: engine, direct imports, and Apple distribution
 
 Assessment date: 2026-10-06. This report records source inspection and the
-remaining experiments. It is not evidence that an Apple browser binary or an
-ARKit integration has been built or accepted.
+remaining experiments. An exact-revision upstream macOS CI binary was exercised; no local engine build,
+native bridge, iOS engine or ARKit integration has been verified.
 
 ## Decision and current status
 
@@ -13,11 +13,11 @@ separate native WASM interpreter.
 
 | Gate A proof | Status | Evidence needed to pass |
 | --- | --- | --- |
-| macOS ordinary page, JavaScript, WASM, WebGPU | **Not run** | Build/run pinned Servo on the Mac; save runtime results and logs |
-| Existing WALA in Servo | **Not run** | Actual editor, authentication, drawing, workers, storage, recovery |
+| macOS ordinary page, JavaScript, WASM, WebGPU | **CI runtime passed with explicit API preferences; local build held** | Exact-pin CI binary ran HTTPS, page WASM and WebGPU; local reproduction remains required |
+| Existing WALA in Servo | **Partial; compatibility failures** | View-only UI and 36 GPU cases passed; storage/brush diagnostics failed; auth/editing and other workloads pending |
 | Page WASM directly calls native imports | **Blocked: engine integration absent** | Script/runtime patch and instrumented page execution |
 | Origin/navigation isolation inside the engine | **Not run** | Real navigation, frame, worker, revocation, and lifetime tests |
-| iOS engine binary and device execution | **Not run; port and entitlement work unresolved** | Signed physical-device build using an applicable supported route |
+| iOS engine binary and device execution | **Unproven; SDK header probe passed** | Upstream target routing, native dependencies, signed physical-device execution remain unresolved |
 | Worldwide iOS App Store route | **Blocked by current published route** | Applicable Apple authorization or a new product decision |
 
 A portable native VM exercise can test the ABI and host policy. It cannot pass
@@ -25,6 +25,72 @@ the browser engine or page-runtime rows. A JavaScript/WebGPU fixture that passes
 in Chrome or Safari likewise cannot pass the Servo row.
 
 ## Exact engine inspected
+
+### Mac continuation evidence, 2026-10-06
+
+The macOS arm64 portable suite passed under Rust 1.99.0 and Node 24.19.0.
+The locked native core also passed tests and Clippy under Rust 1.97.1,
+first with the MSRV override and then without it after setting only that
+crate's explicit MSRV. This resolves the manifest boundary, not engine linkage.
+See STATUS.md for the revocation fix and actual check inventory.
+
+The exact-pin upstream arm64 CI binary (`Servo 0.7.0-964981f4c`) rendered an
+ordinary HTTPS page. Its default preferences disable WebGPU, IndexedDB and
+service workers. With those three preferences enabled, the fixture passed
+WebGPU clear, IndexedDB and worker transfer; service-worker readiness/clients
+failed, matching missing pinned WebIDL members. Rustscript remains unavailable.
+WALA displayed its view-only UI and its 36-case GPU readback comparison passed.
+Recovery storage and saved-brush diagnostics failed; MP4 encoding was unavailable.
+Window-related panics appeared during resize/navigation; their root cause is not
+isolated. Authenticated editing and complete compatibility remain pending.
+See STATUS.md for hashes, flags, screenshots and reproducible smoke commands.
+This evidence does not establish a local engine build or native-import integration.
+
+The machine has full Xcode 27.0 and the iOS 27.0 SDK. A syntax-only Objective-C
+probe targeting `arm64-apple-ios17.4` successfully included UIKit, Metal and
+BrowserEngineKit headers using `xcrun --sdk iphoneos clang`. It produced no
+engine binary and exercised no runtime or entitlement. Its source and command
+log are in ignored `artifacts/ios-sdk-probe.m` and `ios-sdk-probe.log`.
+
+The pinned [target factory](https://github.com/servo/servo/blob/964981f4c6eaa49a1f82700a4fb51afc76c43785/python/servo/platform/build_target.py)
+recognizes the host, Android and OpenHarmony; other cross-target triples raise
+`Unknown build target`. The actual unmodified factory was invoked on macOS:
+`aarch64-apple-ios` failed with that error, while the host control returned
+`aarch64-apple-darwin`. This experiment stops before native compilation. An
+iOS port must therefore establish a build route and
+native dependencies before claiming renderer/input support. The pinned
+[servoshell manifest](https://github.com/servo/servo/blob/964981f4c6eaa49a1f82700a4fb51afc76c43785/ports/servoshell/Cargo.toml)
+puts iOS in its desktop dependency branch and enables `js_jit` and `multiprocess`
+by default. Neither feature selection establishes permitted iOS execution.
+
+**WASM/JIT/process arrangement:** the pinned runtime configures WASM baseline
+and optimizing compilation separately from JavaScript JIT settings. Turning off
+the JavaScript JIT alone is not evidence of a usable no-JIT WASM path. Actual
+SpiderMonkey execution, process separation and no-JIT conformance on iOS remain
+pending; no protection was disabled.
+
+**Signing/lifecycle/device:** no Mantle provisioning profile, signed iOS engine
+or physical-device execution was established. SDK header compilation does not
+test any of these. No agreement or entitlement request was submitted.
+
+**Distribution recheck:** Apple's live [guidelines](https://developer.apple.com/app-store/review/guidelines/)
+still direct browsing apps to WebKit or an approved alternative-engine
+entitlement. Its [EU route](https://developer.apple.com/support/alternative-browser-engines/)
+covers EU iOS/iPadOS distribution; the [Japan route](https://developer.apple.com/support/alternative-browser-engines-jp/)
+describes Japanese iOS distribution, with other jurisdictions requiring their
+own expressly permitted entitlement profiles. Both describe conditional JIT
+and multiprocess access, conformance thresholds and no-JIT requirements.
+**Inference: worldwide iOS shipping remains blocked by the absence of a
+demonstrated applicable authorization route.** Native API exposure also needs
+assessment under guideline 4.7.2 where applicable; a browser-engine entitlement
+is not blanket Rustscript approval.
+
+The three primary Apple pages were fetched again on 2026-10-06. Local HTML
+snapshots are ignored under `artifacts/apple-*.html`; their hashes are recorded
+with the continuation evidence. macOS engine builds and a second clean rebuild
+are held for storage: initially 12 GiB free, about 9 GiB after prerequisites.
+The user selected freeing space before large builds and subsequently confirmed
+they were AFK and could not do so. This hold does not establish an engine failure.
 
 Servo revision:
 `964981f4c6eaa49a1f82700a4fb51afc76c43785`, committed
