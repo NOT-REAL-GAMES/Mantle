@@ -160,12 +160,15 @@ final class Canvas: NSView {
             wrappers[item.id]?.isHidden = rectangle.isEmpty
             view.frame = NSRect(x: item.x - rectangle.minX, y: item.y - rectangle.minY, width: max(0, item.width), height: max(0, item.height))
             if let input = view as? GPUTextInput {
-                input.font = font(CGFloat(item.fontSize), item.bold)
+                input.style = item.textStyle
+                let content = item.textRect
+                input.contentInsets = NSEdgeInsets(top: max(0, content.minY - item.y), left: max(0, content.minX - item.x),
+                    bottom: max(0, item.rect.maxY - content.maxY), right: max(0, item.rect.maxX - content.maxX))
                 input.updateValue(item.text)
                 input.setAccessibilityLabel(item.label ?? "Text input")
                 input.refreshCaretActivity()
             } else if let action = view as? GPUActionControl {
-                action.font = font(CGFloat(item.fontSize), item.bold)
+                action.font = item.textStyle.font
                 action.title = item.text
                 action.setAccessibilityRole(item.kind == "link" ? .link : .button)
                 action.setAccessibilityLabel(item.label ?? item.text)
@@ -221,14 +224,16 @@ final class Canvas: NSView {
             guard let glyphs else { return }
             glyphs.beginFrame(scale: scale)
             var commands: [MantleGpuCommand] = []
-            for item in scene?.items ?? [] where item.rect.intersects(viewport) {
+            for item in scene?.items ?? [] {
+                let visibleBounds = item.kind == "text" ? item.rect.insetBy(dx: -item.fontSize, dy: -item.fontSize * 2) : item.rect
+                guard visibleBounds.intersects(viewport) else { continue }
                 let clip = (item.clippingRect ?? viewport).intersection(viewport)
                 guard !clip.isEmpty, !clip.isNull else { continue }
                 if ["box", "button", "input"].contains(item.kind) {
                     commands.append(gpuCommand(rect: item.rect, clip: clip, color: item.background, border: item.borderColor, borderWidth: item.borderWidth, radius: item.radius))
                 }
                 if item.kind == "text" {
-                    try glyphs.append(text: item.text, font: font(item.fontSize, item.bold), rect: item.rect, clip: clip, color: item.color, scale: scale, commands: &commands)
+                    try glyphs.append(text: item.text, font: item.textStyle.font, rect: item.rect, clip: clip, color: item.color, scale: scale, style: item.textStyle, commands: &commands)
                 } else if item.kind == "image" {
                     if let tiles = images[item.src] {
                         for tile in tiles {
@@ -255,12 +260,12 @@ final class Canvas: NSView {
                     }
                     if input.isFocused && input.caretVisible { commands.append(gpuCommand(rect: input.caretRect.offsetBy(dx: origin.x, dy: origin.y), clip: localClip, color: item.color)) }
                 } else if let action = controls[item.id] as? GPUActionControl, ["button", "link"].contains(item.kind) {
-                    let line = CTLineCreateWithAttributedString(NSAttributedString(string: item.text, attributes: [.font: action.font]))
-                    var ascent: CGFloat = 0, descent: CGFloat = 0
-                    let width = CTLineGetTypographicBounds(line, &ascent, &descent, nil)
-                    let baseline = CGPoint(x: item.x + (item.kind == "link" ? 0 : max(0, (item.width - width) / 2)), y: item.y + (item.height - ascent - descent) / 2 + ascent)
+                    let style = item.textStyle
+                    let content = item.textRect
+                    let measured = style.measure(text: item.text, maxWidth: content.width)
+                    let textRect = CGRect(x: content.minX, y: content.minY + max(0, (content.height - measured.height) / 2), width: content.width, height: measured.height)
                     if action.isPressed { commands.append(gpuCommand(rect: item.rect, clip: clip, color: [0,0,0,0.08], radius: item.radius)) }
-                    try glyphs.append(line: line, baseline: baseline, clip: clip.intersection(item.rect), color: item.color, scale: scale, commands: &commands)
+                    try glyphs.append(text: item.text, font: action.font, rect: textRect, clip: clip.intersection(item.rect), color: item.color, scale: scale, style: style, commands: &commands)
                     if action.isFocused { commands.append(gpuCommand(rect: item.rect, clip: clip, color: [0,0,0,0], border: [0.24,0.52,0.94,1], borderWidth: 2, radius: max(3, item.radius))) }
                 }
             }

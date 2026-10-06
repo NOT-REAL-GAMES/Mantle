@@ -3,7 +3,115 @@
 Date: 2026-10-06. Current continuation: macOS arm64. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
-## wgpu core renderer: implemented, surface verification pending
+## CSS essentials and programmable calc: implemented
+
+The user's corrected priority is the **highest-use 2%**, a focused essentials
+pass rather than a numerical CSS compatibility claim. Added inherited
+`text-align`, `direction`, installed `font-family` fallback, `line-height`, and
+`em`/`rem`/viewport lengths. Native measurement and GPU glyph placement share
+computed typography, including wrapped alignment, RTL start/end and zero-height
+line boxes. Controls use their actual content boxes for alignment, wrapping,
+selection/caret and IME geometry. Text overflowing a fixed-height box retains
+its measured extent while ancestor clipping remains authoritative.
+See [CSS_SUPPORT.md](CSS_SUPPORT.md) for exact value subsets and gaps.
+
+At the user's subsequent request, **`calc(...)` itself now accepts Rustscript
+blocks** with functions, conditionals, loops, arrays/records and recursion.
+`calc({ ...; return css.px(value); })` is a Mantle extension. Ordinary arithmetic
+also compiles to Rustscript; no JavaScript adapter or second execution
+interpreter was introduced. Length results retain pixel and percentage terms
+until Taffy's public layout adapter supplies the actual percentage basis.
+No upstream dependency patch was needed. CSS tokenization preserves nested
+function bodies, priority markers and Rustscript line comments.
+
+The evaluator has only pure unit/arithmetic hosts, fresh invocation state,
+20,000 instructions, 32 frames, 128 KiB accounted heap and a 50 ms wall guard.
+Its document-owned compiled cache is capped at 64 entries / 512 KiB, including
+recursive metadata allocation accounting and compile failures. Each layout
+permits 64 distinct source/context attempts, including failed attempts; repeated
+values share results. Failures produce diagnostics and preserve the preceding
+valid declaration; a late percentage-resolution coordinate overflow fails
+layout explicitly. Scroll/exposure/caret redraws reuse the scene. Scene calc
+statistics are separate from document VM calls and GPU submissions.
+See [CSS_CALC.md](CSS_CALC.md) for syntax, helpers, budgets and limitations.
+
+### Verified results
+
+- **145 Rust tests and four Node tests pass.** Workspace formatting and Clippy
+  with warnings denied, WASM release build/WASM Clippy, and the standalone
+  native probe pass. The standalone probe remains separate from page runtime
+  evidence. Report: `artifacts/css-calc-portable-checks.json`.
+- The command-line release app passes **95 integrated checks in a visible
+  window**, with `nativeSurfaceSubmissionVerified:true` and
+  `nativeWindowActionsVerified:true`. The Xcode Debug app passes the same 95
+  checks offscreen. Reports: `css-calc-visible/self-test.json` and
+  `css-calc-xcode-debug-ui/self-test.json` under `artifacts/`.
+- Checks include CoreText geometry, real GPU typography pixels at 1×/2×,
+  aligned input geometry, cache identity, recursive/loop results, containing-box
+  percentages, resize recalculation, and repaint without calculation/VM work.
+  GPU captures of both acceptance fixtures were inspected. The recursion and
+  loop bars each measure 168px; both percentage bars measure 368px inside a
+  400px container. CSS fixtures report no diagnostics.
+- Command-line release and **Xcode Debug/Release builds pass**; strict ad-hoc
+  signature verification passes. Dependencies and the existing build directory
+  were reused with the pinned toolchain. Debug/test debug information and
+  incremental compilation were disabled for these checks to conserve disk.
+- Earlier `css-visible/` was blocked by occlusion/locking; the final visible
+  run above passed. These programmatic checks and GPU readbacks still do not
+  establish physical keyboard/IME/VoiceOver conformance.
+
+### Measurements and reproduction
+
+Final release binary SHA-256:
+`d8ecd88588272e789ee6b5943cf143143147c590b0a59f2f68b581e4fd69173a065`.
+The bundle contains **6,494,385 bytes / 6.19 MiB**, versus 6,298,322 bytes / 6.01 MiB
+at the preceding renderer milestone. Measurements ran after builds/tests ended,
+using ten fresh launches and separate 30-second blank/counter idle samples.
+
+| Measurement | Visible window, 1× | Offscreen Metal, 2× | Target |
+| --- | --- | --- | --- |
+| Median process launch → first GPU submission | 471.4 ms | 207.3 ms | ≤500 ms |
+| Blank footprint, before → after idle | 33.97 → 29.33 MiB | 41.70 → 34.66 MiB | ≤64 MiB |
+| Counter footprint, before → after idle | 38.06 → 33.45 MiB | 48.39 → 39.86 MiB | ≤96 MiB |
+| Blank / counter idle CPU, one-core percentage | 0.244% / 0.221% | 0.102% / 0.080% | <0.5% |
+| Blank / counter GPU submissions across idle | 2 → 3 / 3 → 4 | 2 → 2 / 3 → 3 | Unchanged; **visible miss** |
+
+The visible run recorded one additional GPU submission in each idle sample;
+its cause is not attributed by the current instrumentation. VM calls stayed
+1 → 1 (blank) and 3 → 3 (counter) in both scopes. Investigating that visible
+invalidation remains follow-up work; the miss is not hidden by offscreen passes.
+All other targets pass, including the 64 MiB installed-size target.
+
+The comparable preceding offscreen median was 192.5 ms; this run is 207.3 ms.
+This is a development-host sample, not a controlled performance regression
+study. Visible samples range 351.3–1552.6 ms; offscreen samples range
+195.0–1286.6 ms. The startup target is a median; these are submission timestamps,
+not physical presentation times. OS caches were not flushed.
+
+Owned counter textures are 1,048,577 bytes in the visible path, or 13,491,777
+bytes including the 2× offscreen target; buffers are 65,552 bytes. Blank buffers
+are 272 bytes. Driver/swapchain allocations remain excluded from owned-resource
+counts and included as applicable in process footprint. These counts must not
+be summed as independent physical allocations on unified memory.
+
+Reports: `artifacts/css-calc-visible-measurements/summary.json`
+(`2026-10-06T16:28:37.116Z`) and
+`artifacts/css-calc-offscreen-measurements/summary.json`
+(`2026-10-06T16:30:28.697Z`). Use `MANTLE_MEASURE_DIR` when rerunning the
+measurement script to preserve previous reports. The combined source patch is
+`artifacts/css-essentials-calc.patch`, against commit `8d8d923`; its application
+to an archived base checkout is checked separately. Build/report/patch hashes
+and the final source commit are recorded in `artifacts/css-calc-evidence.json`.
+
+The previously reported interactive document Rustscript timeout remains
+**deferred**. Its VM limits were not changed. Full CSS math/inline/font matching,
+MSDF and gradient/image-filled text, general website compatibility, browser
+WebGPU, JavaScript translation and physical iOS/worldwide distribution gates
+remain separate work. The live Example Domain check now accepts `text-align`
+and relative lengths but still reports its font shorthand, `color-scheme`,
+`light-dark()` and JavaScript as unsupported.
+
+## wgpu core renderer: preceding milestone
 
 The current application paints all page content through **wgpu 29.0.4 / Metal**:
 boxes, rounded borders, images, glyphs, buttons, links, input text, selection,
@@ -56,13 +164,14 @@ This is not full IME, VoiceOver or physical-user conformance.
 - GPU-readback counter/form/scroll/image and dedicated GPU-fixture captures were
   inspected for upright Unicode text, emoji, control text and PNG orientation.
   These PNGs contain the page viewport, not a screenshot of the window chrome.
-- **Visible surface verification is blocked by the locked Mac.** The actual
+- **At this earlier milestone, visible verification was blocked by the locked Mac.** The actual
   window run reached no GPU submission and exited via its 20-second watchdog.
   `artifacts/wgpu-window-attempt/self-test.json` records a failed availability
   check, `nativeSurfaceSubmissionVerified:false` and
   `nativeWindowActionsVerified:false`. Offscreen passes do not replace it.
   Real mouse/keyboard/IME/VoiceOver behavior and display-scale transitions still
-  need an unlocked desktop; physical-device/iOS gates remain separate.
+  need manual desktop checks; physical-device/iOS gates remain separate. The
+  later visible verification results are recorded in the CSS section above.
 
 ### Current measurements
 

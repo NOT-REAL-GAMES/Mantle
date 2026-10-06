@@ -1,0 +1,45 @@
+html { font-size: 16px; }
+body { margin: 0; color: #173c36; background: #edf4f1; font-family: system-ui, sans-serif; font-size: 16px; line-height: 1.4; }
+main { width: 90vw; max-width: 56rem; margin: 24px auto; }
+.intro { text-align: center; margin-bottom: 20px; }
+.eyebrow { margin: 0; font-size: 12px; font-weight: bold; color: #51796d; }
+h1 { font-size: 30px; margin: 8px 0; }
+h2 { font-size: 20px; margin: 0 0 8px; }
+p { margin: 8px 0; }
+.card { padding: 16px 20px; margin: 14px 0; background: white; border: 1px solid #bed4cb; border-radius: 10px; }
+.bar { height: 32px; margin: 8px 0; background: #237a63; color: white; font-size: 14px; line-height: 32px; text-align: center; border-radius: 4px; }
+.recursive-width {
+  width: calc({
+    function fib(n: number): number {
+      if (n < 2) { return n; }
+      return fib(n - 1) + fib(n - 2);
+    }
+    return css.px(fib(8) * 8);
+  });
+}
+.loop-width {
+  width: calc({
+    let sum = 0;
+    let i = 1;
+    while (i <= 6) {
+      sum = sum + i;
+      i = i + 1;
+    }
+    return css.px(sum * 8);
+  });
+  background: #396ab1;
+}
+.basis { width: 400px; border: 1px solid #759a87; }
+.standard-percent { width: calc(100% - 2rem); }
+.program-percent { width: calc({ return css.sub(css.percent(100), css.rem(2)); }); background: #396ab1; }
+.viewport-width { width: calc({ return css.sub(css.vw(50), css.rem(1)); }); }
+.scalar-line-height {
+  width: 400px;
+  line-height: calc({
+    let total = 0;
+    for (let i = 0; i < 3; i = i + 1) { total = total + 0.5; }
+    return total;
+  });
+}
+.caption { color: #51796d; font-size: 13px; }
+a { color: #176653; }

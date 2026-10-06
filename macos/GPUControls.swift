@@ -6,6 +6,17 @@ import CoreText
 final class GPUTextInput: NSView, NSTextInputClient {
     var nodeID: UInt64 = 0
     var font: NSFont = .systemFont(ofSize: 16) { didSet { invalidateText() } }
+    var style: PageTextStyle? {
+        didSet {
+            if let style { font = style.font }
+            else { invalidateText() }
+        }
+    }
+    /// The engine supplies border + padding insets. The default preserves the
+    /// standalone responder's legacy geometry when no document style is used.
+    var contentInsets = NSEdgeInsets(top: 2, left: 6, bottom: 2, right: 6) {
+        didSet { invalidateText() }
+    }
     var onChange: ((String) -> Bool)?
     var onEnter: ((String) -> Void)?
     var onInvalidate: (() -> Void)?
@@ -62,17 +73,25 @@ final class GPUTextInput: NSView, NSTextInputClient {
     var displayValue: String { text }
     var textLine: CTLine {
         if let cachedLine { return cachedLine }
-        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: style?.attributes(font: font) ?? [.font: font]))
         cachedLine = line
         return line
     }
-    var textClipRect: NSRect { bounds.insetBy(dx: 6, dy: 2) }
+    var textClipRect: NSRect {
+        let left = min(bounds.width, max(0, contentInsets.left))
+        let top = min(bounds.height, max(0, contentInsets.top))
+        return NSRect(x: bounds.minX + left, y: bounds.minY + top,
+                      width: max(0, bounds.width - left - max(0, contentInsets.right)),
+                      height: max(0, bounds.height - top - max(0, contentInsets.bottom)))
+    }
     var textOrigin: CGPoint {
         var ascent: CGFloat = 0
         var descent: CGFloat = 0
         _ = CTLineGetTypographicBounds(textLine, &ascent, &descent, nil)
         if ascent + descent == 0 { ascent = font.ascender; descent = -font.descender }
-        return CGPoint(x: 6 - horizontalOffset, y: (bounds.height - ascent - descent) / 2 + ascent)
+        let alignment = style?.singleLineOffset(line: textLine, width: max(1, textClipRect.width - 1)) ?? 0
+        return CGPoint(x: textClipRect.minX + alignment - horizontalOffset,
+                       y: textClipRect.minY + (textClipRect.height - ascent - descent) / 2 + ascent)
     }
     private var lineHeight: CGFloat { max(1, font.ascender - font.descender) }
     private var activeIndex: Int { selection.length > 0 && anchor == NSMaxRange(selection) ? selection.location : NSMaxRange(selection) }
@@ -222,7 +241,7 @@ final class GPUTextInput: NSView, NSTextInputClient {
         guard range.location != NSNotFound, range.location <= text.utf16.count else { return nil }
         let actual = bounded(range)
         actualRange?.pointee = actual
-        return NSAttributedString(string: (text as NSString).substring(with: actual), attributes: [.font: font])
+        return NSAttributedString(string: (text as NSString).substring(with: actual), attributes: style?.attributes(font: font) ?? [.font: font])
     }
     func insertText(_ string: Any, replacementRange: NSRange) {
         let target = replacementRange.location != NSNotFound ? replacementRange : (hasMarkedText() ? marked : selection)

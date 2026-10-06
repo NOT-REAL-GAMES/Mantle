@@ -3,7 +3,9 @@ mod lexer;
 mod lower;
 mod parser;
 
-use rustscript_vm::bytecode::{HostSignature, Program, Span, standard_hosts};
+use rustscript_vm::bytecode::{
+    HostSignature, Instruction, Op, Program, Span, Type, standard_hosts,
+};
 use std::fmt;
 
 /// A source byte range and a human-readable compilation failure.
@@ -84,4 +86,135 @@ pub fn compile_with_limits(
     let tokens = lexer::lex(source, limits)?;
     let ast = parser::parse(tokens, limits)?;
     lower::lower(ast, hosts, limits)
+}
+
+/// The private result callback used by `compile_computed_with_limits`. Its
+/// spelling cannot be expressed as a Rustscript source identifier.
+pub const COMPUTED_RESULT_HOST: &str = "<computed-result>";
+
+/// Compile a pure, synchronous value body with top-level function declarations
+/// and `return`. Return types are inferred once by the ordinary compiler. The
+/// generated entry calls the body and passes its result to a typed private host
+/// callback; source text cannot call that callback or override its signature.
+/// The embedding supplies only its allowed hosts and handles the final callback.
+pub fn compile_computed_with_limits(
+    source: &str,
+    hosts: Vec<HostSignature>,
+    limits: CompileLimits,
+) -> Result<Program, Diagnostic> {
+    let span = Span {
+        start: 0,
+        end: source.len(),
+    };
+    if source.len() > limits.max_source_bytes {
+        return Err(Diagnostic::new(span, "source byte limit exceeded"));
+    }
+    if hosts
+        .iter()
+        .any(|host| host.name == COMPUTED_RESULT_HOST || host.is_async)
+    {
+        return Err(Diagnostic::new(
+            span,
+            "computed values require synchronous public hosts",
+        ));
+    }
+    // Reserve space for the wrapper, private host, and generated entry before
+    // ordinary lowering applies the same global register/instruction budgets.
+    if limits.max_functions < 2
+        || hosts.len() >= limits.max_functions
+        || limits.max_registers < 2
+        || limits.max_instructions < 3
+    {
+        return Err(Diagnostic::new(
+            span,
+            "computed value compiler limit exceeded",
+        ));
+    }
+    let limits = CompileLimits {
+        max_nesting: limits.max_nesting.min(64),
+        ..limits
+    };
+    let tokens = lexer::lex(source, limits)?;
+    let mut ast = parser::parse(tokens, limits)?;
+    if ast.functions.len() + 1 >= limits.max_functions
+        || ast.functions.iter().any(|function| function.is_async)
+    {
+        return Err(Diagnostic::new(
+            span,
+            "computed values require bounded synchronous functions",
+        ));
+    }
+    let wrapper_index = ast.functions.len();
+    ast.functions.push(parser::Function {
+        name: "<computed-body>".into(),
+        params: Vec::new(),
+        result: None,
+        is_async: false,
+        body: parser::Stmt {
+            kind: parser::Statement::Block(std::mem::take(&mut ast.statements)),
+            span,
+        },
+        span,
+    });
+    let mut program = lower::lower(
+        ast,
+        hosts,
+        CompileLimits {
+            max_registers: limits.max_registers - 2,
+            max_instructions: limits.max_instructions - 3,
+            ..limits
+        },
+    )?;
+    let result = program.functions[wrapper_index].result.clone();
+    fn host_value(ty: &Type) -> bool {
+        match ty {
+            Type::Number | Type::Boolean | Type::String => true,
+            Type::Record(fields) => fields.iter().all(|(_, ty)| host_value(ty)),
+            _ => false,
+        }
+    }
+    if !host_value(&result) {
+        return Err(Diagnostic::new(
+            span,
+            "computed body must return a scalar or closed record",
+        ));
+    }
+    let capture_index = program.hosts.len();
+    program.hosts.push(HostSignature {
+        name: COMPUTED_RESULT_HOST.into(),
+        params: vec![result.clone()],
+        result: Type::Void,
+        is_async: false,
+    });
+    let entry = &mut program.functions[program.entry];
+    entry.registers = vec![result, Type::Void];
+    entry.code = vec![
+        Instruction {
+            op: Op::Call {
+                dst: 0,
+                function: wrapper_index,
+                args: Vec::new(),
+            },
+            span,
+        },
+        Instruction {
+            op: Op::HostCall {
+                dst: 1,
+                host: capture_index,
+                args: vec![0],
+            },
+            span,
+        },
+        Instruction {
+            op: Op::Return { src: 1 },
+            span,
+        },
+    ];
+    rustscript_vm::verify(&program).map_err(|error| {
+        Diagnostic::new(
+            error.span,
+            format!("bytecode validation failed: {}", error.message),
+        )
+    })?;
+    Ok(program)
 }

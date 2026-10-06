@@ -1,0 +1,36 @@
+html { font-size: 16px; }
+body { margin: 0; color: #193934; background: #edf4f1; font-family: system-ui, sans-serif; font-size: 1rem; line-height: 1.4; }
+main { width: 90vw; max-width: 56rem; margin: 1.5rem auto; }
+.intro { text-align: center; margin-bottom: 1rem; }
+.eyebrow { font-size: 0.75rem; font-weight: bold; color: #4c776c; margin: 0; }
+h1 { font-size: 2rem; line-height: 1.2; margin: 0.5rem 0; }
+h2 { font-size: 1.125rem; line-height: normal; margin: 0 0 0.65rem; }
+p { margin: 0.4rem 0; }
+.card { padding: 1em 1.25em; margin: 0.85rem 0; border: 1px solid #bed4cb; border-radius: 10px; background: white; }
+.alignment { padding: 0.35em 0.6em; background: #edf4f1; border-radius: 4px; }
+.center { text-align: center; }
+.right { text-align: right; }
+.columns { display: flex; flex-wrap: wrap; gap: 0.5rem 4%; }
+.sample { width: 48%; box-sizing: border-box; padding: 0.35em 0; }
+.justify { text-align: justify; }
+.rtl { direction: rtl; }
+.start { text-align: start; }
+.end { text-align: end; }
+.caption { color: #527568; font-size: 0.75rem; line-height: 1.4; }
+.rtl .caption { direction: ltr; text-align: left; }
+.monospace { font-family: monospace; font-size: 1.125rem; }
+.serif { font-family: serif; font-size: 1.25rem; }
+.family-fallback { font-family: "Mantle Deliberately Missing Family", system-ui, sans-serif; }
+.unitless-line { line-height: 1.5; }
+.fixed-line { line-height: 28px; }
+.em-line { line-height: 1.75em; }
+.rem-line { line-height: 1.75rem; }
+.percent-line { line-height: 150%; }
+.relative-box { min-height: 8vh; padding: 1em; margin: 1rem 0; background: #dcebe3; border-radius: 10px; text-align: center; font-size: 2vmin; }
+.viewport-type { font-size: 2vmax; font-weight: bold; }
+.left-padded-button, .right-padded-button { height: 3.5rem; padding: 0.5rem 0.5rem 0.5rem 2.5rem; border: 2px solid #a5c8b7; background: #edf4f1; }
+.left-padded-button { text-align: left; }
+.right-padded-button { text-align: right; }
+label { margin: 0.7rem 0 0.25rem; }
+.aligned-input { width: 75%; height: 2.5rem; text-align: right; font-family: monospace; }
+a { color: #176653; margin: 1rem 0; }

@@ -1,0 +1,64 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Mantle · CSS essentials</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <div class="intro">
+    <p class="eyebrow">MANTLE / CSS ESSENTIALS</p>
+    <h1>Give every word its place.</h1>
+    <p>Alignment, font choice, line spacing, and fluid dimensions.</p>
+  </div>
+
+  <section class="card">
+    <h2>Alignment follows the text box.</h2>
+    <div class="alignment center"><p id="center">Centered text inherits its alignment.</p></div>
+    <p id="right" class="alignment right">Right aligned, against the same edge.</p>
+    <div class="columns">
+      <p id="justify" class="sample justify">A small collection of familiar CSS properties gives a document its rhythm. These wrapped lines justify across their content box; the final line stays at the start.</p>
+      <div class="sample rtl">
+        <p id="rtl-start" class="start">بداية السطر هنا — مرحبًا بالعالم</p>
+        <p id="rtl-end" class="end">نهاية السطر هنا — مرحبًا بالعالم</p>
+        <p class="caption">RTL start is right; RTL end is left.</p>
+      </div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Different families. Real shaped glyphs.</h2>
+    <p id="monospace" class="monospace">Monospace: iii WWW 012345 · Café 東京 👋</p>
+    <p id="serif" class="serif">Serif: office, affine, Reykjavík · AVMW</p>
+    <p id="family-fallback" class="family-fallback">Missing family → system-ui: crisp, familiar text.</p>
+  </section>
+
+  <section class="card">
+    <h2>Line height is part of the layout.</h2>
+    <div class="columns">
+      <p id="unitless-line" class="sample unitless-line">Unitless 1.5: this narrow text wraps onto several comfortably spaced lines.</p>
+      <p id="fixed-line" class="sample fixed-line">Fixed 28px: this narrow text wraps onto several consistently spaced lines.</p>
+      <p id="em-line" class="sample em-line">Relative 1.75em: this narrow text wraps onto several spacious lines.</p>
+      <p id="rem-line" class="sample rem-line">Root 1.75rem: this narrow text wraps onto several spacious lines.</p>
+      <p id="percent-line" class="sample percent-line">Percentage 150%: this narrow text wraps onto several comfortably spaced lines.</p>
+    </div>
+  </section>
+
+  <section id="relative-box" class="relative-box">
+    <p class="viewport-type">Resize the window. The page adapts.</p>
+    <p class="caption">90vw width · 56rem maximum · auto margins · em padding · vh minimum height · vmin/vmax text</p>
+  </section>
+  <section class="card">
+    <h2>Controls respect their content edges.</h2>
+    <div class="columns">
+      <button id="left-padded-button" class="sample left-padded-button">Left aligned button</button>
+      <button id="right-padded-button" class="sample right-padded-button">Right aligned button</button>
+    </div>
+    <label for="aligned-input">Right aligned, editable text</label>
+    <input id="aligned-input" class="aligned-input" value="Café 東京 👋" aria-label="Right aligned, editable text">
+  </section>
+  <a href="../gpu/index.html">GPU primitives and input fixture</a>
+</main>
+</body>
+</html>

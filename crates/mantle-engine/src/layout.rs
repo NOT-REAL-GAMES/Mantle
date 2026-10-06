@@ -8,8 +8,7 @@ use taffy::{prelude::*, style::Overflow};
 
 struct Measure {
     text: String,
-    font_size: f32,
-    bold: bool,
+    text_style: crate::TextStyle,
     image: bool,
 }
 struct Render {
@@ -31,6 +30,17 @@ impl Document {
         height: f32,
         measure: &mut crate::TextMeasurer<'_>,
     ) -> Result<Scene, String> {
+        self.layout_styled(width, height, &mut |text, style, available| {
+            measure(text, style.font_size, style.bold, available)
+        })
+    }
+
+    pub fn layout_styled(
+        &mut self,
+        width: f32,
+        height: f32,
+        measure: &mut crate::StyledTextMeasurer<'_>,
+    ) -> Result<Scene, String> {
         if !width.is_finite()
             || !height.is_finite()
             || !(1.0..=16384.0).contains(&width)
@@ -38,7 +48,16 @@ impl Document {
         {
             return Err("viewport dimensions must be finite and between 1 and 16384".into());
         }
-        let styles = css::compute(&self.nodes, &self.rules, &mut self.diagnostics)?;
+        let evaluator = self.calc_evaluator.clone();
+        let calc = crate::calc::CalcPass::new(&evaluator);
+        let styles = css::compute(
+            &self.nodes,
+            &self.rules,
+            width,
+            height,
+            &calc,
+            &mut self.diagnostics,
+        )?;
         let mut labels = HashMap::new();
         for (index, node) in self.nodes.iter().enumerate() {
             if node.alive
@@ -64,82 +83,125 @@ impl Document {
             .map_err(|e| e.to_string())?;
         let mut invalid_measure = false;
         let mut calls = 0usize;
-        tree.compute_layout_with_measure(
-            render.layout,
-            Size {
-                width: AvailableSpace::Definite(width),
-                height: AvailableSpace::MaxContent,
-            },
-            |inputs, _, context, style| {
-                taffy::compute_leaf_layout(
-                    inputs,
-                    style,
-                    |_, _| 0.0,
-                    |known, available| {
-                        let Some(context) = context.as_deref() else {
-                            return Size::ZERO;
-                        };
-                        if context.image {
-                            return Size {
-                                width: known.width.unwrap_or(320.0),
-                                height: known.height.unwrap_or(180.0),
+        let (mut items, root_height) = {
+            let mut measure_leaf =
+                |inputs,
+                 _,
+                 context: Option<&Measure>,
+                 style: &taffy::Style,
+                 arena: &crate::calc::CalcArena| {
+                    taffy::compute_leaf_layout(
+                        inputs,
+                        style,
+                        |value, basis| arena.resolve(value, basis),
+                        |known, available| {
+                            let Some(context) = context else {
+                                return Size::ZERO;
                             };
-                        }
-                        if context.text.is_empty() {
-                            return Size::ZERO;
-                        }
-                        let available_width = known
-                            .width
-                            .unwrap_or(match available.width {
-                                AvailableSpace::Definite(w) => w,
-                                AvailableSpace::MinContent => 1.0,
-                                AvailableSpace::MaxContent => 100_000.0,
-                            })
-                            .clamp(1.0, 100_000.0);
-                        if !available_width.is_finite() {
-                            invalid_measure = true;
-                            return Size::ZERO;
-                        }
-                        calls += 1;
-                        if calls > 100_000 {
-                            invalid_measure = true;
-                            return Size::ZERO;
-                        }
-                        let (mut measured_width, mut measured_height) = measure(
-                            &context.text,
-                            context.font_size,
-                            context.bold,
-                            available_width,
-                        );
-                        if !measured_width.is_finite()
-                            || !measured_height.is_finite()
-                            || measured_width < 0.0
-                            || measured_height < 0.0
-                            || measured_width > 1_000_000.0
-                            || measured_height > 1_000_000.0
-                        {
-                            invalid_measure = true;
-                            measured_width = 0.0;
-                            measured_height = 0.0;
-                        }
-                        Size {
-                            width: known.width.unwrap_or(measured_width),
-                            height: known.height.unwrap_or(measured_height),
-                        }
-                    },
-                )
-            },
-        )
-        .map_err(|e| e.to_string())?;
+                            if context.image {
+                                return Size {
+                                    width: known.width.unwrap_or(320.0),
+                                    height: known.height.unwrap_or(180.0),
+                                };
+                            }
+                            if context.text.is_empty() {
+                                return Size::ZERO;
+                            }
+                            let available_width = known
+                                .width
+                                .unwrap_or(match available.width {
+                                    AvailableSpace::Definite(w) => w,
+                                    AvailableSpace::MinContent => 1.0,
+                                    AvailableSpace::MaxContent => 100_000.0,
+                                })
+                                .clamp(1.0, 100_000.0);
+                            if !available_width.is_finite() {
+                                invalid_measure = true;
+                                return Size::ZERO;
+                            }
+                            calls += 1;
+                            if calls > 100_000 {
+                                invalid_measure = true;
+                                return Size::ZERO;
+                            }
+                            let (mut measured_width, mut measured_height) =
+                                measure(&context.text, &context.text_style, available_width);
+                            if !measured_width.is_finite()
+                                || !measured_height.is_finite()
+                                || measured_width < 0.0
+                                || measured_height < 0.0
+                                || measured_width > 1_000_000.0
+                                || measured_height > 1_000_000.0
+                            {
+                                invalid_measure = true;
+                                measured_width = 0.0;
+                                measured_height = 0.0;
+                            }
+                            Size {
+                                width: known.width.unwrap_or(measured_width),
+                                height: known.height.unwrap_or(measured_height),
+                            }
+                        },
+                    )
+                };
+            let mut view =
+                crate::layout_tree::LayoutView::new(&mut tree, &calc.arena, &mut measure_leaf);
+            view.compute(
+                render.layout,
+                Size {
+                    width: AvailableSpace::Definite(width),
+                    height: AvailableSpace::MaxContent,
+                },
+            );
+            calc.arena.check()?;
+            let mut items = vec![];
+            self.paint(&mut render, &view, &styles, (0.0, 0.0), None, &mut items)?;
+            let root_height = view.layout(render.layout)?.size.height;
+            (items, root_height)
+        };
         if invalid_measure {
             return Err(
                 "native text measurement returned invalid dimensions or exceeded call limit".into(),
             );
         }
-        let mut items = vec![];
-        self.paint(&mut render, &tree, &styles, (0.0, 0.0), None, &mut items)?;
+        for diagnostic in calc.diagnostics() {
+            self.diagnose(diagnostic);
+        }
         if items.len() > 20_000 {
             return Err("display-list item limit exceeded".into());
+        }
+        // Layout boxes retain authored heights, but visible text can overflow a
+        // fixed-height box. Measure again at its final content width so painting,
+        // viewport culling, and root scrolling include every laid-out line.
+        // The box item and ancestor clips remain unchanged.
+        for item in items.iter_mut().filter(|item| item.kind == "text") {
+            if item.width <= 0.0 {
+                continue;
+            }
+            calls += 1;
+            if calls > 100_000 {
+                return Err("native text measurement exceeded call limit".into());
+            }
+            let text_style = crate::TextStyle {
+                font_size: item.font_size,
+                bold: item.bold,
+                text_align: item.text_align.clone(),
+                direction: item.direction.clone(),
+                font_family: item.font_family.clone(),
+                line_height: item.line_height,
+            };
+            let (measured_width, measured_height) = measure(&item.text, &text_style, item.width);
+            if !measured_width.is_finite()
+                || !measured_height.is_finite()
+                || measured_width < 0.0
+                || measured_height < 0.0
+                || measured_width > 1_000_000.0
+                || measured_height > 1_000_000.0
+            {
+                return Err("native text measurement returned invalid dimensions".into());
+            }
+            item.height = measured_height;
+            item.content_rect = [item.x, item.y, item.width, item.height];
         }
         let title = self
             .nodes
@@ -148,11 +210,6 @@ impl Document {
             .map(|i| normalized(&self.text_content(i)))
             .filter(|t| !t.is_empty())
             .unwrap_or_else(|| self.url.to_string());
-        let root_height = tree
-            .layout(render.layout)
-            .map_err(|e| e.to_string())?
-            .size
-            .height;
         let content_height = items
             .iter()
             .map(|i| {
@@ -172,6 +229,7 @@ impl Document {
             content_height,
             items,
             diagnostics: self.diagnostics.clone(),
+            calc_statistics: calc.statistics(),
         })
     }
     fn build_render(
@@ -274,8 +332,7 @@ impl Document {
                     style,
                     Measure {
                         text: text.clone(),
-                        font_size: styles[index].font_size,
-                        bold: styles[index].bold,
+                        text_style: styles[index].text_style(),
                         image: kind == "image",
                     },
                 )
@@ -324,7 +381,7 @@ impl Document {
     fn paint(
         &self,
         render: &mut Render,
-        tree: &TaffyTree<Measure>,
+        tree: &crate::layout_tree::LayoutView<'_, Measure>,
         styles: &[Computed],
         parent: (f32, f32),
         clip: Option<[f32; 4]>,
@@ -366,6 +423,22 @@ impl Document {
             y,
             width: layout.size.width,
             height: layout.size.height,
+            content_rect: [
+                x + layout.padding.left + layout.border.left,
+                y + layout.padding.top + layout.border.top,
+                (layout.size.width
+                    - layout.padding.left
+                    - layout.padding.right
+                    - layout.border.left
+                    - layout.border.right)
+                    .max(0.0),
+                (layout.size.height
+                    - layout.padding.top
+                    - layout.padding.bottom
+                    - layout.border.top
+                    - layout.border.bottom)
+                    .max(0.0),
+            ],
             text: render.text.clone(),
             href: node
                 .attrs
@@ -384,6 +457,10 @@ impl Document {
             radius: style.radius,
             font_size: style.font_size,
             bold: style.bold,
+            text_align: style.text_align.clone(),
+            direction: style.direction.clone(),
+            font_family: style.font_family.clone(),
+            line_height: style.used_line_height(),
             clip,
             label: render.label.clone(),
         };

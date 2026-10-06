@@ -1,10 +1,27 @@
 //! Small document, CSS, layout and display-list engine.
 use serde::Serialize;
+mod calc;
 mod css;
+mod css_source;
+mod layout_tree;
+pub use calc::CalcStatistics;
 mod dom;
 mod layout;
 pub use dom::Document;
 pub type TextMeasurer<'a> = dyn FnMut(&str, f32, bool, f32) -> (f32, f32) + 'a;
+pub type StyledTextMeasurer<'a> = dyn FnMut(&str, &TextStyle, f32) -> (f32, f32) + 'a;
+
+/// Computed text values shared by native shaping, measurement, and page painting.
+#[derive(Clone, Debug, Serialize)]
+pub struct TextStyle {
+    pub font_size: f32,
+    pub bold: bool,
+    pub text_align: String,
+    pub direction: String,
+    pub font_family: Vec<String>,
+    /// A used line height in pixels, or -1 for the platform's normal metrics.
+    pub line_height: f32,
+}
 
 #[derive(Clone, Debug, Serialize)]
 pub struct Resource {
@@ -20,6 +37,8 @@ pub struct PaintItem {
     pub y: f32,
     pub width: f32,
     pub height: f32,
+    /// Page-space content box after removing the computed padding and border.
+    pub content_rect: [f32; 4],
     pub text: String,
     pub href: String,
     pub src: String,
@@ -30,6 +49,10 @@ pub struct PaintItem {
     pub radius: f32,
     pub font_size: f32,
     pub bold: bool,
+    pub text_align: String,
+    pub direction: String,
+    pub font_family: Vec<String>,
+    pub line_height: f32,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clip: Option<[f32; 4]>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -44,4 +67,5 @@ pub struct Scene {
     pub content_height: f32,
     pub items: Vec<PaintItem>,
     pub diagnostics: Vec<String>,
+    pub calc_statistics: CalcStatistics,
 }

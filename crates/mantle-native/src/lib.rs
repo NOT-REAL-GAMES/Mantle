@@ -1,6 +1,6 @@
 //! Document-owned Rustscript runtime. The C ABI is a trusted native embedding
 //! boundary, never a guest FFI. All calls for one handle must stay on one thread.
-use mantle_engine::{Document, TextMeasurer};
+use mantle_engine::{Document, StyledTextMeasurer, TextMeasurer, TextStyle};
 pub use mantle_renderer::*;
 use rustscript_compiler::compile_with_hosts;
 use rustscript_vm::bytecode::{HostSignature, Type, standard_hosts};
@@ -375,6 +375,16 @@ impl Browser {
         height: f32,
         measure: &mut TextMeasurer<'_>,
     ) -> Result<Json, String> {
+        self.frame_styled(width, height, &mut |text, style, available| {
+            measure(text, style.font_size, style.bold, available)
+        })
+    }
+    fn frame_styled(
+        &mut self,
+        width: f32,
+        height: f32,
+        measure: &mut StyledTextMeasurer<'_>,
+    ) -> Result<Json, String> {
         if !width.is_finite()
             || !height.is_finite()
             || width <= 0.0
@@ -414,7 +424,7 @@ impl Browser {
         let scene = if self.dirty.replace(false) {
             match &self.document {
                 Some(document) => {
-                    let laid_out = document.borrow_mut().layout(width, height, measure);
+                    let laid_out = document.borrow_mut().layout_styled(width, height, measure);
                     match laid_out {
                         Ok(scene) => Some(scene),
                         Err(error) => {
@@ -443,6 +453,19 @@ impl Drop for Browser {
 }
 
 type Measure = unsafe extern "C" fn(*const c_char, f32, i32, f32, *mut f32, *mut f32);
+/// Call-scoped view of computed text style; every pointer expires with the callback.
+#[repr(C)]
+pub struct MantleTextStyle {
+    pub font_size: f32,
+    pub bold: i32,
+    pub font_families: *const *const c_char,
+    pub font_family_count: usize,
+    pub line_height: f32,
+    pub text_align: i32,
+    pub direction: i32,
+}
+type StyledMeasure =
+    unsafe extern "C" fn(*const c_char, *const MantleTextStyle, f32, *mut f32, *mut f32);
 fn string(value: Json) -> *mut c_char {
     CString::new(value.to_string())
         .expect("JSON escapes zero bytes")
@@ -632,6 +655,76 @@ pub unsafe extern "C" fn mantle_frame(
             browser.cancel();
             browser.state = "error";
             string(json!({"error":"native frame processing failed","runtime_state":"error"}))
+        }
+    }
+}
+/// # Safety
+/// Handle must be live/exclusive. Callback pointers live only for the call;
+/// callbacks must not re-enter or destroy the handle. Computed styles match paint.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_frame_styled(
+    handle: *mut c_void,
+    width: f32,
+    height: f32,
+    measure: Option<StyledMeasure>,
+) -> *mut c_char {
+    let Some(browser) = (unsafe { browser(handle) }) else {
+        return string(json!({"error":"invalid native handle"}));
+    };
+    let mut native_measure = |text: &str, style: &TextStyle, max_width: f32| {
+        if let Some(callback) = measure {
+            let text = CString::new(text.replace('\0', "�")).expect("zero bytes replaced");
+            let families: Vec<_> = style
+                .font_family
+                .iter()
+                .map(|family| CString::new(family.replace('\0', "�")).expect("zero bytes replaced"))
+                .collect();
+            let pointers: Vec<_> = families.iter().map(|family| family.as_ptr()).collect();
+            let native = MantleTextStyle {
+                font_size: style.font_size,
+                bold: i32::from(style.bold),
+                font_families: pointers.as_ptr(),
+                font_family_count: pointers.len(),
+                line_height: style.line_height,
+                text_align: match style.text_align.as_str() {
+                    "end" => 1,
+                    "left" => 2,
+                    "right" => 3,
+                    "center" => 4,
+                    "justify" => 5,
+                    _ => 0,
+                },
+                direction: i32::from(style.direction == "rtl"),
+            };
+            let (mut w, mut h) = (0.0, 0.0);
+            // SAFETY: all owned inputs outlive the trusted synchronous callback.
+            unsafe { callback(text.as_ptr(), &native, max_width, &mut w, &mut h) };
+            (w, h)
+        } else {
+            (
+                (text.chars().count() as f32 * style.font_size * 0.55).min(max_width.max(1.0)),
+                if style.line_height < 0.0 {
+                    style.font_size * 1.3
+                } else {
+                    style.line_height
+                },
+            )
+        }
+    };
+    match catch_unwind(AssertUnwindSafe(|| {
+        browser.frame_styled(width, height, &mut native_measure)
+    })) {
+        Ok(Ok(frame)) => string(frame),
+        Ok(Err(error)) => {
+            browser.diagnostic(&error);
+            string(
+                json!({"error":error,"runtime_state":"error","next_wake_ms":null,"diagnostics":browser.diagnostics}),
+            )
+        }
+        Err(_) => {
+            browser.cancel();
+            browser.state = "error";
+            string(json!({"error":"native styled frame processing failed","runtime_state":"error"}))
         }
     }
 }
@@ -965,6 +1058,133 @@ mod tests {
                 .unwrap(),
             "World"
         );
+    }
+    #[test]
+    fn pure_css_programs_layout_without_creating_a_page_vm() {
+        let mut browser = Browser::new();
+        browser.open("mantle://fixture/calc/native.html", r#"<style>
+            body {margin:0} #parent {width:50vw}
+            #mixed {width:calc(50% - 12px);height:8px}
+            #recursive {height:8px;width:calc({
+                function factorial(n:number):number {
+                    if (n <= 1) {return 1;} return n * factorial(n - 1);
+                }
+                return css.px(factorial(5));
+            })}
+            #failed {height:8px;width:23px;width:calc({while(true) {} return css.px(1);})}
+            </style><div id=parent><div id=mixed></div><div id=recursive></div><div id=failed></div></div>"#).unwrap();
+        let find = |name| {
+            browser
+                .document
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .find(name)
+                .unwrap()
+        };
+        let (mixed, recursive, failed) = (find("mixed"), find("recursive"), find("failed"));
+        let rendered = frame(&mut browser);
+        let width = |scene: &Json, id| {
+            scene["scene"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["id"] == id)
+                .unwrap()["width"]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!(width(&rendered, mixed), 188.0);
+        assert_eq!(width(&rendered, recursive), 120.0);
+        assert_eq!(width(&rendered, failed), 23.0);
+        assert!(
+            rendered["scene"]["calc_statistics"]["errors"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert!(browser.vm.is_none());
+        assert_eq!(rendered["runtime_state"], "finished");
+        assert!(frame(&mut browser)["scene"].is_null());
+        let resized = browser
+            .frame(1000.0, 600.0, &mut |text, size, _, max_width| {
+                ((text.len() as f32 * size * 0.5).min(max_width), size * 1.3)
+            })
+            .unwrap();
+        assert_eq!(width(&resized, mixed), 238.0);
+        assert_eq!(width(&resized, recursive), 120.0);
+        assert!(browser.vm.is_none());
+    }
+    #[test]
+    fn styled_ffi_measurement_matches_paint_and_rejects_invalid_geometry() {
+        unsafe extern "C" fn measure(
+            text: *const c_char,
+            style: *const MantleTextStyle,
+            _: f32,
+            width: *mut f32,
+            height: *mut f32,
+        ) {
+            // A mismatch becomes invalid geometry, so assertions never unwind
+            // through the C callback boundary.
+            unsafe {
+                let style = &*style;
+                let valid = CStr::from_ptr(text).to_bytes() == b"Sample"
+                    && style.font_size == 24.0
+                    && style.bold == 1
+                    && style.line_height == 36.0
+                    && style.text_align == 4
+                    && style.direction == 1
+                    && style.font_family_count == 2
+                    && CStr::from_ptr(*style.font_families).to_bytes() == b"Missing Font"
+                    && CStr::from_ptr(*style.font_families.add(1)).to_bytes() == b"serif";
+                *width = if valid { 123.0 } else { f32::NAN };
+                *height = 36.0;
+            }
+        }
+        unsafe extern "C" fn invalid_measure(
+            _: *const c_char,
+            _: *const MantleTextStyle,
+            _: f32,
+            width: *mut f32,
+            height: *mut f32,
+        ) {
+            unsafe {
+                *width = f32::INFINITY;
+                *height = 1.0;
+            }
+        }
+        let handle = mantle_create();
+        let url = CString::new("mantle://fixture/styled/index.html").unwrap();
+        let html = CString::new("<p style=\"font-size:24px;font-weight:bold;font-family:'Missing Font',serif;text-align:center;direction:rtl;line-height:1.5\">Sample</p>").unwrap();
+        unsafe {
+            mantle_string_free(mantle_open(handle, url.as_ptr(), html.as_ptr()));
+            let response = mantle_frame_styled(handle, 800.0, 600.0, Some(measure));
+            let json: Json =
+                serde_json::from_str(CStr::from_ptr(response).to_str().unwrap()).unwrap();
+            mantle_string_free(response);
+            let item = json["scene"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|i| i["kind"] == "text")
+                .unwrap();
+            assert_eq!(item["font_family"], json!(["Missing Font", "serif"]));
+            assert_eq!(item["text_align"], "center");
+            assert_eq!(item["direction"], "rtl");
+            assert_eq!(item["line_height"], 36.0);
+            mantle_string_free(mantle_open(handle, url.as_ptr(), html.as_ptr()));
+            let response = mantle_frame_styled(handle, 800.0, 600.0, Some(invalid_measure));
+            let json: Json =
+                serde_json::from_str(CStr::from_ptr(response).to_str().unwrap()).unwrap();
+            mantle_string_free(response);
+            assert!(
+                json["error"]
+                    .as_str()
+                    .unwrap()
+                    .contains("invalid dimensions")
+            );
+            mantle_destroy(handle);
+        }
     }
     #[test]
     fn ffi_json_allocation_and_invalid_inputs_are_safe_at_trusted_boundary() {

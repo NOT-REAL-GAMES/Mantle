@@ -8,7 +8,9 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const app = join(root, 'artifacts/Mantle.app');
 const binary = join(app, 'Contents/MacOS/Mantle');
 const offscreen = process.argv.includes('--offscreen');
-const directory = join(root, offscreen ? 'artifacts/wgpu-offscreen-measurements' : 'artifacts/wgpu-measurements');
+const directory = process.env.MANTLE_MEASURE_DIR
+  ? resolve(process.env.MANTLE_MEASURE_DIR)
+  : join(root, offscreen ? 'artifacts/wgpu-offscreen-measurements' : 'artifacts/wgpu-measurements');
 if (process.platform !== 'darwin' || process.arch !== 'arm64') throw new Error('Measure this app on an Apple Silicon Mac.');
 mkdirSync(directory, { recursive: true });
 function fileBytes(path) {

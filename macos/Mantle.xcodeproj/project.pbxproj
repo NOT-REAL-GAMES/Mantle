@@ -21,6 +21,7 @@
 		A10000000000000000000033 /* GPUControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000033; };
 		A10000000000000000000018 /* Metal.framework */ = {isa = PBXBuildFile; fileRef = A20000000000000000000018; };
 		A10000000000000000000019 /* QuartzCore.framework */ = {isa = PBXBuildFile; fileRef = A20000000000000000000019; };
+		A10000000000000000000034 /* TextStyle.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000034; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -43,6 +44,7 @@
 		A20000000000000000000033 /* GPUControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GPUControls.swift; sourceTree = "<group>"; };
 		A20000000000000000000018 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
 		A20000000000000000000019 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+		A20000000000000000000034 /* TextStyle.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TextStyle.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -57,7 +59,7 @@
 /* Begin PBXGroup section */
 		A40000000000000000000001 = {
 			isa = PBXGroup;
-			children = (A20000000000000000000001, A20000000000000000000033, A20000000000000000000032, A20000000000000000000031, A20000000000000000000030, A20000000000000000000002, A20000000000000000000003, A20000000000000000000004, A40000000000000000000002, A40000000000000000000003);
+			children = (A20000000000000000000034, A20000000000000000000001, A20000000000000000000033, A20000000000000000000032, A20000000000000000000031, A20000000000000000000030, A20000000000000000000002, A20000000000000000000003, A20000000000000000000004, A40000000000000000000002, A40000000000000000000003);
 			sourceTree = "<group>";
 		};
 		A40000000000000000000002 /* Frameworks */ = {isa = PBXGroup; children = (A20000000000000000000010, A20000000000000000000019, A20000000000000000000018, A20000000000000000000011, A20000000000000000000012, A20000000000000000000013, A20000000000000000000014, A20000000000000000000015, A20000000000000000000016, A20000000000000000000017); name = Frameworks; sourceTree = "<group>"; };
@@ -116,7 +118,7 @@
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
-		A30000000000000000000003 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000001, A10000000000000000000033, A10000000000000000000032, A10000000000000000000031, A10000000000000000000030); runOnlyForDeploymentPostprocessing = 0; };
+		A30000000000000000000003 /* Sources */ = {isa = PBXSourcesBuildPhase; buildActionMask = 2147483647; files = (A10000000000000000000034, A10000000000000000000001, A10000000000000000000033, A10000000000000000000032, A10000000000000000000031, A10000000000000000000030); runOnlyForDeploymentPostprocessing = 0; };
 /* End PBXSourcesBuildPhase section */
 
 /* Begin XCBuildConfiguration section */

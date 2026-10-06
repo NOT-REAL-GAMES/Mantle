@@ -23,11 +23,21 @@ struct PaintItem: Decodable {
     let x, y, width, height: Double
     let text, href, src: String
     let color, background, borderColor: [Double]
-    let borderWidth, radius, fontSize: Double
+    let borderWidth, radius, fontSize, lineHeight: Double
+    let textAlign, direction: String
+    let fontFamily: [String]
+    let contentRect: [Double]
     let bold: Bool
     let clip: [Double]?
     let label: String?
+    var textStyle: PageTextStyle {
+        PageTextStyle(size: fontSize, bold: bold, families: fontFamily, align: textAlign, direction: direction, lineHeight: lineHeight)
+    }
     var rect: NSRect { NSRect(x: x, y: y, width: max(0, width), height: max(0, height)) }
+    var textRect: NSRect {
+        guard contentRect.count == 4 else { return rect }
+        return NSRect(x: contentRect[0], y: contentRect[1], width: max(0, contentRect[2]), height: max(0, contentRect[3]))
+    }
     var clippingRect: NSRect? {
         guard let clip, clip.count == 4 else { return nil }
         return NSRect(x: clip[0], y: clip[1], width: max(0, clip[2]), height: max(0, clip[3]))
@@ -38,6 +48,7 @@ struct Scene: Decodable {
     let width, height, contentHeight: Double
     let items: [PaintItem]
     let diagnostics: [String]
+    let calcStatistics: [String: Int]?
 }
 private struct Resource: Decodable { let url, kind: String; let node: UInt64 }
 private struct OpenResult: Decodable { let generation: UInt64?; let resources: [Resource]?; let error: String? }
@@ -67,13 +78,19 @@ func textAttributes(_ size: CGFloat, _ bold: Bool, _ foreground: NSColor = .labe
     [.font: font(size, bold), .foregroundColor: foreground]
 }
 
-private let measureText: @convention(c) (UnsafePointer<CChar>?, Float, Int32, Float, UnsafeMutablePointer<Float>?, UnsafeMutablePointer<Float>?) -> Void = { text, size, bold, maxWidth, outWidth, outHeight in
+private let measureStyledText: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<MantleTextStyle>?, Float, UnsafeMutablePointer<Float>?, UnsafeMutablePointer<Float>?) -> Void = { text, style, maxWidth, outWidth, outHeight in
     let value = text.map { String(cString: $0) } ?? ""
-    let attributed = NSAttributedString(string: value, attributes: textAttributes(CGFloat(size), bold != 0))
-    let framesetter = CTFramesetterCreateWithAttributedString(attributed)
-    let measured = CTFramesetterSuggestFrameSizeWithConstraints(framesetter, CFRange(location: 0, length: 0), nil, CGSize(width: max(1, CGFloat(maxWidth)), height: .greatestFiniteMagnitude), nil)
-    outWidth?.pointee = Float(ceil(measured.width))
-    outHeight?.pointee = Float(max(ceil(measured.height), ceil(font(CGFloat(size), bold != 0).ascender - font(CGFloat(size), bold != 0).descender)))
+    guard let raw = style?.pointee else { outWidth?.pointee = 0; outHeight?.pointee = 0; return }
+    let families = (0..<min(16, raw.font_family_count)).compactMap { index in
+        raw.font_families?[index].map { String(cString: $0) }
+    }
+    let alignments = ["start", "end", "left", "right", "center", "justify"]
+    let alignment = alignments.indices.contains(Int(raw.text_align)) ? alignments[Int(raw.text_align)] : "start"
+    let typography = PageTextStyle(size: CGFloat(raw.font_size), bold: raw.bold != 0, families: families,
+        align: alignment, direction: raw.direction == 1 ? "rtl" : "ltr", lineHeight: CGFloat(raw.line_height))
+    let measured = typography.measure(text: value, maxWidth: CGFloat(maxWidth))
+    outWidth?.pointee = Float(measured.width)
+    outHeight?.pointee = Float(measured.height)
 }
 
 /// URLSession's default TLS validation remains authoritative. Data is bounded
@@ -439,7 +456,7 @@ final class Browser: NSObject, NSWindowDelegate {
         wakeTimer?.invalidate(); wakeTimer = nil
         guard documentReady else { return }
         let viewport = scroll.contentSize
-        guard let result: FrameResult = decoded(mantle_frame(engine, Float(viewport.width), Float(viewport.height), measureText)) else {
+        guard let result: FrameResult = decoded(mantle_frame_styled(engine, Float(viewport.width), Float(viewport.height), measureStyledText)) else {
             status.stringValue = "Invalid renderer response"
             return
         }
@@ -512,6 +529,7 @@ final class Browser: NSObject, NSWindowDelegate {
         } else { tests.append(["name": "gpu_tiles_skinny_png_within_pixel_budget", "passed": false]) }
         tests.append(["name": "source_rejects_nul_before_c_abi", "passed": sourceText(Data("console.log(1);\0invalid suffix".utf8)) == nil])
         tests.append(contentsOf: GPUTextInput.runSemanticChecks())
+        tests.append(contentsOf: PageTextStyle.runChecks())
         let initial = canvas.scene?.items.map(\.text).filter { !$0.isEmpty } ?? []
         if let button = canvas.controls.values.compactMap({ $0 as? GPUActionControl }).first(where: { $0.title == "Add one" }) {
             button.performClick(nil)
@@ -633,7 +651,103 @@ final class Browser: NSObject, NSWindowDelegate {
             self.tests.append(["name": "page_controls_have_no_native_painter", "passed": self.canvas.controls.values.allSatisfy { $0 is GPUTextInput || $0 is GPUActionControl }])
             self.tests.append(contentsOf: self.canvas.cacheChecks())
             self.exportEvidence("gpu")
-            self.finishSelfTest()
+            self.testCSSEssentials()
+        }
+    }
+    private func testCSSEssentials() {
+        navigate("mantle://fixture/css-essentials/index.html")
+        waitUntilReady { [weak self] in
+            guard let self else { return }
+            let items = self.canvas.scene?.items ?? []
+            self.tests.append(["name": "css_fixture_no_diagnostics", "passed": self.canvas.scene?.diagnostics.isEmpty == true])
+            self.tests.append(["name": "css_typography_reaches_gpu_scene", "passed": items.contains { $0.kind == "text" && $0.textAlign == "center" }
+                && items.contains { $0.kind == "text" && $0.direction == "rtl" }
+                && items.contains { $0.kind == "text" && $0.fontFamily == ["monospace"] }
+                && items.contains { $0.kind == "text" && $0.lineHeight == 28 }])
+            let directory = self.reportDirectory()
+            for scale: CGFloat in [1, 2] {
+                do {
+                    try self.canvas.capturePNG(to: directory.appendingPathComponent("css-essentials-\(Int(scale))x.png"), scale: scale)
+                    self.tests.append(["name": "css_gpu_capture_\(Int(scale))x", "passed": true])
+                } catch { self.tests.append(["name": "css_gpu_capture_\(Int(scale))x", "passed": false, "error": error.localizedDescription]) }
+            }
+            self.exportEvidence("css-essentials")
+            let before = self.frameCount
+            let maximum = max(0, self.canvas.frame.height - self.scroll.contentSize.height)
+            self.scroll.contentView.scroll(to: NSPoint(x: 0, y: maximum))
+            self.scroll.reflectScrolledClipView(self.scroll.contentView)
+            self.exportEvidence("css-essentials-scrolled")
+            self.tests.append(["name": "css_scroll_cached_scene", "passed": maximum > 0 && before == self.frameCount])
+            if let input = self.canvas.controls.values.compactMap({ $0 as? GPUTextInput }).first {
+                self.window.makeFirstResponder(input)
+                input.moveToEndOfLine(nil)
+                let content = items.first { $0.id == input.nodeID }?.textRect ?? .zero
+                self.tests.append(["name": "css_input_content_geometry", "passed": abs(input.textClipRect.width - content.width) < 0.1
+                    && input.caretRect.minX <= input.textClipRect.maxX && input.style?.align == "right"])
+            }
+            let oldWidth = self.canvas.scene?.width ?? 0
+            self.window.setContentSize(NSSize(width: 760, height: 720))
+            self.waitUntilResized(from: oldWidth)
+        }
+    }
+    private func waitUntilResized(from oldWidth: Double, attempt: Int = 0) {
+        if let scene = canvas.scene, scene.width != oldWidth && abs(scene.width - scroll.contentSize.width) < 1 {
+            tests.append(["name": "css_resize_reflows_scene", "passed": scene.diagnostics.isEmpty])
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+            exportEvidence("css-essentials-resized")
+            testCalcFixture()
+        } else if attempt >= 50 {
+            tests.append(["name": "css_resize_reflows_scene", "passed": false]); finishSelfTest()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.waitUntilResized(from: oldWidth, attempt: attempt + 1) }
+        }
+    }
+    private func testCalcFixture() {
+        navigate("mantle://fixture/calc/index.html")
+        waitUntilReady { [weak self] in
+            guard let self else { return }
+            self.tests.append(["name": "calc_fixture_no_diagnostics", "passed": self.canvas.scene?.diagnostics.isEmpty == true])
+            self.tests.append(["name": "calc_fixture_executed_in_layout", "passed": (self.canvas.scene?.calcStatistics?["evaluations"] ?? 0) > 0
+                && self.canvas.scene?.calcStatistics?["errors"] == 0])
+            let samples = self.canvas.scene?.items.filter { $0.kind == "text" } ?? []
+            func width(_ text: String) -> Double { samples.first { $0.text == text }?.width ?? -1 }
+            self.tests.append(["name": "calc_recursive_and_loop_geometry", "passed": width("Recursion · 168px") == 168 && width("Loop · 168px") == 168])
+            self.tests.append(["name": "calc_container_percentage_geometry", "passed": width("Standard calc(100% - 2rem)") == 368
+                && width("Rustscript returns the same length") == 368])
+            self.tests.append(["name": "calc_scalar_line_height", "passed": samples.contains { $0.text.hasPrefix("A small loop returns") && $0.lineHeight == 24 }])
+            for scale: CGFloat in [1, 2] {
+                do {
+                    try self.canvas.capturePNG(to: self.reportDirectory().appendingPathComponent("calc-\(Int(scale))x.png"), scale: scale)
+                    self.tests.append(["name": "calc_gpu_capture_\(Int(scale))x", "passed": true])
+                } catch { self.tests.append(["name": "calc_gpu_capture_\(Int(scale))x", "passed": false, "error": error.localizedDescription]) }
+            }
+            self.exportEvidence("calc")
+            let frames = self.frameCount
+            let stats = self.canvas.scene?.calcStatistics
+            self.scroll.contentView.scroll(to: NSPoint(x: 0, y: max(0, self.canvas.frame.height - self.scroll.contentSize.height)))
+            self.scroll.reflectScrolledClipView(self.scroll.contentView)
+            self.canvas.renderNow()
+            self.tests.append(["name": "calc_repaint_reuses_layout", "passed": frames == self.frameCount && stats == self.canvas.scene?.calcStatistics])
+            self.exportEvidence("calc-scrolled")
+            let oldWidth = self.canvas.scene?.width ?? 0
+            self.window.setContentSize(NSSize(width: 900, height: 720))
+            self.waitUntilCalcResized(from: oldWidth)
+        }
+    }
+    private func waitUntilCalcResized(from oldWidth: Double, attempt: Int = 0) {
+        if let scene = canvas.scene, scene.width != oldWidth && abs(scene.width - scroll.contentSize.width) < 1 {
+            let fluid = scene.items.first { $0.kind == "text" && $0.text == "50vw − 1rem" }
+            tests.append(["name": "calc_resize_recomputes_viewport", "passed": scene.diagnostics.isEmpty
+                && abs((fluid?.width ?? -1) - (scene.width * 0.5 - 16)) < 1 && (scene.calcStatistics?["evaluations"] ?? 0) > 0])
+            scroll.contentView.scroll(to: .zero)
+            scroll.reflectScrolledClipView(scroll.contentView)
+            exportEvidence("calc-resized")
+            finishSelfTest()
+        } else if attempt >= 50 {
+            tests.append(["name": "calc_resize_recomputes_viewport", "passed": false]); finishSelfTest()
+        } else {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.waitUntilCalcResized(from: oldWidth, attempt: attempt + 1) }
         }
     }
     private func reportDirectory() -> URL {
@@ -652,7 +766,7 @@ final class Browser: NSObject, NSWindowDelegate {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         do { try canvas.capturePNG(to: directory.appendingPathComponent("\(name).png")) }
         catch { tests.append(["name": "gpu_capture_\(name)", "passed": false, "error": error.localizedDescription]) }
-        let evidence: [String: Any] = ["url": address.stringValue, "title": window.title, "texts": canvas.scene?.items.map(\.text).filter { !$0.isEmpty } ?? [], "diagnostics": canvas.scene?.diagnostics ?? [], "status": status.stringValue, "contentHeight": canvas.scene?.contentHeight ?? 0, "viewportHeight": scroll.contentSize.height, "controls": canvas.controls.count, "gpu": canvas.statistics, "capture": "GPU viewport readback through the page pipeline"]
+        let evidence: [String: Any] = ["url": address.stringValue, "title": window.title, "texts": canvas.scene?.items.map(\.text).filter { !$0.isEmpty } ?? [], "diagnostics": canvas.scene?.diagnostics ?? [], "status": status.stringValue, "contentHeight": canvas.scene?.contentHeight ?? 0, "viewportHeight": scroll.contentSize.height, "controls": canvas.controls.count, "gpu": canvas.statistics, "calc": canvas.scene?.calcStatistics ?? [:], "capture": "GPU viewport readback through the page pipeline"]
         if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: directory.appendingPathComponent("\(name).json")) }
     }
     private func finishSelfTest() {

@@ -97,15 +97,28 @@ types are omitted rather than exposed as ordinary text fields.
 Supported CSS includes tag/class/id/universal and descendant selectors, selector
 lists, specificity and source order, `!important`, style attributes, block/flex/none display,
 width/height and minimum/maximum dimensions, margin/padding, solid background
-and text colors, uniform solid borders/radii, font size/weight, box sizing,
-flex direction/wrapping/grow/shrink/basis/alignment and gaps. Lengths accept the
-implemented `px`, percentage, zero and `auto` forms; colors accept short/long hex
+and text colors, uniform solid borders/radii, font size/weight/family, inherited
+text alignment/direction/line-height, box sizing, flex
+direction/wrapping/grow/shrink/basis/alignment and gaps. Lengths accept the
+implemented `px`, `em`, `rem`, `vw`, `vh`, `vmin`, `vmax`, percentage, zero and
+`auto` forms; colors accept short/long hex
 and a small named-color set. Embedded and external styles retain DOM source
 order even when external files arrive later. Important declarations override
 normal declarations, including normal inline styles; inline important styles
 win within the important tier. Case-insensitive and comment-separated priority
 markers are supported. Unsupported declarations and
 at-rules produce diagnostics; external fonts and CSS `url()` are not loaded.
+See [CSS_SUPPORT.md](CSS_SUPPORT.md) for exact values and remaining gaps.
+Styled native measurement and GPU painting share the same font-family,
+alignment, writing direction and resolved line-height. The legacy four-argument
+measurement entry point remains available to portable embedders.
+
+`calc()` supports ordinary scalar/length arithmetic and a Mantle-specific
+`calc({ ...; return value; })` Rustscript form. Its isolated pure evaluator has
+separate budgets and cannot access the document VM or native capabilities.
+Computed lengths preserve their percentage coefficient until layout supplies
+the containing-box basis. See [CSS_CALC.md](CSS_CALC.md) for helpers, caching,
+failure behavior and the distinction from full CSS math conformance.
 
 Root vertical scrolling uses NSScrollView. `overflow:hidden` clips GPU content
 and responder hit regions; nested `auto`/`scroll` is clipped with a diagnostic,

@@ -1,5 +1,9 @@
-use crate::dom::Node;
+use crate::{
+    calc::{CalcPass, is_calc},
+    dom::Node,
+};
 use cssparser::{Parser, Token, parse_important};
+use mantle_css_calc::CalcValue;
 use std::{collections::HashSet, rc::Rc};
 use taffy::{
     geometry::Point,
@@ -37,6 +41,56 @@ pub(crate) struct Computed {
     pub radius: f32,
     pub font_size: f32,
     pub bold: bool,
+    pub text_align: String,
+    pub direction: String,
+    pub font_family: Vec<String>,
+    line_height: LineHeight,
+}
+#[derive(Clone, Copy)]
+enum LineHeight {
+    Normal,
+    Number(f32),
+    Pixels(f32),
+}
+impl Computed {
+    pub fn used_line_height(&self) -> f32 {
+        match self.line_height {
+            LineHeight::Normal => -1.0,
+            LineHeight::Number(n) => n * self.font_size,
+            LineHeight::Pixels(n) => n,
+        }
+    }
+    pub fn text_style(&self) -> crate::TextStyle {
+        crate::TextStyle {
+            font_size: self.font_size,
+            bold: self.bold,
+            text_align: self.text_align.clone(),
+            direction: self.direction.clone(),
+            font_family: self.font_family.clone(),
+            line_height: self.used_line_height(),
+        }
+    }
+}
+#[derive(Clone, Copy)]
+struct LengthContext<'a> {
+    font: f32,
+    root: f32,
+    width: f32,
+    height: f32,
+    validating: bool,
+    calc: Option<&'a CalcPass<'a>>,
+}
+impl Default for LengthContext<'_> {
+    fn default() -> Self {
+        Self {
+            font: 16.0,
+            root: 16.0,
+            width: 800.0,
+            height: 600.0,
+            validating: false,
+            calc: None,
+        }
+    }
 }
 impl Default for Computed {
     fn default() -> Self {
@@ -53,6 +107,10 @@ impl Default for Computed {
             radius: 0.0,
             font_size: 16.0,
             bold: false,
+            text_align: "start".into(),
+            direction: "ltr".into(),
+            font_family: vec!["system-ui".into()],
+            line_height: LineHeight::Normal,
         }
     }
 }
@@ -70,7 +128,8 @@ pub(crate) fn parse_stylesheet(
     if source.len() > 256 * 1024 {
         return Err("stylesheet exceeds 256 KiB limit".into());
     }
-    let mut parser = Parser::new(source);
+    let source = crate::css_source::mask_calc_line_comments(source);
+    let mut parser = Parser::new(&source);
     let mut rules = vec![];
     while !parser.is_exhausted() {
         let start = parser.position();
@@ -135,7 +194,8 @@ pub(crate) fn parse_declarations(
     source: &str,
     diagnostics: &mut Vec<String>,
 ) -> Result<Vec<Declaration>, String> {
-    let mut parser = Parser::new(source);
+    let source = crate::css_source::mask_calc_line_comments(source);
+    let mut parser = Parser::new(&source);
     let mut result = vec![];
     while !parser.is_exhausted() {
         let name = match parser.next().cloned() {
@@ -154,9 +214,20 @@ pub(crate) fn parse_declarations(
         let mut end = start;
         while !parser.is_exhausted() {
             let position = parser.position();
-            if matches!(parser.next_including_whitespace(), Ok(Token::Semicolon)) {
-                end = position;
-                break;
+            match parser.next_including_whitespace().cloned() {
+                Ok(Token::Semicolon) => {
+                    end = position;
+                    break;
+                }
+                Ok(
+                    Token::Function(_)
+                    | Token::ParenthesisBlock
+                    | Token::SquareBracketBlock
+                    | Token::CurlyBracketBlock,
+                ) => {
+                    skip_nested(&mut parser);
+                }
+                _ => {}
             }
             end = parser.position();
         }
@@ -173,7 +244,16 @@ pub(crate) fn parse_declarations(
             continue;
         };
         let mut trial = Computed::default();
-        if apply(&mut trial, &name, value) {
+        if apply(
+            &mut trial,
+            &name,
+            value,
+            LengthContext {
+                validating: true,
+                ..Default::default()
+            },
+            &Computed::default(),
+        ) {
             result.push(Declaration {
                 name,
                 value: value.into(),
@@ -210,6 +290,16 @@ fn declaration_priority(value: &str) -> Option<(&str, bool)> {
                 parser.expect_exhausted().ok()?;
                 return Some((parser.slice(start?..end), true));
             }
+            Ok(
+                Token::Function(_)
+                | Token::ParenthesisBlock
+                | Token::SquareBracketBlock
+                | Token::CurlyBracketBlock,
+            ) => {
+                start.get_or_insert(position);
+                skip_nested(&mut parser);
+                end = parser.position();
+            }
             Ok(_) => {
                 start.get_or_insert(position);
                 end = parser.position();
@@ -220,17 +310,71 @@ fn declaration_priority(value: &str) -> Option<(&str, bool)> {
     Some((parser.slice(start?..end), false))
 }
 
+fn skip_nested(parser: &mut Parser<'_>) {
+    let _: Result<(), cssparser::ParseError<()>> = parser.parse_nested_block(|body| {
+        while body.next_including_whitespace_and_comments().is_ok() {}
+        Ok(())
+    });
+}
+fn components(value: &str) -> Vec<&str> {
+    let mut parser = Parser::new(value);
+    let mut result = vec![];
+    while !parser.is_exhausted() {
+        parser.skip_whitespace();
+        let start = parser.position();
+        let token = parser.next().cloned();
+        if matches!(
+            token,
+            Ok(Token::Function(_)
+                | Token::ParenthesisBlock
+                | Token::SquareBracketBlock
+                | Token::CurlyBracketBlock)
+        ) {
+            skip_nested(&mut parser);
+        }
+        if token.is_err() {
+            break;
+        }
+        result.push(parser.slice(start..parser.position()));
+    }
+    result
+}
+
 fn cascade(
     style: &mut Computed,
     declarations: &[Declaration],
     important: bool,
     budget: &mut usize,
+    context: LengthContext<'_>,
+    parent: &Computed,
+    font_pass: bool,
 ) -> Result<(), String> {
-    for declaration in declarations.iter().filter(|d| d.important == important) {
+    for declaration in declarations
+        .iter()
+        .filter(|d| d.important == important && (d.name == "font-size") == font_pass)
+    {
         *budget = budget
             .checked_sub(1 + declaration.name.len() + declaration.value.len())
             .ok_or("CSS cascade complexity limit exceeded")?;
-        apply(style, &declaration.name, &declaration.value);
+        // Invalid declarations are atomic, including shorthands and values that
+        // exceed resource bounds after relative-unit resolution.
+        let mut candidate = style.clone();
+        if apply(
+            &mut candidate,
+            &declaration.name,
+            &declaration.value,
+            context,
+            parent,
+        ) {
+            *style = candidate;
+        } else if declaration.value.to_ascii_lowercase().contains("calc(")
+            && let Some(calc) = context.calc
+        {
+            calc.diagnose(format!(
+                "CSS calc value is invalid for {}; previous value retained",
+                declaration.name
+            ));
+        }
     }
     Ok(())
 }
@@ -336,6 +480,9 @@ fn matches(
 pub(crate) fn compute(
     nodes: &[Node],
     rules: &[Rule],
+    width: f32,
+    height: f32,
+    calc: &CalcPass<'_>,
     diagnostics: &mut Vec<String>,
 ) -> Result<Vec<Computed>, String> {
     let mut styles: Vec<Computed> = vec![];
@@ -354,12 +501,19 @@ pub(crate) fn compute(
             .ok_or("CSS class indexing complexity limit exceeded")?;
         classes.push(value.split_ascii_whitespace().collect::<HashSet<_>>());
     }
+    let initial = Computed::default();
+    let mut root_font = 16.0;
     for (index, node) in nodes.iter().enumerate() {
+        let parent = node.parent.map_or(&initial, |parent| &styles[parent]);
         let mut style = Computed::default();
         if let Some(parent) = node.parent {
             style.font_size = styles[parent].font_size;
             style.bold = styles[parent].bold;
             style.color = styles[parent].color;
+            style.text_align.clone_from(&styles[parent].text_align);
+            style.direction.clone_from(&styles[parent].direction);
+            style.font_family.clone_from(&styles[parent].font_family);
+            style.line_height = styles[parent].line_height;
         }
         match node.tag.as_str() {
             "head" | "title" | "style" | "script" | "link" | "meta" | "template" => {
@@ -384,6 +538,9 @@ pub(crate) fn compute(
             "strong" | "b" => style.bold = true,
             "small" => style.font_size *= 0.8,
             "button" => {
+                // Preserve the platform button presentation as a UA default;
+                // author declarations and explicit inheritance override it.
+                style.text_align = "center".into();
                 style.background = [0.91, 0.92, 0.95, 1.0];
                 style.radius = 6.0;
                 style.layout.padding = Rect {
@@ -422,55 +579,271 @@ pub(crate) fn compute(
             // Each priority tier follows specificity/source order, with inline
             // declarations last. Applying the important tier second also gives
             // shorthands and their longhands the correct relative priority.
-            for important in [false, true] {
-                for (_, _, rule) in &matching {
-                    cascade(&mut style, &rule.declarations, important, &mut budget)?;
+            // Font size is computed first regardless of declaration order.
+            // Its em/% basis is the parent; every other em basis is this node.
+            for font_pass in [true, false] {
+                let context = LengthContext {
+                    font: if font_pass {
+                        parent.font_size
+                    } else {
+                        style.font_size
+                    },
+                    root: if node.tag == "html" && font_pass {
+                        16.0
+                    } else if node.tag == "html" {
+                        style.font_size
+                    } else {
+                        root_font
+                    },
+                    width,
+                    height,
+                    validating: false,
+                    calc: Some(calc),
+                };
+                for important in [false, true] {
+                    for (_, _, rule) in &matching {
+                        cascade(
+                            &mut style,
+                            &rule.declarations,
+                            important,
+                            &mut budget,
+                            context,
+                            parent,
+                            font_pass,
+                        )?;
+                    }
+                    cascade(
+                        &mut style,
+                        &inline,
+                        important,
+                        &mut budget,
+                        context,
+                        parent,
+                        font_pass,
+                    )?;
                 }
-                cascade(&mut style, &inline, important, &mut budget)?;
             }
             if node.attrs.contains_key("hidden") {
                 style.layout.display = Display::None;
             }
+        }
+        if node.tag == "html" {
+            root_font = style.font_size;
+        }
+        // Unitless line heights inherit as a multiplier; guard the final used
+        // value after the descendant's font-size has been computed.
+        if style.used_line_height() > 100_000.0 {
+            note(
+                diagnostics,
+                "computed line-height exceeds 100000px limit; using normal",
+            );
+            style.line_height = LineHeight::Normal;
         }
         styles.push(style);
     }
     Ok(styles)
 }
 
-fn dimension(value: &str) -> Option<Dimension> {
+fn dimension(value: &str, context: LengthContext<'_>) -> Option<Dimension> {
+    if is_calc(value) {
+        let (px, percent) = calc_coefficients(value, context)?;
+        return Some(if percent == 0.0 {
+            length(px.max(0.0) as f32)
+        } else {
+            Dimension::calc(context.calc?.arena.insert(px, percent, true))
+        });
+    }
     if value == "auto" {
         return Some(auto());
     }
-    if let Some(n) = value.strip_suffix('%').and_then(|v| v.parse::<f32>().ok()) {
-        return (n.is_finite() && (0.0..=10_000.0).contains(&n)).then(|| percent(n / 100.0));
+    if let Some(n) = percentage(value, false) {
+        return Some(percent(n));
     }
-    px(value).map(length)
+    px(value, context).map(length)
 }
-fn spacing(value: &str) -> Option<LengthPercentageAuto> {
+fn spacing(value: &str, context: LengthContext<'_>) -> Option<LengthPercentageAuto> {
+    if is_calc(value) {
+        let (px, percent) = calc_coefficients(value, context)?;
+        return Some(if percent == 0.0 {
+            length(px as f32)
+        } else {
+            LengthPercentageAuto::calc(context.calc?.arena.insert(px, percent, false))
+        });
+    }
     if value == "auto" {
         return Some(auto());
     }
-    if let Some(n) = value.strip_suffix('%').and_then(|v| v.parse::<f32>().ok()) {
-        return (n.is_finite() && n.abs() <= 10_000.0).then(|| percent(n / 100.0));
+    if let Some(n) = percentage(value, true) {
+        return Some(percent(n));
     }
-    signed_px(value).map(length)
+    signed_px(value, context).map(length)
 }
-fn padding(value: &str) -> Option<LengthPercentage> {
-    if let Some(n) = value.strip_suffix('%').and_then(|v| v.parse::<f32>().ok()) {
-        return (n.is_finite() && (0.0..=10_000.0).contains(&n)).then(|| percent(n / 100.0));
+fn size_constraint(value: &str, context: LengthContext<'_>) -> Option<LengthPercentageAuto> {
+    if is_calc(value) {
+        let (px, percent) = calc_coefficients(value, context)?;
+        return Some(if percent == 0.0 {
+            length(px.max(0.0) as f32)
+        } else {
+            LengthPercentageAuto::calc(context.calc?.arena.insert(px, percent, true))
+        });
     }
-    px(value).map(length)
+    spacing(value, context)
 }
-fn signed_px(value: &str) -> Option<f32> {
-    let text = value
-        .strip_suffix("px")
-        .or_else(|| (value == "0").then_some(value))?;
-    text.parse::<f32>()
-        .ok()
-        .filter(|v| v.is_finite() && v.abs() <= 100_000.0)
+fn padding(value: &str, context: LengthContext<'_>) -> Option<LengthPercentage> {
+    if is_calc(value) {
+        let (px, percent) = calc_coefficients(value, context)?;
+        return Some(if percent == 0.0 {
+            length(px.max(0.0) as f32)
+        } else {
+            LengthPercentage::calc(context.calc?.arena.insert(px, percent, true))
+        });
+    }
+    if let Some(n) = percentage(value, false) {
+        return Some(percent(n));
+    }
+    px(value, context).map(length)
 }
-fn px(value: &str) -> Option<f32> {
-    signed_px(value).filter(|v| *v >= 0.0)
+fn calc_value(value: &str, context: LengthContext<'_>) -> Option<CalcValue> {
+    context.calc?.evaluate(
+        value,
+        context.font,
+        context.root,
+        context.width,
+        context.height,
+    )
+}
+fn calc_coefficients(value: &str, context: LengthContext<'_>) -> Option<(f64, f64)> {
+    // Validation never executes guest code or puts a dummy handle into Taffy.
+    if context.validating {
+        return Some((16.0, 0.0));
+    }
+    let CalcValue::Length { px, percent } = calc_value(value, context)? else {
+        return None;
+    };
+    Some((px, percent))
+}
+fn scalar(value: &str, context: LengthContext<'_>) -> Option<f32> {
+    if is_calc(value) {
+        if context.validating {
+            return Some(1.0);
+        }
+        if let CalcValue::Number(number) = calc_value(value, context)? {
+            return Some(number as f32);
+        }
+        return None;
+    }
+    value.parse::<f32>().ok().filter(|n| n.is_finite())
+}
+fn font_length(value: &str, context: LengthContext<'_>) -> Option<f32> {
+    if is_calc(value) {
+        if context.validating {
+            return Some(16.0);
+        }
+        let CalcValue::Length { px, percent } = calc_value(value, context)? else {
+            return None;
+        };
+        let used = px + percent * f64::from(context.font);
+        return (used.is_finite() && (0.0..=100_000.0).contains(&used)).then_some(used as f32);
+    }
+    percentage(value, false)
+        .map(|n| {
+            if context.validating {
+                n
+            } else {
+                n * context.font
+            }
+        })
+        .or_else(|| px(value, context))
+}
+fn percentage(value: &str, signed: bool) -> Option<f32> {
+    let n = value.strip_suffix('%')?.parse::<f32>().ok()?;
+    (n.is_finite() && n.abs() <= 10_000.0 && (signed || n >= 0.0)).then_some(n / 100.0)
+}
+fn signed_px(value: &str, context: LengthContext<'_>) -> Option<f32> {
+    if is_calc(value) {
+        if context.validating {
+            return Some(16.0);
+        }
+        let CalcValue::Length { px, percent } = calc_value(value, context)? else {
+            return None;
+        };
+        return (percent == 0.0).then_some(px as f32);
+    }
+    let mut parser = Parser::new(value);
+    let (number, unit) = match parser.next().ok()? {
+        Token::Dimension { value, unit, .. } => (*value, unit.to_ascii_lowercase()),
+        Token::Number { value, .. } if *value == 0.0 => (0.0, "px".into()),
+        _ => return None,
+    };
+    parser.expect_exhausted().ok()?;
+    if !number.is_finite() || number.abs() > 100_000.0 {
+        return None;
+    }
+    let multiplier = match unit.as_str() {
+        "px" => 1.0,
+        "em" => context.font,
+        "rem" => context.root,
+        "vw" => context.width / 100.0,
+        "vh" => context.height / 100.0,
+        "vmin" => context.width.min(context.height) / 100.0,
+        "vmax" => context.width.max(context.height) / 100.0,
+        _ => return None,
+    };
+    let result = if context.validating && unit != "px" {
+        number
+    } else {
+        number * multiplier
+    };
+    (result.is_finite() && result.abs() <= 100_000.0).then_some(result)
+}
+fn px(value: &str, context: LengthContext<'_>) -> Option<f32> {
+    signed_px(value, context).filter(|v| *v >= 0.0)
+}
+fn families(value: &str) -> Option<Vec<String>> {
+    let mut parser = Parser::new(value);
+    let mut result = vec![];
+    let mut words = vec![];
+    let mut quoted = false;
+    loop {
+        let token = parser.next().cloned();
+        let comma = matches!(token, Ok(Token::Comma));
+        match token {
+            Ok(Token::Ident(word)) if !quoted => words.push(word.to_string()),
+            Ok(Token::QuotedString(word)) if words.is_empty() => {
+                words.push(word.to_string());
+                quoted = true;
+            }
+            Ok(Token::Comma) | Err(_) => {
+                let family = words.join(" ");
+                if family.is_empty()
+                    || family.len() > 128
+                    || family.chars().any(char::is_control)
+                    || (!quoted
+                        && matches!(
+                            family.to_ascii_lowercase().as_str(),
+                            "inherit" | "initial" | "unset" | "revert" | "revert-layer" | "default"
+                        ))
+                {
+                    return None;
+                }
+                result.push(family);
+                if result.len() > 8 {
+                    return None;
+                }
+                words.clear();
+                quoted = false;
+                if !comma {
+                    break;
+                }
+                // A trailing comma is invalid, even with trailing whitespace.
+                if parser.is_exhausted() {
+                    return None;
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(result)
 }
 fn rect<T: Copy>(values: Vec<T>) -> Option<Rect<T>> {
     let (top, right, bottom, left) = match values.as_slice() {
@@ -517,7 +890,13 @@ pub(crate) fn color(value: &str) -> Option<[f32; 4]> {
     };
     Some(rgb)
 }
-fn apply(style: &mut Computed, name: &str, value: &str) -> bool {
+fn apply(
+    style: &mut Computed,
+    name: &str,
+    value: &str,
+    context: LengthContext<'_>,
+    parent: &Computed,
+) -> bool {
     macro_rules! val {
         ($expr:expr) => {
             match $expr {
@@ -527,6 +906,25 @@ fn apply(style: &mut Computed, name: &str, value: &str) -> bool {
         };
     }
     let value = value.trim();
+    let keyword = value.to_ascii_lowercase();
+    if matches!(keyword.as_str(), "inherit" | "initial" | "unset") {
+        let initial = Computed::default();
+        let inherited = if keyword == "initial" {
+            &initial
+        } else {
+            parent
+        };
+        match name {
+            "font-size" => style.font_size = inherited.font_size,
+            "font-weight" => style.bold = inherited.bold,
+            "text-align" => style.text_align.clone_from(&inherited.text_align),
+            "direction" => style.direction.clone_from(&inherited.direction),
+            "font-family" => style.font_family.clone_from(&inherited.font_family),
+            "line-height" => style.line_height = inherited.line_height,
+            _ => return false,
+        }
+        return true;
+    }
     match name {
         "display" => {
             style.layout.display = match value {
@@ -536,62 +934,112 @@ fn apply(style: &mut Computed, name: &str, value: &str) -> bool {
                 _ => return false,
             }
         }
-        "width" => style.layout.size.width = val!(dimension(value)),
-        "height" => style.layout.size.height = val!(dimension(value)),
-        "min-width" => style.layout.min_size.width = val!(spacing(value)),
-        "min-height" => style.layout.min_size.height = val!(spacing(value)),
-        "max-width" => style.layout.max_size.width = val!(spacing(value)),
-        "max-height" => style.layout.max_size.height = val!(spacing(value)),
+        "width" => style.layout.size.width = val!(dimension(value, context)),
+        "height" => style.layout.size.height = val!(dimension(value, context)),
+        "min-width" => style.layout.min_size.width = val!(size_constraint(value, context)),
+        "min-height" => style.layout.min_size.height = val!(size_constraint(value, context)),
+        "max-width" => style.layout.max_size.width = val!(size_constraint(value, context)),
+        "max-height" => style.layout.max_size.height = val!(size_constraint(value, context)),
         "margin" => {
             style.layout.margin = val!(
-                value
-                    .split_whitespace()
-                    .map(spacing)
+                components(value)
+                    .into_iter()
+                    .map(|part| spacing(part, context))
                     .collect::<Option<Vec<_>>>()
                     .and_then(rect)
             )
         }
-        "margin-top" => style.layout.margin.top = val!(spacing(value)),
-        "margin-right" => style.layout.margin.right = val!(spacing(value)),
-        "margin-bottom" => style.layout.margin.bottom = val!(spacing(value)),
-        "margin-left" => style.layout.margin.left = val!(spacing(value)),
+        "margin-top" => style.layout.margin.top = val!(spacing(value, context)),
+        "margin-right" => style.layout.margin.right = val!(spacing(value, context)),
+        "margin-bottom" => style.layout.margin.bottom = val!(spacing(value, context)),
+        "margin-left" => style.layout.margin.left = val!(spacing(value, context)),
         "padding" => {
             style.layout.padding = val!(
-                value
-                    .split_whitespace()
-                    .map(padding)
+                components(value)
+                    .into_iter()
+                    .map(|part| padding(part, context))
                     .collect::<Option<Vec<_>>>()
                     .and_then(rect)
             )
         }
-        "padding-top" => style.layout.padding.top = val!(padding(value)),
-        "padding-right" => style.layout.padding.right = val!(padding(value)),
-        "padding-bottom" => style.layout.padding.bottom = val!(padding(value)),
-        "padding-left" => style.layout.padding.left = val!(padding(value)),
+        "padding-top" => style.layout.padding.top = val!(padding(value, context)),
+        "padding-right" => style.layout.padding.right = val!(padding(value, context)),
+        "padding-bottom" => style.layout.padding.bottom = val!(padding(value, context)),
+        "padding-left" => style.layout.padding.left = val!(padding(value, context)),
         "background" | "background-color" => style.background = val!(color(value)),
         "color" => style.color = val!(color(value)),
         "border-color" => style.border_color = val!(color(value)),
         "border-width" => {
-            style.border_width = val!(px(value));
+            style.border_width = val!(px(value, context));
             style.layout.border = Rect::length(style.border_width);
         }
-        "border-radius" => style.radius = val!(px(value)),
+        "border-radius" => style.radius = val!(px(value, context)),
         "border" => {
-            let tokens: Vec<_> = value.split_whitespace().collect();
+            let tokens = components(value);
             if tokens.len() != 3 || tokens[1] != "solid" {
                 return false;
             }
-            style.border_width = val!(px(tokens[0]));
+            style.border_width = val!(px(tokens[0], context));
             style.border_color = val!(color(tokens[2]));
             style.layout.border = Rect::length(style.border_width);
         }
         "font-size" => {
-            style.font_size = val!(px(value));
-            if !(1.0..=512.0).contains(&style.font_size) {
+            let size = val!(font_length(value, context));
+            if (!context.validating || keyword.ends_with("px") || size == 0.0)
+                && !(1.0..=512.0).contains(&size)
+            {
                 return false;
             }
+            style.font_size = size;
+        }
+        "text-align" => {
+            if !matches!(
+                keyword.as_str(),
+                "left" | "right" | "center" | "start" | "end" | "justify"
+            ) {
+                return false;
+            }
+            style.text_align = keyword;
+        }
+        "direction" => {
+            if !matches!(keyword.as_str(), "ltr" | "rtl") {
+                return false;
+            }
+            style.direction = keyword;
+        }
+        "font-family" => style.font_family = val!(families(value)),
+        "line-height" => {
+            style.line_height = if keyword == "normal" {
+                LineHeight::Normal
+            } else if let Some(number) = scalar(value, context) {
+                if !number.is_finite()
+                    || !(0.0..=100_000.0).contains(&number)
+                    || (!context.validating && number * context.font > 100_000.0)
+                {
+                    return false;
+                }
+                LineHeight::Number(number)
+            } else {
+                let pixels = val!(font_length(value, context));
+                if pixels > 100_000.0 {
+                    return false;
+                }
+                LineHeight::Pixels(pixels)
+            };
         }
         "font-weight" => {
+            if is_calc(value) {
+                if context.validating {
+                    return true;
+                }
+                let weight = val!(scalar(value, context));
+                style.bold = match weight {
+                    400.0 => false,
+                    600.0 | 700.0 | 800.0 | 900.0 => true,
+                    _ => return false,
+                };
+                return true;
+            }
             style.bold = match value {
                 "normal" | "400" => false,
                 "bold" | "600" | "700" | "800" | "900" => true,
@@ -635,24 +1083,19 @@ fn apply(style: &mut Computed, name: &str, value: &str) -> bool {
             }
         }
         "flex-grow" | "flex-shrink" => {
-            let n = val!(
-                value
-                    .parse::<f32>()
-                    .ok()
-                    .filter(|n| n.is_finite() && (0.0..=1000.0).contains(n))
-            );
+            let n = val!(scalar(value, context).filter(|n| (0.0..=1000.0).contains(n)));
             if name == "flex-grow" {
                 style.layout.flex_grow = n;
             } else {
                 style.layout.flex_shrink = n;
             }
         }
-        "flex-basis" => style.layout.flex_basis = val!(dimension(value)),
+        "flex-basis" => style.layout.flex_basis = val!(dimension(value, context)),
         "gap" => {
             let parts = val!(
-                value
-                    .split_whitespace()
-                    .map(padding)
+                components(value)
+                    .into_iter()
+                    .map(|part| padding(part, context))
                     .collect::<Option<Vec<_>>>()
             );
             match parts.as_slice() {

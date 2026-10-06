@@ -7,6 +7,18 @@
  * Measurement callbacks must not reenter or destroy the handle.
  * Cancel on navigation start; destroy exactly once when the owner closes. */
 typedef void (*MantleMeasure)(const char *text, float font_size, int32_t bold, float max_width, float *width, float *height);
+/* Computed styles shared with paint. All pointers expire on callback return.
+ * line_height -1 = normal; >=0 = used CSS pixels. Alignment: 0=start, 1=end,
+ * 2=left, 3=right, 4=center, 5=justify. Direction: 0=ltr, 1=rtl. */
+typedef struct {
+    float font_size;
+    int32_t bold;
+    const char *const *font_families;
+    size_t font_family_count;
+    float line_height;
+    int32_t text_align, direction;
+} MantleTextStyle;
+typedef void (*MantleMeasureStyled)(const char *text, const MantleTextStyle *style, float max_width, float *width, float *height);
 void *mantle_create(void);
 void mantle_destroy(void *handle);
 void mantle_cancel(void *handle);
@@ -17,6 +29,7 @@ int32_t mantle_add_style_for(void *handle, const char *url, const char *css);
 int32_t mantle_set_script(void *handle, const char *source);
 int32_t mantle_event(void *handle, uint64_t node, const char *kind, const char *value, const char *key);
 char *mantle_frame(void *handle, float width, float height, MantleMeasure measure);
+char *mantle_frame_styled(void *handle, float width, float height, MantleMeasureStyled measure);
 void mantle_error(void *handle, const char *message);
 void mantle_string_free(char *value);
 #endif

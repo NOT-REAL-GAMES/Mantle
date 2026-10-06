@@ -1,0 +1,11 @@
+[package]
+name = "mantle-css-calc"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+cssparser = "=0.38.0"
+rustscript-compiler = { path = "../rustscript-compiler" }
+rustscript-vm = { path = "../rustscript-vm" }

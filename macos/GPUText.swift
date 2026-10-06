@@ -49,6 +49,7 @@ final class GPUTextCache {
     private struct ShapeKey: Hashable {
         let text: String
         let font: FontIdentity
+        let style: PageTextStyle
         let width, height: CGFloat
     }
     private struct Shape {
@@ -186,7 +187,81 @@ final class GPUTextCache {
             results.append(["name": "glyph cache self-test", "passed": false,
                             "error": error.localizedDescription])
         }
+        results.append(contentsOf: runTypographyGPUChecks(renderer: renderer))
         return results
+    }
+
+    /// Exercises the real atlas upload, GPU draw, and readback path. The
+    /// temporary PNG is deleted; reports retain the measured ink bounds.
+    private static func runTypographyGPUChecks(renderer: GPURenderer) -> [[String: Any]] {
+        let cache = GPUTextCache(renderer: renderer)
+        let capture = FileManager.default.temporaryDirectory.appendingPathComponent("mantle-typography-\(UUID().uuidString).png")
+        defer { cache.reset(); try? FileManager.default.removeItem(at: capture) }
+        var checks: [[String: Any]] = []
+        let viewport = CGRect(x: 0, y: 0, width: 240, height: 100)
+        let text = "Align"
+        func draw(style: PageTextStyle, scale: CGFloat, height: CGFloat = 40) throws -> (bounds: CGRect, pixels: Data) {
+            cache.beginFrame(scale: scale)
+            var commands = [gpuCommand(rect: viewport, clip: viewport, color: [1, 1, 1, 1])]
+            try cache.append(text: text, font: style.font, rect: CGRect(x: 20, y: 30, width: 200, height: height),
+                             clip: viewport, color: [0, 0, 0, 1], scale: scale, style: style, commands: &commands)
+            try cache.endFrame()
+            _ = try renderer.render(commands, viewport: viewport, scale: scale)
+            try renderer.capturePNG(to: capture)
+            guard let bitmap = NSBitmapImageRep(data: try Data(contentsOf: capture)), let data = bitmap.bitmapData else {
+                throw CacheError.bitmap
+            }
+            var minX = bitmap.pixelsWide, minY = bitmap.pixelsHigh, maxX = -1, maxY = -1
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.redComponent < 0.8 else { continue }
+                    minX = min(minX, x); minY = min(minY, y); maxX = max(maxX, x); maxY = max(maxY, y)
+                }
+            }
+            let bounds = maxX >= minX ? CGRect(x: CGFloat(minX) / scale, y: CGFloat(minY) / scale,
+                width: CGFloat(maxX - minX + 1) / scale, height: CGFloat(maxY - minY + 1) / scale) : .null
+            return (bounds, Data(bytes: data, count: bitmap.bytesPerRow * bitmap.pixelsHigh))
+        }
+        do {
+            for scale: CGFloat in [1, 2] {
+                cache.reset()
+                let leftStyle = PageTextStyle(size: 20, bold: false, align: "left")
+                let centerStyle = PageTextStyle(size: 20, bold: false, align: "center")
+                let rightStyle = PageTextStyle(size: 20, bold: false, align: "right")
+                let left = try draw(style: leftStyle, scale: scale)
+                let center = try draw(style: centerStyle, scale: scale)
+                let right = try draw(style: rightStyle, scale: scale)
+                let repeatLeft = try draw(style: leftStyle, scale: scale)
+                let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: leftStyle.attributes))
+                let expected = CTLineGetPenOffsetForFlush(line, 1, 200)
+                checks.append(["name": "css_gpu_alignment_\(Int(scale))x", "passed": !left.bounds.isNull && !center.bounds.isNull && !right.bounds.isNull
+                    && abs(center.bounds.minX - left.bounds.minX - expected / 2) <= 1 / scale
+                    && abs(right.bounds.minX - left.bounds.minX - expected) <= 1 / scale,
+                    "leftInkX": left.bounds.isNull ? -1 : left.bounds.minX,
+                    "centerInkX": center.bounds.isNull ? -1 : center.bounds.minX,
+                    "rightInkX": right.bounds.isNull ? -1 : right.bounds.minX])
+                checks.append(["name": "css_gpu_style_cache_identity_\(Int(scale))x", "passed": left.pixels == repeatLeft.pixels
+                    && (cache.statistics["shapingEntries"] as? Int == 3)])
+                let tall = try draw(style: PageTextStyle(size: 20, bold: false, align: "left", lineHeight: 50), scale: scale, height: 50)
+                let zero = try draw(style: PageTextStyle(size: 20, bold: false, align: "left", lineHeight: 0), scale: scale, height: 0)
+                checks.append(["name": "css_gpu_line_height_ink_\(Int(scale))x", "passed": !zero.bounds.isNull && zero.bounds.height > 0
+                    && abs(tall.bounds.minY - zero.bounds.minY - 25) <= 1 / scale
+                    && (cache.statistics["shapingEntries"] as? Int == 5),
+                    "zeroHeightInkY": zero.bounds.isNull ? -1 : zero.bounds.minY,
+                    "tallLineInkY": tall.bounds.isNull ? -1 : tall.bounds.minY])
+                let rtl = try draw(style: PageTextStyle(size: 20, bold: false, align: "start", direction: "rtl"), scale: scale)
+                let ltr = try draw(style: PageTextStyle(size: 20, bold: false, align: "start", direction: "ltr"), scale: scale)
+                checks.append(["name": "css_gpu_direction_cache_\(Int(scale))x", "passed": !ltr.bounds.isNull && !rtl.bounds.isNull
+                    && abs(rtl.bounds.minX - ltr.bounds.minX - expected) <= 1 / scale
+                    && (cache.statistics["shapingEntries"] as? Int == 7)])
+                let mono = try draw(style: PageTextStyle(size: 20, bold: false, families: ["monospace"], align: "left"), scale: scale)
+                checks.append(["name": "css_gpu_font_family_cache_\(Int(scale))x", "passed": !mono.bounds.isNull
+                    && mono.pixels != left.pixels && (cache.statistics["shapingEntries"] as? Int == 8)])
+            }
+        } catch {
+            checks.append(["name": "css_gpu_typography_readback", "passed": false, "error": error.localizedDescription])
+        }
+        return checks
     }
 
     /// Call before constructing a frame's command list. Scale changes discard
@@ -222,32 +297,28 @@ final class GPUTextCache {
     /// The rectangle and clip use top-left page coordinates. Frame construction
     /// matches the existing CoreText measurement and wrapping contract exactly.
     func append(text: String, font: NSFont, rect: CGRect, clip: CGRect,
-                color: [Double], scale: CGFloat, commands: inout [MantleGpuCommand]) throws {
-        guard !text.isEmpty, rect.width > 0, rect.height > 0, rect.intersects(clip) else { return }
+                color: [Double], scale: CGFloat, style: PageTextStyle? = nil,
+                commands: inout [MantleGpuCommand]) throws {
+        let style = style ?? PageTextStyle(size: font.pointSize, bold: NSFontManager.shared.traits(of: font).contains(.boldFontMask))
+        guard !text.isEmpty, rect.width > 0,
+              rect.insetBy(dx: -style.size, dy: -style.size * 2).intersects(clip) else { return }
         try validate(scale: scale)
-        let key = ShapeKey(text: text, font: FontIdentity(font as CTFont), width: rect.width, height: rect.height)
+        let key = ShapeKey(text: text, font: FontIdentity(font as CTFont), style: style, width: rect.width, height: rect.height)
         let positioned: [PositionedGlyph]
         if var shape = shapes[key] {
             shape.lastUsed = frame
             shapes[key] = shape
             positioned = shape.glyphs
         } else {
-            let attributed = NSAttributedString(string: text, attributes: [.font: font])
-            let framesetter = CTFramesetterCreateWithAttributedString(attributed)
-            let path = CGPath(rect: CGRect(origin: .zero, size: rect.size), transform: nil)
-            let textFrame = CTFramesetterCreateFrame(framesetter, CFRange(location: 0, length: 0), path, nil)
-            let lines = CTFrameGetLines(textFrame) as! [CTLine]
-            var origins = [CGPoint](repeating: .zero, count: lines.count)
-            CTFrameGetLineOrigins(textFrame, CFRange(location: 0, length: 0), &origins)
             var result: [PositionedGlyph] = []
-            for (index, line) in lines.enumerated() {
-                let baseline = CGPoint(x: origins[index].x, y: rect.height - origins[index].y)
-                result.append(contentsOf: positionedGlyphs(line: line, baseline: baseline))
+            for positioned in style.positionedLines(text: text, size: rect.size, font: font) {
+                result.append(contentsOf: positionedGlyphs(line: positioned.line, baseline: positioned.baseline))
             }
             // Only flattened glyph geometry is retained; frames, lines, and
             // attributed strings are released. Conservatively charge two array
             // capacities plus text keys, font identities, and dictionary storage.
             let charged = 512 + text.utf8.count * 2 + text.utf16.count * 2
+                + style.families.reduce(0) { $0 + $1.utf8.count * 2 }
                 + result.count * (MemoryLayout<PositionedGlyph>.stride * 2 + 96)
             guard charged <= maximumShapeBytes else { throw CacheError.exhausted("shaped text") }
             while shapeBytes + charged > maximumShapeBytes, let oldest = shapes.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {

@@ -48,9 +48,18 @@ input events, Unicode text and document mutation.
 artifacts/Mantle.app/Contents/MacOS/Mantle --url https://example.com/
 ```
 
-The HTML/CSS subset, resource limits and native embedding contract are documented
-in [LIGHTWEIGHT_ENGINE.md](docs/LIGHTWEIGHT_ENGINE.md). This is a feasibility
+The [CSS essentials](docs/CSS_SUPPORT.md) include text alignment, font-family
+fallback, line height and font/viewport-relative lengths. Open
+`mantle://fixture/css-essentials/index.html` to inspect them. Resource limits and
+the native embedding contract are documented in
+[LIGHTWEIGHT_ENGINE.md](docs/LIGHTWEIGHT_ENGINE.md). This is a feasibility
 prototype, not a general-purpose or security-hardened browser.
+
+Mantle also extends `calc(...)` with pure Rustscript blocks: functions, loops,
+branching and recursion can return a CSS length or number. Ordinary calculations
+such as `calc(100% - 2rem)` retain their containing-box percentage basis.
+See [programmable calculations](docs/CSS_CALC.md) and
+`mantle://fixture/calc/index.html` for syntax, execution limits and examples.
 
 ## Rendering
 
@@ -111,8 +120,9 @@ programmatic AppKit actions and captures page pixels through GPU readback;
 inspect its JSON results. The `gpu` fixture covers raster text, clipping, borders,
 images and editable text. Offscreen mode uses real Metal at 2× by default, but
 does not verify `CAMetalLayer` presentation, visible-window performance or human
-keyboard/IME interactions. The locked-session validation blocker and the
-previously observed Rustscript timeout remain recorded in STATUS.md; passing
+keyboard/IME interactions. Visible surface submissions and programmatic window
+actions now pass on the development host. The previously observed Rustscript
+timeout remains recorded in STATUS.md; passing
 immediate input tests does not resolve that timeout.
 
 The measurement runner records ten fresh launches plus separate 30-second blank
@@ -127,6 +137,7 @@ physical-device support and worldwide iOS distribution remain unverified gates.
 ## Repository contents
 
 - `crates/mantle-engine`: HTML/CSS document, cascade, block/flex layout and display list.
+- `crates/mantle-css-calc`: bounded, pure Rustscript evaluation of CSS arithmetic and programmable calculations.
 - `crates/mantle-native`: document-owned Rustscript UI/event host and trusted C boundary.
 - `crates/mantle-renderer`: ordered Metal page rendering, bounded GPU resources and trusted native renderer ABI.
 - `crates/rustscript-compiler`: bounded parsing, type checking and bytecode compilation.

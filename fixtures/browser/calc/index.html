@@ -1,0 +1,48 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Mantle · Programmable calc</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <div class="intro">
+    <p class="eyebrow">MANTLE / RUSTSCRIPT IN CSS</p>
+    <h1>Let the dimensions do the work.</h1>
+    <p>Arithmetic, recursive functions, and loops inside a bounded calculation.</p>
+  </div>
+
+  <section class="card">
+    <h2>One result. Two programs.</h2>
+    <p>Recursive Fibonacci: fib(8) × 8 = 168px.</p>
+    <div id="recursive-width" class="bar recursive-width">Recursion · 168px</div>
+    <p>A loop sums 1 through 6, then multiplies by 8.</p>
+    <div id="loop-width" class="bar loop-width">Loop · 168px</div>
+  </section>
+
+  <section class="card">
+    <h2>A percentage belongs to its container.</h2>
+    <p>The outlined container is 400px wide. With a 16px root font, both bars are 368px.</p>
+    <div class="basis">
+      <div id="standard-percent" class="bar standard-percent">Standard calc(100% - 2rem)</div>
+      <div id="program-percent" class="bar program-percent">Rustscript returns the same length</div>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Resize the window. Recompute the value.</h2>
+    <p>This program returns half the viewport width, less one root-font unit.</p>
+    <div id="viewport-width" class="bar viewport-width">50vw − 1rem</div>
+  </section>
+
+  <section class="card">
+    <h2>Numbers can stay numbers.</h2>
+    <p id="scalar-line-height" class="scalar-line-height">A small loop returns 1.5 for line-height. At 16px, these wrapped lines use 24px line boxes. The result remains a multiplier instead of becoming a pixel length.</p>
+  </section>
+
+  <p class="caption">Calculation blocks are a Mantle extension. This fixture has no document script or JavaScript.</p>
+  <a href="../css-essentials/index.html">Back to CSS essentials</a>
+</main>
+</body>
+</html>
