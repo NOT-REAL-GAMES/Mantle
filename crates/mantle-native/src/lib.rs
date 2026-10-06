@@ -370,13 +370,10 @@ impl Browser {
         self.geometry_script = program.functions.iter().flat_map(|f| &f.code).any(|instruction| {
             matches!(instruction.op, Op::HostCall { host, .. } if matches!(program.hosts[host].name.as_str(), "ui.vrel" | "ui.erel" | "ui.drel"))
         });
-        if self.geometry_script {
-            // The first geometry layout is native preparation, not guest work.
-            // Start the unchanged document execution clock only after it finishes.
-            self.pending_program = Some(program);
-        } else {
-            self.vm = Some(Self::new_page_vm(&program)?);
-        }
+        // Native loading, scene activation and the first GPU paint can delay the
+        // first valid frame. Start every document's unchanged execution budget
+        // immediately before its first step, after any required geometry layout.
+        self.pending_program = Some(program);
         self.script_installed = true;
         self.state = "runnable";
         Ok(())
@@ -1347,6 +1344,41 @@ mod tests {
     }
 
     #[test]
+    fn delayed_first_frame_preserves_counter_events_and_execution_budget() {
+        let mut browser = Browser::new();
+        browser
+            .open("mantle://fixture/counter/index.html", HTML)
+            .unwrap();
+        browser.script(SCRIPT).unwrap();
+        assert!(!browser.geometry_script);
+        assert!(browser.pending_program.is_some() && browser.vm.is_none());
+        let document = browser.document.as_ref().unwrap().borrow();
+        let increment = document.find("increment").unwrap();
+        let count = document.find("count").unwrap();
+        drop(document);
+        browser.event(increment, "click", "", "").unwrap();
+        // An inactive or zero-sized native surface cannot pump the page yet.
+        assert!(
+            browser
+                .frame(0.0, 0.0, &mut |_, _, _, _| (10.0, 10.0))
+                .is_err()
+        );
+        assert!(browser.pending_program.is_some() && browser.vm.is_none());
+        std::thread::sleep(Duration::from_millis(300));
+        let initial = frame(&mut browser);
+        assert_eq!(initial["runtime_state"], "waiting", "{initial}");
+        assert_eq!(text(&initial, count), "1");
+        assert!(initial["diagnostics"].as_array().unwrap().is_empty());
+        assert!(browser.pending_program.is_none() && browser.vm.is_some());
+
+        browser.event(increment, "click", "", "").unwrap();
+        let updated = frame(&mut browser);
+        assert_eq!(updated["runtime_state"], "waiting", "{updated}");
+        assert_eq!(text(&updated, count), "2");
+        assert!(updated["diagnostics"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
     fn initial_geometry_layout_does_not_consume_page_vm_wall_time() {
         let mut browser = Browser::new();
         browser
@@ -1407,7 +1439,9 @@ mod tests {
         assert!(browser.pending_program.is_none() && browser.host.is_none());
         browser.open("mantle://fixture/new", "<p>New</p>").unwrap();
         browser.script("console.log(42);").unwrap();
-        assert!(browser.vm.is_some() && browser.pending_program.is_none());
+        assert!(browser.pending_program.is_some() && browser.vm.is_none());
+        browser.abandon();
+        assert!(browser.pending_program.is_none() && browser.host.is_none());
     }
 
     #[test]

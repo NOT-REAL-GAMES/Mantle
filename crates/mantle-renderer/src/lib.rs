@@ -1,5 +1,5 @@
 //! Bounded, ordered Metal page painter. The C ABI is a trusted native boundary;
-//! see macos/MantleRenderer.h for ownership and thread requirements.
+//! see apple/Shared/MantleRenderer.h for ownership and thread requirements.
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
@@ -140,6 +140,27 @@ struct Renderer {
     unchanged_skips: u64,
 }
 
+/// Request the features this painter uses, rather than the desktop WebGPU
+/// default of 16 varyings. The pinned Metal backend exposes 15 on iOS, while
+/// quad.wgsl only uses document coordinates, UVs and a flat command index.
+fn renderer_limits(available: &wgpu::Limits) -> Result<wgpu::Limits, String> {
+    let required = wgpu::Limits {
+        max_texture_dimension_2d: MAX_SIDE,
+        max_inter_stage_shader_variables: 3,
+        ..wgpu::Limits::downlevel_defaults()
+    };
+    let mut failure = None;
+    required.check_limits_with_fail_fn(available, true, |name, requested, supported| {
+        failure = Some(format!(
+            "Metal renderer requires {name}={requested}; adapter supports {supported}"
+        ));
+    });
+    if let Some(failure) = failure {
+        return Err(failure);
+    }
+    Ok(required)
+}
+
 fn create_surface(
     instance: &wgpu::Instance,
     layer: *mut c_void,
@@ -147,7 +168,7 @@ fn create_surface(
     if layer.is_null() {
         return Ok(None);
     }
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     // SAFETY: the trusted caller guarantees a live CAMetalLayer through destruction.
     unsafe {
         instance
@@ -155,10 +176,10 @@ fn create_surface(
             .map(Some)
             .map_err(|e| e.to_string())
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     {
         let _ = instance;
-        Err("CAMetalLayer rendering requires macOS".into())
+        Err("CAMetalLayer rendering requires macOS or iOS".into())
     }
 }
 impl Renderer {
@@ -177,10 +198,7 @@ impl Renderer {
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Mantle page renderer"),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
-            required_limits: wgpu::Limits {
-                max_texture_dimension_2d: MAX_SIDE,
-                ..Default::default()
-            },
+            required_limits: renderer_limits(&adapter.limits())?,
             ..Default::default()
         }))
         .map_err(|e| format!("Metal device: {e}"))?;
@@ -1174,7 +1192,7 @@ impl Renderer {
         } else {
             0
         };
-        serde_json::json!({"backend":"Metal","adapter":self.adapter.get_info().name,"submissions":self.submissions,"unchanged_skips":self.unchanged_skips,"draw_calls":self.draw_calls,"texture_bytes":textures as u64+1+target,"buffer_bytes":self.storage_size+16+self.dummy_outline.gpu_bytes as u64+outlines as u64,"source_bytes":textures+1+outline_sources,"outline_buffer_bytes":outlines,"outline_source_bytes":outline_sources,"outline_index_bytes":outlines-outline_sources,"outline_count":self.outlines.len(),"outline_upload_bytes_since_frame":self.outline_upload_bytes,"command_bytes":self.commands.len()*std::mem::size_of::<MantleGpuCommand>(),"texture_count":self.resources.len(),"reconstruction_count":self.reconstructs,"width":self.pixels.0,"height":self.pixels.1,"capture_peak_transient_bytes":self.capture_peak_bytes,"swapchain_bytes_included":false}).to_string()
+        serde_json::json!({"backend":"Metal","adapter":self.adapter.get_info().name,"adapter_inter_stage_variables":self.adapter.limits().max_inter_stage_shader_variables,"requested_inter_stage_variables":self.device.limits().max_inter_stage_shader_variables,"submissions":self.submissions,"unchanged_skips":self.unchanged_skips,"draw_calls":self.draw_calls,"texture_bytes":textures as u64+1+target,"buffer_bytes":self.storage_size+16+self.dummy_outline.gpu_bytes as u64+outlines as u64,"source_bytes":textures+1+outline_sources,"outline_buffer_bytes":outlines,"outline_source_bytes":outline_sources,"outline_index_bytes":outlines-outline_sources,"outline_count":self.outlines.len(),"outline_upload_bytes_since_frame":self.outline_upload_bytes,"command_bytes":self.commands.len()*std::mem::size_of::<MantleGpuCommand>(),"texture_count":self.resources.len(),"reconstruction_count":self.reconstructs,"width":self.pixels.0,"height":self.pixels.1,"capture_peak_transient_bytes":self.capture_peak_bytes,"swapchain_bytes_included":false}).to_string()
     }
 }
 
@@ -1425,6 +1443,28 @@ pub unsafe extern "C" fn mantle_renderer_string_free(text: *mut c_char) {
 
 #[cfg(all(test, target_os = "macos"))]
 mod tests {
+    #[test]
+    fn renderer_accepts_ios_varying_limit_without_weakening_resource_requirements() {
+        let mut available = wgpu::Limits {
+            max_inter_stage_shader_variables: 15,
+            ..wgpu::Limits::default()
+        };
+        assert!(super::renderer_limits(&available).is_ok());
+        available.max_inter_stage_shader_variables = 2;
+        assert!(
+            super::renderer_limits(&available)
+                .unwrap_err()
+                .contains("max_inter_stage_shader_variables")
+        );
+        available.max_inter_stage_shader_variables = 15;
+        available.max_texture_dimension_2d = 4096;
+        assert!(
+            super::renderer_limits(&available)
+                .unwrap_err()
+                .contains("max_texture_dimension_2d")
+        );
+    }
+
     use super::*;
     fn gpu() -> Renderer {
         Renderer::new(std::ptr::null_mut()).expect("macOS tests require a real Metal GPU")

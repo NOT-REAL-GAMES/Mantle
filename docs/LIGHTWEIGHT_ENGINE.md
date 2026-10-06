@@ -158,8 +158,9 @@ GPU drawing has separate invalidation: scrolling, exposure, texture uploads,
 focus changes and caret blinking redraw the cached scene without calling
 `mantle_frame`. Caret timers run only for a focused, visible insertion point in
 the active window. Navigation cancels control timers, removes image textures
-and clears glyph/shaping caches. The interactive screenshot's VM wall-time
-failure is deferred; passing prompt input checks does not establish a fix.
+and clears glyph/shaping caches. Page VM construction is deferred until the first valid native frame, so native
+loading or view activation cannot consume a script deadline before execution.
+The 250 ms execution deadline and fuel limits remain unchanged.
 
 ## Resource policy and bounds
 

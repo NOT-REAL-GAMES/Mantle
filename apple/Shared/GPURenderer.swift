@@ -1,5 +1,13 @@
-import AppKit
+import Foundation
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 import QuartzCore
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 struct GPUFailure: LocalizedError {
     let message: String
@@ -71,22 +79,40 @@ final class GPURenderer {
         let data = Data(string(mantle_renderer_stats(handle)).utf8)
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
     }
-    func capturePNG(to url: URL) throws {
+    private func withCapturedPixels<T>(_ body: (UnsafeMutablePointer<UInt8>, Int, Int, Int) throws -> T) throws -> T {
         var pointer: UnsafeMutablePointer<UInt8>?
         var width: UInt32 = 0, height: UInt32 = 0
         let count = mantle_renderer_capture(handle, &pointer, &width, &height)
         guard count > 0, let pointer else { throw GPUFailure(message: string(mantle_renderer_error(handle))) }
         defer { mantle_renderer_bytes_free(pointer, count) }
-        // Readback bytes contain premultiplied RGBA from the sRGB target.
-        let data = Data(bytes: pointer, count: count)
-        guard let provider = CGDataProvider(data: data as CFData),
-              let image = CGImage(width: Int(width), height: Int(height), bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: Int(width) * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
-              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { throw GPUFailure(message: "Could not encode GPU readback") }
-        try png.write(to: url)
+        guard width > 0, height > 0, UInt64(width) * UInt64(height) * 4 == UInt64(count) else {
+            throw GPUFailure(message: "Invalid GPU readback dimensions")
+        }
+        return try body(pointer, Int(width), Int(height), count)
+    }
+    /// Copied premultiplied RGBA8 pixels from the sRGB GPU target.
+    func capture() throws -> (width: Int, height: Int, bytes: [UInt8]) {
+        try withCapturedPixels { pointer, width, height, count in
+            (width, height, Array(UnsafeBufferPointer(start: pointer, count: count)))
+        }
+    }
+    func capturePNG(to url: URL) throws {
+        try withCapturedPixels { pointer, width, height, count in
+            // Readback bytes contain premultiplied RGBA from the sRGB target.
+            let data = Data(bytes: pointer, count: count)
+            guard let provider = CGDataProvider(data: data as CFData),
+                  let image = CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue), provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+                  let destination = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+                throw GPUFailure(message: "Could not encode GPU readback")
+            }
+            CGImageDestinationAddImage(destination, image, nil)
+            guard CGImageDestinationFinalize(destination) else { throw GPUFailure(message: "Could not save GPU readback PNG") }
+        }
     }
 }
 
 /// This is always viewport-sized, even when its parent scroll document is huge.
+#if os(macOS)
 final class GPUView: NSView {
     var onInvalidate: (() -> Void)?
     override var isFlipped: Bool { true }
@@ -106,3 +132,25 @@ final class GPUView: NSView {
     }
     required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
 }
+#else
+final class GPUView: UIView {
+    var onInvalidate: (() -> Void)?
+    override class var layerClass: AnyClass { CAMetalLayer.self }
+    var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
+    override func layoutSubviews() { super.layoutSubviews(); onInvalidate?() }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        contentScaleFactor = window?.screen.scale ?? max(1, traitCollection.displayScale)
+        metalLayer.contentsScale = contentScaleFactor
+        onInvalidate?()
+    }
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isOpaque = true
+        isUserInteractionEnabled = false
+        metalLayer.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
+    }
+    required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
+}
+#endif

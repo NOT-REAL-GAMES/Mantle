@@ -1,5 +1,11 @@
-import AppKit
+import Foundation
+import CoreGraphics
 import CoreText
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 /// CoreText performs shaping and fallback; page pixels are only submitted as GPU
 /// quads. No language, Unicode range, or font is preloaded: visible shaped glyphs
@@ -184,6 +190,7 @@ final class GPUTextCache {
          "spatialUnvaryingGlyphs": nonvariableGlyphs, "spatialUnvaryingFonts": nonvariableFonts.sorted()]
     }
 
+    #if os(macOS)
     /// Native self-test hook: exercises real GPU uploads with deliberately tiny
     /// limits. These temporary textures are removed before returning.
     static func runCacheChecks(renderer: GPURenderer) -> [[String: Any]] {
@@ -318,8 +325,31 @@ final class GPUTextCache {
         return checks
     }
 
+    #else
+    static func runCacheChecks(renderer: GPURenderer) -> [[String: Any]] {
+        let cache = GPUTextCache(renderer: renderer)
+        defer { cache.reset() }
+        let viewport = CGRect(x: 0, y: 0, width: 320, height: 200)
+        let style = PageTextStyle(size: 20, bold: false)
+        do {
+            cache.beginFrame(scale: 2)
+            var commands = [gpuCommand(rect: viewport, clip: viewport, color: [1,1,1,1])]
+            try cache.append(text: "Latin office q\u{0307}\u{0323}\nمرحبا بالعالم\n東京 🙂", font: style.font, rect: viewport.insetBy(dx: 12, dy: 12),
+                clip: viewport, color: [0,0,0,1], scale: 2, style: style, commands: &commands)
+            try cache.endFrame()
+            _ = try renderer.render(commands, viewport: viewport, scale: 2)
+            let capture = try renderer.capture()
+            return [["name": "ios_gpu_multilingual_glyph_readback", "passed": capture.width == 640 && capture.height == 400
+                && capture.bytes.count == 640 * 400 * 4 && capture.bytes.enumerated().contains { $0.offset % 4 != 3 && $0.element < 240 }
+                && commands.count > 1 && cache.textureBytes <= 16 * 1_048_576 && cache.shapeBytes <= 4 * 1_048_576,
+                "statistics": cache.statistics]]
+        } catch { return [["name": "ios_gpu_multilingual_glyph_readback", "passed": false, "error": error.localizedDescription]] }
+    }
+    #endif
+
     /// Variable outlines use the same GPU readback path as ordinary page text.
     /// Their positions come from one reference shape and never feed layout.
+    #if os(macOS)
     private static func runVariableGPUChecks(renderer: GPURenderer) -> [[String: Any]] {
         let cache = GPUTextCache(renderer: renderer)
         let capture = FileManager.default.temporaryDirectory.appendingPathComponent("mantle-variable-\(UUID().uuidString).png")
@@ -534,6 +564,8 @@ final class GPUTextCache {
         return checks
     }
 
+    #endif
+
     /// Call before constructing a frame's command list. Scale changes discard
     /// old rasterization; no previous-frame command list may then be resubmitted.
     func beginFrame(scale: CGFloat) {
@@ -577,11 +609,11 @@ final class GPUTextCache {
 
     /// The rectangle and clip use top-left page coordinates. Frame construction
     /// matches the existing CoreText measurement and wrapping contract exactly.
-    func append(text: String, font: NSFont, rect: CGRect, clip: CGRect,
+    func append(text: String, font: PageFont, rect: CGRect, clip: CGRect,
                 color: [Double], scale: CGFloat, style: PageTextStyle? = nil,
                 weightProvider: (([CGPoint]) throws -> [CGFloat])? = nil,
                 commands: inout [MantleGpuCommand]) throws {
-        let style = style ?? PageTextStyle(size: font.pointSize, bold: NSFontManager.shared.traits(of: font).contains(.boldFontMask))
+        let style = style ?? PageTextStyle(size: font.pointSize, bold: CTFontGetSymbolicTraits(font as CTFont).contains(.traitBold))
         guard !text.isEmpty, rect.width > 0,
               rect.insetBy(dx: -style.size, dy: -style.size * 2).intersects(clip) else { return }
         try validate(scale: scale)

@@ -48,7 +48,10 @@ The active architecture is the new Mantle engine:
 | Rust renderer | wgpu 29.0.4/Metal, ordered page quads, bounded textures, surface recovery and GPU readback |
 | Apple platform layer | Window/navigation, HTTPS loading, CoreText shaping/glyph rasterization, nonpainting input responders and accessibility |
 
-The first scope is one macOS window with HTTPS/bundled documents, counter/form/
+The current scope is a macOS window and an iPhone prototype sharing one Xcode
+project, Rust engine and Apple text/GPU helpers. UIKit owns the iPhone scene,
+chrome and touch scrolling; full mobile text input remains pending. See [IOS.md](IOS.md).
+The original Mac scope includes HTTPS/bundled documents, counter/form/
 scroll fixtures, system fonts and PNGs. Browser dependencies and supported
 features stay explicit. The JavaScript translation bridge may later target the
 typed compiler boundary, with semantic differential tests and explicit rejection
@@ -68,7 +71,7 @@ No raster-cache prewarm is implemented.
 GPU readback and offscreen Metal checks do not establish visible surface
 presentation, physical input quality or browser-exposed WebGPU. Keep their
 results separate in STATUS.md, including locked-session validation blockers
-and the deferred Rustscript timeout reported from interactive use.
+and the startup-timeout correction recorded after interactive use.
 
 Use Swift/Apple frameworks where they directly provide the required service.
 The browser, WALA and authentication repositories remain separate. Preserve the

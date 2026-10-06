@@ -1,5 +1,12 @@
-import AppKit
+import Foundation
 import CoreText
+#if os(macOS)
+import AppKit
+typealias PageFont = NSFont
+#else
+import UIKit
+typealias PageFont = UIFont
+#endif
 
 struct PageFontVariation: Hashable {
     let tag: String
@@ -65,7 +72,7 @@ struct PageTextStyle: Hashable {
         let families: [String]
         let variations: [PageFontVariation]
     }
-    private static let resolvedFonts = BoundedFontCache<FontSelection, NSFont>()
+    private static let resolvedFonts = BoundedFontCache<FontSelection, PageFont>()
     private static let variationAxes = BoundedFontCache<FontAxisCacheKey, [PageFontAxis]>()
     static var fontCacheStatistics: [String: Int] {
         ["resolvedFontCacheEntries": resolvedFonts.count, "variationAxisCacheEntries": variationAxes.count,
@@ -122,7 +129,7 @@ struct PageTextStyle: Hashable {
         self.lineHeight = lineHeight.isFinite && lineHeight >= 0 ? min(100_000, lineHeight) : -1
     }
 
-    var font: NSFont {
+    var font: PageFont {
         let key = FontSelection(size: size, weight: weight, families: families, variations: variations)
         if let cached = Self.resolvedFonts.value(for: key) { return cached }
         let resolved = resolveFont()
@@ -131,7 +138,8 @@ struct PageTextStyle: Hashable {
         return resolved
     }
 
-    private func resolveFont() -> NSFont {
+    #if os(macOS)
+    private func resolveFont() -> PageFont {
         let systemWeight = Self.systemWeight(weight)
         let managerWeight = Int((Self.interpolate(weight, anchors: [(100,2),(200,3),(300,4),(400,5),(500,6),(600,8),(700,9),(800,11),(900,12)] )).rounded())
         for family in families {
@@ -171,6 +179,38 @@ struct PageTextStyle: Hashable {
         }
         return nil
     }
+    #else
+    private func resolveFont() -> PageFont {
+        let system = UIFont.systemFont(ofSize: size, weight: Self.systemWeight(weight))
+        for family in families {
+            let resolved: UIFont?
+            switch family.lowercased() {
+            case "system-ui", "sans-serif": resolved = system
+            case "serif":
+                resolved = system.fontDescriptor.withDesign(.serif).map { UIFont(descriptor: $0, size: size) }
+            case "monospace": resolved = UIFont.monospacedSystemFont(ofSize: size, weight: Self.systemWeight(weight))
+            default: resolved = Self.installedFont(family: family, size: size, weight: weight) ?? UIFont(name: family, size: size)
+            }
+            if let resolved { return Self.variedFont(resolved as CTFont, weight: weight, variations: variations) as UIFont }
+        }
+        return Self.variedFont(system as CTFont, weight: weight, variations: variations) as UIFont
+    }
+
+    /// UIKit's installed families differ from macOS. Match local faces using
+    /// CoreText traits and never request downloaded fonts for CSS family names.
+    private static func installedFont(family: String, size: CGFloat, weight: CGFloat) -> UIFont? {
+        let target = systemWeight(weight).rawValue
+        let candidates: [(UIFont, CGFloat)] = UIFont.fontNames(forFamilyName: family).prefix(256).compactMap { name in
+            guard let font = UIFont(name: name, size: size) else { return nil }
+            let traits = CTFontGetSymbolicTraits(font as CTFont)
+            let width: CGFloat = traits.intersection([.traitCondensed, .traitExpanded]).isEmpty ? 0 : 100
+            let slant: CGFloat = traits.contains(.traitItalic) ? 1000 : 0
+            let numeric = (CTFontCopyTraits(font as CTFont) as NSDictionary)[kCTFontWeightTrait] as? NSNumber
+            return (font, width + slant + abs(CGFloat(numeric?.doubleValue ?? 0) - target))
+        }
+        return candidates.min { $0.1 == $1.1 ? $0.0.fontName < $1.0.fontName : $0.1 < $1.1 }?.0
+    }
+    #endif
 
     static let weightAxisID: UInt32 = 0x77676874
 
@@ -240,8 +280,8 @@ struct PageTextStyle: Hashable {
         }
         return anchors.last!.1
     }
-    static func systemWeight(_ value: CGFloat) -> NSFont.Weight {
-        NSFont.Weight(rawValue: interpolate(value, anchors: [(100,-0.8),(200,-0.6),(300,-0.4),(400,0),(500,0.23),(600,0.3),(700,0.4),(800,0.56),(900,0.62)]))
+    static func systemWeight(_ value: CGFloat) -> PageFont.Weight {
+        PageFont.Weight(rawValue: interpolate(value, anchors: [(100,-0.8),(200,-0.6),(300,-0.4),(400,0),(500,0.23),(600,0.3),(700,0.4),(800,0.56),(900,0.62)]))
     }
 
     var resolvedAlignment: NSTextAlignment {
@@ -257,7 +297,7 @@ struct PageTextStyle: Hashable {
 
     var attributes: [NSAttributedString.Key: Any] { attributes(font: font) }
 
-    func attributes(font: NSFont) -> [NSAttributedString.Key: Any] {
+    func attributes(font: PageFont) -> [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = resolvedAlignment
         paragraph.baseWritingDirection = direction == "rtl" ? .rightToLeft : .leftToRight
@@ -281,7 +321,7 @@ struct PageTextStyle: Hashable {
     /// Baselines use top-left coordinates. Extra CoreText frame height lets ink
     /// overflow short line boxes; the actual ancestor/viewport clip is applied
     /// by the GPU caller. CSS distributes half the leading above and below ink.
-    func positionedLines(text: String, size: CGSize, font override: NSFont? = nil) -> [(line: CTLine, baseline: CGPoint)] {
+    func positionedLines(text: String, size: CGSize, font override: PageFont? = nil) -> [(line: CTLine, baseline: CGPoint)] {
         guard !text.isEmpty, size.width > 0 else { return [] }
         let font = override ?? self.font
         let framesetter = CTFramesetterCreateWithAttributedString(NSAttributedString(string: text, attributes: attributes(font: font)))
@@ -325,6 +365,7 @@ struct PageTextStyle: Hashable {
         return CTLineGetPenOffsetForFlush(line, flush, width)
     }
 
+    #if os(macOS)
     /// CoreText and responder geometry checks; these do not paint native pixels.
     static func runChecks() -> [[String: Any]] {
         var results: [[String: Any]] = []
@@ -405,4 +446,29 @@ struct PageTextStyle: Hashable {
             && abs(input.caretRect.minX - (25 + insetOffset)) < 0.01)
         return results
     }
+    #else
+    /// These checks use the fonts installed on the current iOS runtime; they do
+    /// not assume macOS family names or prove physical-device presentation.
+    static func runChecks() -> [[String: Any]] {
+        preloadDefaultAxes()
+        let style = PageTextStyle(size: 20, bold: false, families: ["Mantle Missing Font", "system-ui"])
+        let samples = ["Latin office q\u{0307}\u{0323}", "مرحبا بالعالم", "東京", "🙂"]
+        let measured = samples.map { style.measure(text: $0, maxWidth: 260) }
+        let lines = samples.flatMap { style.positionedLines(text: $0, size: CGSize(width: 260, height: 60)) }
+        let centered = PageTextStyle(size: 20, bold: false, align: "center")
+            .positionedLines(text: "Hello", size: CGSize(width: 260, height: 60))
+        let light = PageTextStyle(size: 32, bold: false, weight: 150).font
+        let heavy = PageTextStyle(size: 32, bold: false, weight: 850).font
+        let hasWeight = axes(of: light as CTFont).contains { $0.identifier == weightAxisID }
+        let low = (CTFontCopyVariation(light as CTFont) as? [NSNumber: NSNumber])?[NSNumber(value: weightAxisID)]?.doubleValue
+        let high = (CTFontCopyVariation(heavy as CTFont) as? [NSNumber: NSNumber])?[NSNumber(value: weightAxisID)]?.doubleValue
+        return [
+            ["name": "ios_coretext_multilingual_measurement", "passed": measured.allSatisfy { $0.width.isFinite && $0.height.isFinite && $0.width > 0 && $0.height > 0 }
+                && lines.count >= samples.count && lines.allSatisfy { $0.baseline.x.isFinite && $0.baseline.y.isFinite }],
+            ["name": "ios_coretext_center_alignment", "passed": centered.count == 1 && centered[0].baseline.x > 0],
+            ["name": "ios_font_weight_resolves_installed_faces", "passed": hasWeight ? low == 150 && high == 850 : !CFEqual(light, heavy), "variableWeightAxis": hasWeight],
+            ["name": "ios_font_metadata_cache_bounded", "passed": fontCacheStatistics["resolvedFontCacheEntries"]! <= 256 && fontCacheStatistics["variationAxisCacheEntries"]! <= 256],
+        ]
+    }
+    #endif
 }

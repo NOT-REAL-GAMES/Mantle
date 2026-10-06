@@ -1,9 +1,137 @@
 # Mantle implementation status
 
-Date: 2026-10-06. Current continuation: macOS arm64. The earlier Windows
+Date: 2026-10-06. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
-## Spatial variable text, relative geometry and 100 Hz stress
+## Unified Apple targets and physical iPhone verification
+
+The repository-root `Mantle.xcworkspace` opens one Xcode project with **Mantle**
+(macOS) and **Mantle-iOS** (iPhone) schemes. Both use the same pinned Rust engine,
+Rustscript VM, C bridge and wgpu renderer. `apple/Shared` now owns scene decoding,
+bounded resource loading, CoreText shaping, variation caches and GPU helpers.
+AppKit and UIKit retain their respective native chrome and scrolling services.
+The old macOS header/script paths forward to the shared implementation.
+
+The iPhone shell uses scene lifecycle, a viewport-sized CAMetalLayer, bounded
+HTTPS/fixture loading, touch action routing, nonpainting accessibility elements,
+spatial weight effects and a saved bottom-center FPS setting. CADisplayLink follows
+the display's refresh opportunities while the pure effect clock advances in
+10 ms steps. Scroll and animation painting do not advance the page VM; inactive
+scenes stop painting and native timers. Mobile page inputs are rendered but
+editing explicitly remains pending; the native address field is editable.
+
+### iPhone Metal limit correction
+
+The first interactive iPhone attempt failed before drawing: the default wgpu
+limits requested 16 inter-stage shader variables, while the pinned Metal backend
+reports 15 on iOS. The painter now requests its actual three shader locations
+using the lower baseline limits, preserving the 8192-pixel texture requirement.
+Adapter limits are checked before device creation and deficiencies remain explicit
+errors. A regression test accepts the reported 15-variable adapter and rejects
+insufficient varying or texture capacity. Existing Metal readback tests pass.
+
+The corrected signed Debug build ran **27/27 checks on the physical iPhone 15
+Pro Max / Apple A17 Pro GPU**. GPU statistics confirm 15 available / 3 requested
+variables. Checks cover multilingual shaping/readback, button dispatch, link
+navigation, scrolling without VM frames, scrolled relative coordinates,
+viewport-sized nonblank 1×/2×/3× captures, spatial weights, the 100 Hz pixel
+boundary, inactive-controller suspension and FPS observation without GPU/VM work.
+Counter and weight-stress GPU captures were visually inspected. Evidence:
+`artifacts/ios-device-debug-checks/{runner,self-test}.json` and its PNG captures.
+The first Debug startup field was invalid because Swift initialized its timestamp
+lazily; it is excluded from measurements and initialization now occurs explicitly
+at app-delegate entry.
+
+The user reported iOS 27.2; the connected device reports **iOS 27.0 build 24A435**.
+The installed SDK is iOS 27.0 and minimum deployment target is iOS 17. Results
+apply to the device version actually reported, not an untested 27.2 installation.
+
+### Signed Release result before the startup correction
+
+The signed iPhone Release build also passes **27/27 physical-device checks**.
+Its bundle contains **8,503,656 bytes / 8.11 MiB**, below the 64 MiB size target.
+One self-test launch took **447.18 ms from app-delegate entry to first GPU
+submission**. This excludes the dynamic loader and is a single sample, so it
+is not directly comparable to the Mac's ten-process launch measurement or a
+physical presentation latency. Sustained phone FPS, footprint and idle CPU remain
+unmeasured. The user independently reports that the phone feels faster; this is
+qualitative feedback, not a controlled benchmark. Evidence:
+`artifacts/ios-device-release-checks/{runner,self-test}.json` and PNGs.
+The signed Release app is installed and has been relaunched normally on the phone.
+
+### Host resource policy and remaining gates
+
+Simulator compilation/first boot was interrupted at the user's request after
+host resource pressure; there is **no completed simulator runtime result**.
+Do not restart it automatically. The 8 GiB Mac now defaults to serial native
+builds and one Cargo/Swift compiler job. Prefer the paired physical iPhone whenever
+available; preserve unavailable checks as pending. The device runner validates a
+fresh run UUID, copies only captures listed by that run, and never starts a
+simulator as fallback. See [IOS.md](IOS.md) for setup and reproduction.
+
+Physical finger gestures, VoiceOver behavior, rotation, keyboard/IME editing,
+sustained phone performance/energy and iPad remain separate pending checks.
+The newly reproduced pre-execution Rustscript timeout is addressed below. General
+website/JavaScript compatibility, browser-exposed WebGPU, WALA/page-WASM native
+imports and worldwide iOS distribution gates remain unresolved.
+
+### Startup timeout correction
+
+The user subsequently captured `execution wall time limit exceeded at 0..0`
+on the phone's counter page. Investigation located the pre-quantum deadline
+check: non-geometry scripts started their clock when installed, before Swift's
+asynchronous first frame. Native startup or an inactive/zero-sized view could
+consume the full 250 ms without executing a guest instruction. Geometry-reading
+scripts already deferred VM construction; this now applies to every page script.
+The VM is created immediately before its first valid frame executes it. The
+250 ms limit, instruction fuel and protections against runnable loops are
+unchanged. A regression delays the first frame by 300 ms, rejects a zero-sized
+frame, preserves a queued click, and verifies subsequent clicks still work.
+This addresses the reproduced startup cause; it does not suppress genuine
+execution-budget failures. The iPhone harness now also records the initial
+runtime state before navigating through its test fixtures.
+
+### Final source verification and blockers
+
+After the startup correction, **180 Rust tests** pass (one opt-in benchmark stays
+ignored), along with formatting, Clippy with warnings denied, all **4 Node tests**,
+the WASM build and native diagnostic probe. Both **macOS and signed iOS Xcode
+Debug/Release builds** pass, as does the command-line Mac build. The latest Mac
+offscreen run passes **147 checks**. Its visible-window rerun could not obtain a
+GPU frame while the window was occluded or the Mac locked; the preceding port
+revision had passed all 147 visible checks. The failed rerun is retained in
+`artifacts/ios-macos-final-regression/self-test.json`, not reported as a pass.
+
+The phone passed 27 Debug and Release checks before the startup correction.
+The latest correction adds an initial-runtime check, but its physical rerun is
+**pending**: installation failed with CoreDevice error 4016 because trusted
+connectivity/device services were unavailable. The new signed build is ready in
+`artifacts/xcode/Build/Products/Release-iphoneos/Mantle.app`. The user was asked to
+reconnect/unlock the phone. See `artifacts/ios-device-final-checks/runner.json`.
+The user's supplied landscape screenshot establishes visible page/chrome output
+on the preceding build; physical gesture quality and rotation transitions remain
+unverified. The simulator remains stopped.
+
+The latest Mac offscreen measurement uses ten launches and separate 30-second
+blank/counter idle samples after builds finished. Its **6,861,360-byte / 6.54 MiB**
+bundle and **196.12 ms** median launch-to-submission pass the existing size/startup
+targets (preceding baseline: 6.54 MiB and 216.6 ms). Blank footprint is
+42.22 → 35.22 MiB; counter footprint is 50.00 → 40.72 MiB. Idle CPU is
+0.033% / 0.035% of one core, with unchanged VM calls (1 / 3) and GPU submissions
+(2 / 3). All eight recorded targets pass. Evidence:
+`artifacts/ios-port-macos-final-offscreen-measurements/summary.json`.
+The port's preceding visible run measured 233.80 ms and passed all targets
+(`artifacts/ios-port-macos-visible-measurements/summary.json`); visible measurements
+of the final startup correction remain pending while presentation is unavailable.
+These local samples are not a controlled phone-versus-Mac benchmark.
+
+Reproducible source changes are saved in `artifacts/unified-apple-source.patch`,
+based on commit `d1f0084dec14b522c182ff2030f3b924860e59d9`, with hashes and patch
+reapplication results in `artifacts/unified-apple-reproduction.json`. Personal
+Xcode signing settings and the user's Mac scheme edits remain local. Native
+builds, device identifiers, provisioning and captures remain outside Git.
+
+## Preceding milestone: spatial variable text, relative geometry and 100 Hz stress
 
 Spatial `font-weight: calc({ ... })` now evaluates pure Rustscript at stable
 CoreText cluster positions. It varies real `wght` outlines without changing
@@ -885,14 +1013,15 @@ reported unavailable. These Chromium results are not Servo or Apple-device evide
 | WALA running in Servo | Partial view-only runtime; compatibility failures recorded above |
 | Native imports inside Servo's page WASM runtime | Engine patch absent; Gate A unresolved |
 | Engine-derived origin/profile identity | Pending realm integration; core tests alone insufficient |
-| iOS/iPadOS engine port | Unproven; SDK header probe passed, engine/device tests pending |
+| iOS/iPadOS engine port | Lightweight iPhone native execution/GPU checks pass above; full capability runtime and iPad remain pending |
 | Worldwide iOS App Store eligibility | Blocked by current demonstrated route |
 | ARKit, video/pose capture and WALA imports | Deferred until Gate A passes |
 | Full browser shell, profiles UI, credentials and extensions | Deferred until Gate A passes |
 
 No WALA source, authentication service or deployed bundle was changed for this
-prototype. No Apple signing, local engine build, device tracking, full Servo compatibility
-or App Store acceptance is claimed. See FEASIBILITY.md for actual source evidence.
+historical capability research. The lightweight Apple build/signing and iPhone
+results are recorded above; device tracking, full Servo compatibility and App Store
+acceptance remain unverified. See FEASIBILITY.md for actual source evidence.
 
 ## Next concrete MacBook task
 
