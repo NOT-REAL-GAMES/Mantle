@@ -3,7 +3,170 @@
 Date: 2026-10-06. Current continuation: macOS arm64. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
-## Rustscript language continuation: implemented
+## Lightweight Rustscript browser: current implementation
+
+The user explicitly selected a new engine built around Rustscript, replacing
+Servo as the active implementation path. The approved first milestone is a
+small HTML/CSS subset on macOS, balanced for installed size, memory, startup
+and idle CPU. Existing websites and JavaScript-to-Rustscript translation remain
+future goals. The original page-WASM SDK, Servo pin and historical results below
+are preserved separately. No WALA/authentication source or deployment changed.
+
+Implemented `mantle-engine` with html5ever 0.40.1, cssparser 0.38.0 and Taffy
+0.14.0 for DOM/CSS/block/flex layout and a display list; `mantle-native` owns the
+page's typed Rustscript VM and bounded UI/event host. The Swift shell uses
+AppKit, CoreText and CoreGraphics, native text fields and buttons, a root scroll
+view, address/history/reload controls, HTTPS loading and bundled fixtures.
+The bundle links no Servo, SpiderMonkey or JavaScript engine.
+
+The page API exposes typed document lookup/mutation, event records, console
+capture and timers. Document-mode VMs reclaim unreachable completed tasks,
+exclude idle time from active budgets and cancel when navigation starts. Native
+input and document state remain synchronized; old node IDs cannot reach a new
+document. This is a working Rustscript page runtime, **not the historical WASM
+page-runtime native-import proof**. Privileged diagnostic/tracking/video APIs
+are absent from this page host.
+
+Resource loading checks HTTPS and same-origin subresources, keeps normal TLS
+validation, checks redirects before following them, and enforces byte, timeout,
+PNG pixel and document budgets. Review fixes include early navigation
+cancellation, finished-script event handling, rejected-input atomicity, focused
+editor updates, aggregate image/network accounting, source NUL rejection,
+shared bounded CSS declarations, cached/weighted class matching and template
+content depth limits. CSS `!important` now uses token-aware parsing and separate
+normal/important cascade tiers, with inline priority and shorthand/longhand
+regressions. These controls do not provide process isolation or a
+production browser sandbox.
+
+### Current verification
+
+Final portable run on the recorded macOS arm64 host with Rust 1.99.0 and Node
+24.19.0: **92 Rust tests and 4 Node tests passed**, plus formatting, workspace
+Clippy with warnings denied, WASM release build, WASM Clippy and native probe.
+Report timestamp: `2026-10-06T14:42:35.170Z`. Rust counts: 16 existing portable,
+17 compiler, 20 VM, 6 CLI, 22 engine and 11 native document tests. The native
+counter test processes 2,100 interactions, and VM tests cover record completion,
+idle budget suspension and task reclamation. The old WASM probe still reports
+`browserPageRuntimeVerified:false`, result 42 and three native calls in wasmi.
+
+The final command-line release app and the Xcode Debug app each passed **23
+native fixture checks** in a displayed AppKit window. These include counter
+button actions, link/history navigation, focused text editing and programmatic
+clear, input limits, accessible input labels, scrolling, PNG decoding/display,
+reload, pending-timer cancellation and stale-node rejection. Policy checks cover
+cross-origin/HTTP rejection, bundle traversal, failed-read accounting, invalid
+PNG and source NUL rejection. Captured counter/form/scroll/PNG images were
+visually inspected, including CoreText glyph orientation and Unicode shaping.
+These are automated AppKit actions, not physical user/device or full VoiceOver
+and IME testing.
+
+The native HTTPS loader rendered the text/title from `https://example.com/`
+with default TLS validation. Its unsupported CSS/JavaScript was diagnosed; this
+was a subset rendering check, not full visual or website compatibility. The
+expired-certificate test at `https://expired.badssl.com/` produced the native TLS
+failure page. No certificate override was used. Actual server-driven redirect
+chains and comprehensive browser-origin isolation remain unverified; the
+self-test's origin/redirect predicates do not substitute for those checks.
+
+### Xcode project and reproducible build
+
+`macos/Mantle.xcodeproj` has a shared **Mantle** scheme, Debug/Release
+configurations, arm64 macOS 14 deployment target, native framework links,
+generated Info.plist and local ad-hoc signing without a development team.
+`macos/build-rust.sh` invokes the pinned Rust toolchain and reuses the workspace
+Cargo output; its build phase also stages the bundled fixtures. The Swift
+`@main` entry is shared with the command-line build. Xcode Debug and Release
+both passed `xcodebuild`; no developer account or notarization was exercised.
+The standalone build also passed with deliberately conflicting Cargo output
+and toolchain environment overrides, which it now constrains to the pin and
+linked archive location.
+
+```sh
+xcodebuild -project macos/Mantle.xcodeproj -scheme Mantle \
+  -configuration Debug -derivedDataPath artifacts/xcode build
+xcodebuild -project macos/Mantle.xcodeproj -scheme Mantle \
+  -configuration Release -derivedDataPath artifacts/xcode build
+node scripts/build-mantle.mjs
+```
+
+The supported subset, bounds and reproduction commands are in
+[LIGHTWEIGHT_ENGINE.md](LIGHTWEIGHT_ENGINE.md).
+
+### Measured release baseline
+
+Final arm64 command-line release bundle, Apple M2 host, recorded
+`2026-10-06T14:53:53.619Z`. All five resource/latency targets passed in this run.
+
+| Measurement | Actual result | Target |
+| --- | --- | --- |
+| Installed app bundle, logical file bytes | 2,154,246 bytes / 2.05 MiB | ≤10 MiB |
+| Blank physical footprint, before → after idle | 21.67 → 20.42 MiB | ≤64 MiB |
+| Counter physical footprint, before → after idle | 35.74 → 31.24 MiB | ≤96 MiB |
+| Median fresh-process launch → first document paint | 259.7 ms | ≤500 ms |
+| Idle CPU, blank / counter, 30 seconds each | 0.114% / 0.144% of one core | <0.5% |
+
+Ten fresh process launches ranged from 216.7 to
+630.6 ms; the 500 ms target is a median, not a
+worst-case guarantee. Median launch to the fully loaded document's paint was
+302.2 ms. The parent timestamps immediately before
+spawn; native paint timestamps include the dynamic loader and application
+startup. OS caches were not cleared, and this was a normal development desktop,
+not an isolated benchmark machine. First paint is the native drawing callback,
+not a display-photon measurement.
+
+Physical memory uses `TASK_VM_INFO.phys_footprint`, sampled before and after the
+idle interval; these are neither RSS nor peak-memory measurements. The bundle
+size includes fixtures and signing resources, excludes external debug symbols,
+and relies on OS frameworks. Zero-duration startup samples do not measure idle
+CPU. During the 30-second samples, native frame calls remained **1 → 1** for the
+blank document and **3 → 3** for the waiting counter; there was no page polling
+or continual redraw loop. GPU-renderer costs are absent from this baseline.
+
+Final binary SHA-256:
+`45310fc87a2ad58c2f5321bb801530e76366c06f0f293e304aee33ca54e2c084`.
+
+Local evidence is ignored under `artifacts/`: `mantle-portable-final.log`,
+`portable-checks.json`, `mantle-build-final.log`, `xcode-debug-build.log`,
+`xcode-release-build.log`, `mantle-native-ui/`, `mantle-xcode-debug-ui/`,
+`mantle-https/`, `mantle-tls-rejection/`, `mantle-measurements/` and the text-fill
+standard-browser reference image. The earlier pre-`!important` measurement is
+retained in `mantle-measurements-before-important/`. `mantle-evidence.json`
+records final evidence hashes; `lightweight-engine.patch` preserves the source
+patch against the preceding commit. Source, fixtures, the lockfile and build /
+measurement scripts are tracked; native binaries and screenshots are not.
+
+The proposed next renderer uses `wgpu` for all page painting and an SDF-family
+glyph cache, evaluating MSDF for sharper outline corners. This direction is
+recorded in LIGHTWEIGHT_ENGINE.md; the measured application currently uses
+CoreGraphics/CoreText/AppKit. GPU rendering and distance-field text have not
+been implemented or measured yet.
+
+`fixtures/browser/text-fill/` is the requested acceptance fixture for
+`background-clip: text`: gradient and local-PNG fills, solid controls, a
+12/16/24/48/96 px corner/number ladder, Latin/Arabic/CJK shaping and a gradient
+continuous across wrapped lines. It uses no JavaScript or remote assets.
+Transparent fills are guarded by `@supports`, preserving readable solid fallback
+in the current engine. The reference was visually checked in the Codex in-app
+browser and captured as `artifacts/text-fill-browser-reference.jpg`. This is a
+standard-browser reference, **not a Mantle GPU/text-fill pass**; native gradient,
+image fill and clipping support remains pending.
+
+### Remaining work and separate gates
+
+Full inline formatting, nested scrolling, broad CSS, dynamic DOM creation,
+JavaScript translation, web APIs, ordinary web application compatibility and
+WALA remain unsupported. Native IME/assistive-technology/physical-device checks
+need separate real user/hardware validation. The application currently runs in
+one process; parser/layout work and trusted host calls are outside VM instruction
+preemption. The new engine has not been built for iOS, run on a physical iPhone
+or iPad, or established worldwide App Store eligibility. Those shipping gates
+remain unresolved. No 10× JavaScript speedup is claimed.
+
+## Standalone language milestone: historical baseline
+
+The following language results precede document-mode integration. In particular,
+total-created-task retention describes the CLI; the current document mode
+reclaims unreachable completed tasks as described above.
 
 The user approved expanding Rustscript into a strict TypeScript-like language
 with a standalone compiler/CLI as its first milestone. That product decision
@@ -94,15 +257,17 @@ Tested release binary SHA-256:
 Benchmark report SHA-256:
 `897fa6239947cc7328497c1e51f20e4c4bf80905f487bd7ea02bfac35ab46376`.
 
-Browser integration, DOM access, production sandboxing, live-edit state
-migration and optimized compilation tiers remain future work. The user also
+At this earlier milestone, browser integration, DOM access, production sandboxing,
+live-edit state migration and optimized compilation tiers remained future work.
+The new subset document integration above now supplies its own DOM/UI host;
+production sandboxing, migration and optimized tiers remain future work. The user also
 selected a future JavaScript-to-Rustscript translation front end. It is not
 implemented; translating JavaScript coercions, dynamic objects and async timing
 will need explicit semantics and differential tests. Rustscript currently queues
 async function bodies, whereas JavaScript begins running them synchronously up
 to their first suspension.
 
-## MacBook continuation: actual results
+## Historical Servo MacBook continuation: actual results
 
 Mantle was cloned from main at `39669c9dabccfd3919562146a3df3559f456850e`
 into an empty workspace, on branch `codex/macos-native-bridge`. AGENTS.md,
@@ -116,7 +281,7 @@ shell's Node 18.16.1. `uv` 0.12.23 is installed in ignored `artifacts/tools/`.
 
 | Stage / check | Actual result |
 | --- | --- |
-| 1: macOS portable suite | **Passed**: original 16 Rust / 4 Node tests; now 54 Rust / 4 Node tests including the language. Formatting, Clippy, WASM build and native probe passed |
+| 1: macOS portable suite | **Passed**: original 16 Rust / 4 Node tests; 54 Rust / 4 Node tests at the standalone language milestone. Formatting, Clippy, WASM build and native probe passed |
 | 1: pinned Servo source | **Passed**: clean sparse checkout at the exact pin, excluding `tests/wpt/`; full fetch was interrupted |
 | 1: local Servo bootstrap/build | **Held for disk space**, not an observed compiler failure |
 | 1: pinned CI engine / ordinary HTTPS | **Passed**: exact-revision upstream arm64 binary rendered example.com with valid certificate checking |

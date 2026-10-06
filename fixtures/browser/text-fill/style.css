@@ -1,0 +1,93 @@
+:root {
+  color-scheme: light;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #18332e;
+  background: #f1f5f4;
+}
+
+* { box-sizing: border-box; }
+body { margin: 0; padding: 48px 28px; }
+main { max-width: 1120px; margin: 0 auto; }
+header { margin-bottom: 32px; }
+h1, h2, p { margin: 0; }
+h1 { font-size: 38px; line-height: 1.15; letter-spacing: -1.2px; }
+.eyebrow, .case-label, .size-label, .ladder-head {
+  font-size: 12px;
+  font-weight: 600;
+  color: #52756a;
+}
+.eyebrow { text-transform: uppercase; letter-spacing: 1.8px; margin-bottom: 14px; }
+.intro { font-size: 20px; margin-top: 14px; }
+.status { max-width: 740px; margin-top: 18px; font-size: 14px; line-height: 1.6; color: #52685f; }
+.card {
+  padding: 28px;
+  margin-bottom: 20px;
+  border: 1px solid #ceded8;
+  border-radius: 16px;
+  background: #ffffff;
+}
+.case-label { margin-bottom: 20px; text-transform: uppercase; letter-spacing: 1.2px; }
+.expectation { max-width: 840px; font-size: 14px; line-height: 1.65; color: #52685f; }
+.fill {
+  color: #18332e;
+  background-repeat: no-repeat;
+}
+.hero { font-size: 76px; font-weight: 800; line-height: 1.12; letter-spacing: -3px; margin-bottom: 24px; }
+.comparison { display: flex; align-items: stretch; gap: 20px; }
+.comparison .card { flex: 1; min-width: 0; }
+.image-card { background: #172e2a; }
+.image-card .case-label { color: #a6c9bb; }
+.image-card .expectation, .source-label { color: #c7d9d2; }
+.image-fill { color: #e7f3ee; }
+.image-heading, .solid-heading { font-size: 62px; font-weight: 800; line-height: 1.08; letter-spacing: -2px; margin-bottom: 24px; }
+.source-image { display: block; width: 128px; height: 64px; margin-top: 20px; border: 1px solid #a6c9bb; }
+.source-label { font-size: 11px; margin-top: 8px; }
+.control-line { margin-top: 22px; font-size: 20px; }
+.ladder-head, .size-row { display: grid; grid-template-columns: 58px 1fr 1fr; gap: 18px; align-items: baseline; }
+.ladder-head { padding: 22px 0 10px; border-bottom: 1px solid #e4ece8; }
+.size-row { padding: 14px 0; border-bottom: 1px solid #e4ece8; }
+.sample { font-weight: 650; line-height: 1.25; white-space: nowrap; }
+.size-12 { font-size: 12px; }
+.size-16 { font-size: 16px; }
+.size-24 { font-size: 24px; }
+.size-48 { font-size: 48px; }
+.size-96 { font-size: 96px; letter-spacing: -2px; }
+.large-sample { margin-top: 24px; }
+.large-sample .size-label { margin-bottom: 8px; }
+.unicode-line { font-size: 28px; font-weight: 600; line-height: 1.8; margin-top: 20px; }
+.wrap-frame { max-width: 660px; border: 1px dashed #a5bcb1; margin-top: 24px; }
+.wrapped-gradient {
+  font-size: 52px;
+  font-weight: 750;
+  line-height: 1.12;
+  letter-spacing: -1.5px;
+}
+footer { padding: 10px 0; font-size: 13px; line-height: 1.8; color: #52756a; }
+a { color: #126d60; }
+
+/* Mantle currently ignores @supports and keeps the readable solid fallback. */
+@supports (background-clip: text) {
+  .fill {
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    -webkit-background-clip: text;
+    background-clip: text;
+  }
+  .gradient { background-image: linear-gradient(90deg, #008978 0%, #246ee9 48%, #8b35bd 100%); }
+  .image-fill { background-image: url("../image/bands.png"); background-size: 100% 100%; }
+  .wrapped-gradient { background-image: linear-gradient(135deg, #008978 0%, #246ee9 45%, #bc347d 100%); }
+}
+
+@media (max-width: 760px) {
+  body { padding: 28px 16px; }
+  h1 { font-size: 30px; }
+  .card { padding: 20px; }
+  .comparison { display: block; }
+  .hero { font-size: 48px; letter-spacing: -2px; }
+  .image-heading, .solid-heading { font-size: 54px; }
+  .ladder-head, .size-row { grid-template-columns: 42px 1fr 1fr; gap: 10px; }
+  .large-row { grid-template-columns: 1fr; }
+  .size-96 { font-size: 96px; white-space: normal; overflow-wrap: anywhere; }
+  .unicode-line { font-size: 22px; }
+  .wrapped-gradient { font-size: 42px; }
+}

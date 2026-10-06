@@ -2,8 +2,13 @@
 
 Rustscript is a strict TypeScript-like language implemented in Rust. Source is
 compiled on load into internal typed register bytecode and interpreted by a
-standalone VM. This expands the original Rustscript capability SDK; it does not
-replace the existing WASM diagnostic ABI or establish browser integration.
+Rust VM. The same compiler and interpreter now support both the standalone CLI
+and a document-owned runtime in Mantle's small HTML/CSS engine. The native
+document host connects script execution to that engine's DOM and input events;
+there is no JavaScript forwarding layer. This integration expands the original
+Rustscript capability SDK and preserves its separate WASM diagnostic ABI. It
+does not establish the previously proposed Servo page-WASM native bridge or
+Apple tracking/recording capabilities.
 
 ## Language boundary
 
@@ -53,21 +58,33 @@ not recursively call the Rust interpreter. Typed bytecode is verified before
 execution, including control flow, register initialization, argument and return
 types. There is no stable serialized bytecode format in this version.
 
-A tracing heap holds strings, arrays and records. Suspended frames and task
-results participate in its roots. Execution uses an instruction quantum plus
-an overall fuel budget, with limits for frames, tasks and heap allocations.
-Completed tasks and their results remain rooted for the invocation; the task
-limit counts all tasks created, including completed ones and host timer tasks.
-All frame registers remain roots until their frame returns. These conservative
-choices are explicit prototype limits, not task/heap liveness optimizations.
-The CLI waits for outstanding tasks even when the top-level entry has returned;
-any task failure aborts the invocation.
-These are prototype resource controls, not a certified security sandbox or a
-hard process-memory limit; compiler metadata and host allocations also consume
-memory. Production browser integration requires separate process and authority
-work.
+A tracing heap holds strings, arrays and records. Suspended frames and retained
+task results participate in its roots. Execution uses an instruction quantum
+and fuel/deadline budgets, with limits for frames, tasks, registers and heap
+allocations. All frame registers remain roots until their frame returns; there
+is no register liveness optimization yet.
 
-The initial host surface consists of `console.log(number)`,
+The standalone `Vm::new`/`run` mode retains completed tasks and their results
+for the invocation. Its task limit counts all tasks created, including completed
+ones and host timer tasks. The CLI waits for outstanding tasks even when the
+top-level entry has returned, and any task failure aborts the invocation. This
+accounting has not changed for the browser milestone.
+
+The `Vm::new_document` mode supports a document that remains open and waits for
+input. Active tasks remain rooted, while completed tasks can be reclaimed once
+they are unreachable from active frames, reachable heap values and retained
+task results. Reused task slots receive new generation identities. The task
+limit bounds retained task slots rather than all tasks ever created. Host
+completion identities are also scoped to one VM invocation, so reused slots
+cannot make an old completion valid again.
+
+The controls are prototype resource limits, not a certified security sandbox
+or a hard process-memory limit; compiler metadata and host allocations also
+consume memory. The current browser embedding runs in the native application's
+process. Stronger process isolation and additional native capability authority
+remain separate work.
+
+The standalone host surface consists of `console.log(number)`,
 `console.write(string)`, `sleep(number)` and `diagnostic.probeAdd(number, number)`.
 Console methods print one line. The sleep duration is milliseconds. Diagnostic
 calls require the CLI's explicit `--allow-diagnostic` setting and use the
@@ -76,9 +93,14 @@ This permission belongs to the standalone test harness and proves no browser
 origin, activation, user consent or native page-call provenance.
 
 Hosts register typed functions and retain their own trusted context. Guests
-cannot create that context. Asynchronous host work is associated with native
-completion identities; cancellation must invalidate pending delivery. The
-runtime has no ambient guest filesystem, network, arbitrary FFI or process API.
+cannot create that context. The host value boundary supports numbers, booleans,
+strings, `void` and closed records with exact, canonically sorted field names
+and declared field types. Record shapes and values are validated before import;
+record/string allocations are charged to the guest heap. Guest heap references,
+arrays and task handles do not cross this boundary. Asynchronous host work is
+associated with native completion identities; cancellation must invalidate
+pending delivery. The runtime has no ambient guest filesystem, network,
+arbitrary FFI or process API.
 The convenience `run` API performs failure cleanup. Embedders using `Vm::step`
 retain lifecycle responsibility: call `cancel(host)` on shutdown. A failing
 external `complete` call marks the invocation failed; the next `step` performs
@@ -87,19 +109,96 @@ cancel work held by an independently owned host. Host implementations are
 trusted Rust code and must return promptly; instruction/deadline checks cannot
 preempt a blocking host function.
 
-Default limits are 1 MiB source, 100,000 tokens, nesting depth 64, 1,024 record
+Default compiler limits are 1 MiB source, 100,000 tokens, nesting depth 64, 1,024 record
 properties, 128-byte identifiers, 4,096 nodes per inferred type and 100,000 type
-metadata nodes per program. Execution defaults to 10 million instructions,
+metadata nodes per program. Standalone execution defaults to 10 million instructions,
 1,024 instructions per scheduling quantum, 256 live frames, 100,000 live register
 slots, 1,024 total tasks, 16 MiB accounted heap and a 30-second wall deadline.
 Console capture is independently bounded to 1 MiB including line overhead.
 Run `rustscript --help` for CLI resource overrides; structural compiler guards
 remain in effect even when source limits are raised.
 
+## Document scripts and UI operations
+
+The browser engine selects one external script declared as
+`<script type="application/rustscript" src="app.rts"></script>`. Inline scripts
+are unsupported; multiple eligible external scripts are diagnosed and none is
+selected. Ordinary JavaScript scripts and `onclick`-style attributes are
+diagnosed and do not execute. Resource loading and native document navigation
+belong to the embedding, not to an ambient script networking API.
+
+Each loaded document owns its DOM, registered host and VM. The browser host
+provides the console methods and `sleep`, excludes `diagnostic.probeAdd`, and
+adds these typed operations:
+
+| Operation | Result and behavior |
+| --- | --- |
+| `ui.find(id: string)` | `number`: finds the exact HTML `id`; a missing element fails the script. |
+| `ui.setText(node: number, value: string)` | `void`: replaces a content element's text and removes its children. |
+| `ui.setClass(node: number, value: string)` | `void`: replaces the element's complete class attribute. |
+| `ui.setValue(node: number, value: string)` | `void`: updates an `input type=text` value. |
+| `ui.getValue(node: number)` | `string`: reads an `input type=text` value. |
+| `ui.nextEvent()` | A task yielding the closed event record described below. |
+| `text.number(value: number)` | `string`: formats a number using the host's numeric formatting. |
+| `text.concat(left: string, right: string)` | `string`: concatenates two strings within the host's text limit. |
+
+The inferred return type of `ui.nextEvent()` is
+`Task<{ key: string; kind: string; target: number; value: string }>`. Event kinds
+are `click`, `input`, `keydown` and `change`; the native embedding supplies the
+key and value strings. Input/change delivery updates the text input's DOM value
+before the script receives its event. Events go to the oldest pending waiter,
+or enter a bounded FIFO queue. Delivery is a document input interface, not proof
+of the user activation or consent needed for future privileged native services.
+
+```typescript
+const output = ui.find("count");
+const button = ui.find("increment");
+let count = 0;
+while (true) {
+    const event = await ui.nextEvent();
+    if (event.kind == "click" && event.target == button) {
+        count = count + 1;
+        ui.setText(output, text.number(count));
+    }
+}
+```
+
+Node handles are generation-scoped safe integers representable exactly by
+`number`. Every node operation checks that the target belongs to the owning
+document and remains attached. Replacing a parent's text invalidates handles
+to its removed descendants. Navigation cancels the old VM, pending timers and
+event waiters before installing the replacement document; foreign or stale
+nodes and late completions are rejected. Mutations mark layout dirty, and the
+native frame callback rebuilds the display list using platform text measurement.
+The embedding's C ABI is a trusted native interface, not guest-accessible FFI.
+
+The application runs at most eight 1,024-instruction quanta per native frame
+callback. A document can remain idle awaiting input or a timer without consuming
+its wall deadline. A native completion that wakes a fully quiescent document
+starts a fresh execution budget; an `await` that leaves runnable work does not
+reset it. A continuously runnable loop therefore reaches the fuel or deadline
+limit. The current document budget is 200,000 instructions and 250 milliseconds
+per active period, 128 frames, 128 retained task slots, 20,000 live register slots
+and 8 MiB accounted heap. Native scheduling delays while runnable count toward
+the wall deadline; this is not a CPU-time budget.
+
+The document host accepts at most 64 queued events and 64 pending event waiters.
+UI mutation arguments, event values and concatenated strings are limited to
+8,192 UTF-8 bytes; class attributes have a tighter 4,096-byte limit and event
+keys are limited to 64 bytes. Native UI/event strings reject NUL so values cannot
+be silently truncated at the trusted embedding boundary. `sleep` accepts finite durations from 0 through
+30,000 milliseconds. Runtime failures stop script work and cancel outstanding
+operations while leaving the document available for native navigation and text
+editing. The counter and form examples in `fixtures/browser` exercise these
+interfaces. Rendering and browser limitations are documented in
+[LIGHTWEIGHT_ENGINE.md](LIGHTWEIGHT_ENGINE.md).
+
 ## Running and measuring
 
-Use the workspace's Rust 1.99.0 toolchain. Engine Rust 1.97.1 and the portable
-capability core's compatibility boundary remain separate. Commands:
+Use the workspace's Rust 1.99.0 toolchain for the compiler, VM, current document
+engine and native embedding. The historical Servo checkout's upstream toolchain
+and the portable capability core's compatibility boundary remain separate.
+Commands:
 
 ```sh
 cargo run --locked -p rustscript-cli -- check examples/rustscript/basics.rts

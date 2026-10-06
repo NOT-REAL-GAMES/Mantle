@@ -1,21 +1,75 @@
 # Mantle
 
+A lightweight browser project built around **Rustscript**: a strict,
+TypeScript-like language compiled to typed bytecode and executed by a stackless
+Rust VM.
+
+The current macOS prototype has its own bounded HTML/CSS document engine,
+block/flex layout, native text input and document-owned scripting. It supports
+an explicit subset of the web platform. General website compatibility, the
+JavaScript-to-Rustscript translation bridge and iOS support are future work.
+
 Public repository: [NOT-REAL-GAMES/Mantle](https://github.com/NOT-REAL-GAMES/Mantle).
-Mantle is the browser product. Rustscript is its typed scripting language and
-capability API research project.
+See [implementation status](docs/STATUS.md) for verified results and limitations.
 
-Custom browser research for macOS, iPhone and iPad, with a standalone TypeScript-like
-language prototype implemented in Rust. The existing page-WASM capability experiment
-is preserved separately. This repository is not a usable browser or ARKit integration.
+## Open in Xcode
 
-Read [the design](docs/DESIGN.md), [implementation status](docs/STATUS.md), and
-[engine/distribution assessment](docs/FEASIBILITY.md) before continuing on a Mac.
+On an Apple Silicon Mac with Xcode and Rustup installed:
 
-## Rustscript language prototype
+```sh
+open macos/Mantle.xcodeproj
+```
 
-See [the language guide](docs/RUSTSCRIPT.md) for the supported subset, execution
-limits and benchmarks. Rustscript compiles source into internal typed bytecode
-and runs it in its own Rust interpreter. It does not invoke rustc or a WASM runtime.
+Select the **Mantle** scheme and run. The project builds the pinned Rust engine,
+links the native application and bundles the fixtures automatically. Debug and
+Release configurations use their corresponding Cargo profiles. Local builds
+use ad-hoc signing and do not require a development team.
+
+The deployment target is macOS 14. Builds have been verified on the host recorded
+in STATUS.md; other macOS versions and Intel Macs have not been tested.
+
+## Build from the command line
+
+Install Rustup and Node.js 22 or later. The checked-in toolchain pins Rust 1.99.0.
+There are no npm dependencies.
+
+```sh
+node scripts/build-mantle.mjs
+open artifacts/Mantle.app
+```
+
+The window provides an address bar, back/forward/reload, root scrolling, buttons
+and native text fields. It accepts HTTPS and bundled fixture URLs. The default
+counter page runs Rustscript directly in its document VM; the form demonstrates
+input events, Unicode text and document mutation.
+
+```sh
+artifacts/Mantle.app/Contents/MacOS/Mantle --url https://example.com/
+```
+
+The HTML/CSS subset, resource limits and native embedding contract are documented
+in [LIGHTWEIGHT_ENGINE.md](docs/LIGHTWEIGHT_ENGINE.md). This is a feasibility
+prototype, not a general-purpose or security-hardened browser.
+
+## Rendering direction
+
+The next renderer is planned around `wgpu` for all page painting, with an
+SDF-family glyph cache and MSDF under consideration for preserving sharp corners.
+HTML/CSS layout and Rustscript execution stay on the CPU. Platform integration
+continues to provide windowing, text shaping, input methods and accessibility.
+
+The current measured prototype uses CoreGraphics/CoreText and native AppKit
+controls; the GPU migration has not been implemented yet. Gradient-filled and
+image-filled text using `background-clip: text` are the planned text-rendering
+acceptance cases. They are not supported by the current painter. The new backend
+will be compared against the recorded size, memory, startup and idle CPU baseline.
+
+## Rustscript
+
+Rustscript supports typed functions, lexical variables, records, arrays,
+conditionals, loops and cooperative async tasks. The browser host exposes typed
+document operations and events. It has no guest filesystem, arbitrary FFI or
+ambient networking API.
 
 ```sh
 cargo run --locked -p rustscript-cli -- check examples/rustscript/basics.rts
@@ -23,106 +77,46 @@ cargo run --locked -p rustscript-cli -- run examples/rustscript/basics.rts
 cargo run --locked --release -p rustscript-cli -- bench
 ```
 
-This standalone CLI does not establish Mantle page execution or native browser
-permissions. Diagnostic host access is opt-in test-harness authority. The initial
-interpreter has no demonstrated 10× speedup over JavaScript; compare measured
-startup and execution results separately.
+See [RUSTSCRIPT.md](docs/RUSTSCRIPT.md) for syntax, host APIs, execution limits
+and benchmark methodology. JavaScript translation remains a separate future
+front end with explicit compatibility rules and differential tests. A universal
+10× speedup over JavaScript has not been demonstrated.
 
-## Run the implemented prototype
-
-Install Rustup and Node.js (Node 22 or later). Rustup reads the checked-in toolchain
-and installs Rust 1.99.0 plus the WASM target. There are no npm dependencies.
+## Verify and measure
 
 ```sh
 node scripts/check.mjs
-node scripts/serve.mjs
+MANTLE_REPORT_DIR="$PWD/artifacts/mantle-native-ui" \
+  artifacts/Mantle.app/Contents/MacOS/Mantle --self-test
+node scripts/measure-mantle.mjs
 ```
 
-Open http://127.0.0.1:8178/ and press **Run compatibility checks**. The page checks
-WebGPU submission, IndexedDB transactions, transferable worker buffers, and service
-worker registration. Rustscript should be **unavailable** in ordinary browsers.
-These checks do not establish WALA compatibility or Servo support by themselves.
+The portable runner checks Rust tests, formatting, Clippy, Node tests and the
+preserved standalone WASM/native diagnostic probe. The native self-test records
+AppKit actions and screenshots in the displayed window; inspect its JSON results.
+The measurement runner records ten fresh launches plus separate 30-second blank
+and counter idle samples. Builds, recordings, screenshots and local reports stay
+outside Git under ignored `target/` and `artifacts/` directories.
 
-The Rust guest imports exactly `rustscript_v1.abi_version`, `capabilities`, and
-`probe_add`. Its native test bench executes all three with no JavaScript runtime
-and prints explicit scope information. The test bench uses an artificial HTTPS
-page context; it is not a substitute for engine-derived origin isolation.
-
-```sh
-cargo run --locked -p native-probe -- target/wasm32-unknown-unknown/release/bridge_probe.wasm
-```
-
-The check runner stores local logs in ignored `artifacts/portable-checks.json` and
-stops at the first failed command. Native artifacts and downloaded engines remain
-outside source control.
-
-## Continue on the MacBook
-
-MacBook Codex should execute [the continuation plan](docs/MACBOOK_PLAN.md), starting
-with the portable baseline, actual Servo/WALA checks and native page-runtime proof.
-
-Clone the repository and verify the portable prototype first:
-
-```sh
-git clone https://github.com/NOT-REAL-GAMES/Mantle.git
-cd Mantle
-node scripts/check.mjs
-```
-
-Use a **separate** WALA checkout. Install Xcode and the upstream Servo prerequisites
-described by the pinned upstream README. Do not change Servo's Rust toolchain to
-match this workspace.
-
-```sh
-node scripts/servo.mjs checkout
-node scripts/servo.mjs bootstrap
-node scripts/servo.mjs build
-```
-
-In another terminal run `node scripts/serve.mjs`, then:
-
-```sh
-node scripts/servo.mjs run http://127.0.0.1:8178/
-node scripts/servo.mjs run https://not-real.games/wala/
-```
-
-The supplied Servo commands evaluate the **unmodified** pinned engine. No native
-import patch exists yet. `navigator.rustscript` in the fixture is a proposed engine
-binding, not an existing Servo feature. The fixture passes function references
-directly to WASM; it never supplies JavaScript forwarding implementations. A result
-of 42 is only a **candidate** until independent native engine counters and call-path
-evidence verify it. JavaScript can spoof the object, so the page never self-certifies.
-
-Production native permissions require HTTPS. The HTTP loopback fixture tests web
-primitives only; the core authority rejects HTTP. For direct-import tests, supply
-a trusted certificate covering 127.0.0.1 and a matching key outside this repository:
-
-```sh
-MANTLE_TLS_CERT=/absolute/path/cert.pem MANTLE_TLS_KEY=/absolute/path/key.pem node scripts/serve.mjs
-```
-
-Do not bypass certificate verification. Camera/tracking/recording imports are not
-implemented. Worldwide iOS App Store distribution with the selected custom-engine
-requirement has no demonstrated supported route; regional exceptions do not pass
-that gate. See FEASIBILITY.md for primary sources and explicit stop conditions.
+The standalone WASM probe is separate research; it does not establish native
+calls from a browser page's WASM runtime. Camera, tracking, video recording,
+physical-device support and worldwide iOS distribution remain unverified gates.
 
 ## Repository contents
 
-- `rustscript-compiler`: bounded source parsing, type checking and register-bytecode compilation.
-- `rustscript-vm`: bytecode verification, tracing heap, cooperative tasks and bounded execution.
-- `rustscript-cli`: language checking, execution and reproducible benchmark entry point.
-- `rustscript-sdk`: dependency-free WASM diagnostic imports and ABI errors.
-- `bridge-probe`: compiled Rust guest with no wasm-bindgen or JS glue.
-- `rustscript-core`: native page authority, ephemeral grants and buffer bounds.
-- `native-probe`: bounded standalone WASM test bench using wasmi, not the page runtime.
-- `web/`: compatibility page and isolated workers.
-- `engine/servo.json`: fixed upstream revision; no moving-branch build claims.
+- `crates/mantle-engine`: HTML/CSS document, cascade, block/flex layout and display list.
+- `crates/mantle-native`: document-owned Rustscript UI/event host and trusted C boundary.
+- `crates/rustscript-compiler`: bounded parsing, type checking and bytecode compilation.
+- `crates/rustscript-vm`: verified bytecode, tracing heap, cooperative tasks and limits.
+- `crates/rustscript-cli`: language checking, execution and benchmark entry point.
+- `macos/`: Xcode project, platform shell and native bridge header.
+- `fixtures/browser/`: interaction, input, scrolling, image and renderer acceptance fixtures.
+- `crates/rustscript-sdk`, `rustscript-core`, `bridge-probe`, `native-probe`: preserved capability-policy and WASM diagnostic research.
+- `docs/`: current design, language/runtime contracts, measured results and historical evidence.
 
-For MacBook Codex: start with AGENTS.md and Gate A in DESIGN.md. Implement the engine
-proof before adding a browser shell, native tracking, or recording. Preserve WALA
-artwork, credentials, licensing and recovery. Never turn an unrun check into a pass.
+Start with [AGENTS.md](AGENTS.md) and [DESIGN.md](docs/DESIGN.md) before changing
+the architecture. Keep measured results separate from plans and unsupported gates.
 
 ## License
 
-This repository is MIT licensed. Servo is downloaded separately and retains its
-upstream license; dependencies retain their respective licenses.
+MIT. Dependencies retain their respective licenses.

@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Mantle · GPU text-fill acceptance</title>
+    <link rel="stylesheet" href="style.css">
+  </head>
+  <body>
+    <main>
+      <header>
+        <p class="eyebrow">Mantle / rendering reference</p>
+        <h1>GPU text-fill acceptance fixture</h1>
+        <p class="intro">One set of glyphs. Three ways to fill them.</p>
+        <p class="status">Reference target: gradient and image backgrounds clipped to text. Support in Mantle’s current native renderer is pending.</p>
+      </header>
+
+      <section class="card gradient-card">
+        <p class="case-label">01 / Linear gradient</p>
+        <h2 class="fill gradient hero">SHAPES INTO LIGHT</h2>
+        <p class="expectation">Expected: teal → blue → violet from the left edge to the right edge of the text box. Letter counters stay transparent; the card remains visible between glyphs.</p>
+      </section>
+
+      <div class="comparison">
+        <section class="card image-card">
+          <p class="case-label">02 / PNG image fill</p>
+          <h2 class="fill image-fill image-heading">COLOR<br>INSIDE TYPE</h2>
+          <p class="expectation">Expected: the same white registration stripe and red, green, blue bands as the source below, stretched once over the full two-line text box.</p>
+          <img class="source-image" src="../image/bands.png" width="128" height="64" alt="Source image: a white stripe above red, green, and blue bands">
+          <p class="source-label">Source image · 128 × 64 preview</p>
+        </section>
+        <section class="card solid-card">
+          <p class="case-label">03 / Ordinary solid text</p>
+          <h2 class="solid-heading">SOLID<br>BY DEFAULT</h2>
+          <p class="expectation">Control: ordinary text color, with no background clipping. Compare counters, corners, baseline spacing, and edge weight with the filled samples.</p>
+          <p class="control-line">AVMW 012345 · Agypq</p>
+          <p class="control-line">Reykjavík · Café · naïve</p>
+        </section>
+      </div>
+
+      <section class="card">
+        <p class="case-label">04 / Size and corner ladder</p>
+        <p class="expectation">Expected: the same glyph outlines and spacing in both columns. Gradient coverage must follow the edges at every size without rounding off A, V, M, or W.</p>
+        <div class="ladder-head"><span>Size</span><span>Solid control</span><span>Gradient fill</span></div>
+        <div class="size-row"><span class="size-label">12 px</span><span class="sample size-12">AVMW 012345</span><span class="sample fill gradient size-12">AVMW 012345</span></div>
+        <div class="size-row"><span class="size-label">16 px</span><span class="sample size-16">AVMW 012345</span><span class="sample fill gradient size-16">AVMW 012345</span></div>
+        <div class="size-row"><span class="size-label">24 px</span><span class="sample size-24">AVMW 012345</span><span class="sample fill gradient size-24">AVMW 012345</span></div>
+        <div class="size-row large-row"><span class="size-label">48 px</span><span class="sample size-48">AVMW 012345</span><span class="sample fill gradient size-48">AVMW 012345</span></div>
+        <div class="large-sample"><p class="size-label">96 px / Solid control</p><p class="sample size-96">AVMW 012345</p></div>
+        <div class="large-sample"><p class="size-label">96 px / Gradient fill</p><p class="sample fill gradient size-96">AVMW 012345</p></div>
+      </section>
+
+      <section class="card">
+        <p class="case-label">05 / Shaping and Unicode</p>
+        <p class="expectation">Expected: accents, Arabic joining and right-to-left order, and CJK glyphs retain their normal shapes. The fill must not change text shaping.</p>
+        <p class="unicode-line">Reykjavík · Café · <span lang="ar" dir="rtl">العربية مرحبًا بالعالم</span> · <span lang="ja">東京 日本語</span></p>
+        <p class="unicode-line fill gradient">Reykjavík · Café · <span lang="ar" dir="rtl">العربية مرحبًا بالعالم</span> · <span lang="ja">東京 日本語</span></p>
+      </section>
+
+      <section class="card">
+        <p class="case-label">06 / One gradient across wrapped text</p>
+        <p class="expectation">Expected: one diagonal gradient covers the dashed text box. Its position continues across line breaks; it must not restart for each word, glyph, or line. Resizing changes wrapping while preserving box-relative fill coordinates.</p>
+        <div class="wrap-frame">
+          <p class="fill wrapped-gradient">A single field of color flows through every line of this text.</p>
+        </div>
+      </section>
+
+      <footer>
+        <p>HTML and CSS only · no script · system fonts · one local PNG</p>
+        <a href="../counter/index.html">Return to the Rustscript counter</a>
+      </footer>
+    </main>
+  </body>
+</html>

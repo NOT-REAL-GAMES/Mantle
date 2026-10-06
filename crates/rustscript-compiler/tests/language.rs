@@ -340,3 +340,76 @@ fn nested_embedding_host_types_are_rejected_before_recursive_validation() {
             .contains("host signatures support only scalar")
     );
 }
+
+#[test]
+fn embedding_closed_record_results_are_typed_and_metadata_is_bounded() {
+    use rustscript_vm::bytecode::HostSignature;
+    let event = Type::Record(vec![
+        ("key".into(), Type::String),
+        ("kind".into(), Type::String),
+        ("target".into(), Type::Number),
+        ("value".into(), Type::String),
+    ]);
+    let signature = HostSignature {
+        name: "ui.nextEvent".into(),
+        params: vec![],
+        result: event.clone(),
+        is_async: true,
+    };
+    let mut hosts = standard_hosts();
+    hosts.push(signature.clone());
+    compile_with_hosts("const event = await ui.nextEvent(); console.log(event.target); console.write(event.value);", hosts.clone()).unwrap();
+    assert!(
+        compile_with_hosts(
+            "const event = await ui.nextEvent(); console.log(event.missing);",
+            hosts.clone()
+        )
+        .is_err()
+    );
+    assert!(
+        compile_with_hosts(
+            "const event = await ui.nextEvent(); console.log(event.value);",
+            hosts
+        )
+        .is_err()
+    );
+
+    let mut nested = Type::Number;
+    for _ in 0..66 {
+        nested = Type::Record(vec![("child".into(), nested)]);
+    }
+    for result in [
+        nested,
+        Type::Record(vec![("items".into(), Type::Array(Box::new(Type::Number)))]),
+        Type::Record(vec![("task".into(), Type::Task(Box::new(Type::Number)))]),
+        Type::Record(vec![("b".into(), Type::Number), ("a".into(), Type::Number)]),
+        Type::Record(vec![
+            ("same".into(), Type::Number),
+            ("same".into(), Type::Number),
+        ]),
+        Type::Record(vec![("invalid".into(), Type::Void)]),
+    ] {
+        let host = HostSignature {
+            result,
+            ..signature.clone()
+        };
+        assert!(compile_with_hosts("", vec![host]).is_err());
+    }
+    let huge = Type::Record(
+        (0..100_001)
+            .map(|n| (format!("field{n:06}"), Type::Number))
+            .collect(),
+    );
+    assert!(
+        compile_with_hosts(
+            "",
+            vec![HostSignature {
+                result: huge,
+                ..signature
+            }]
+        )
+        .unwrap_err()
+        .message
+        .contains("complexity")
+    );
+}

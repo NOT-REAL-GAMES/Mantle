@@ -1,0 +1,17 @@
+const name = ui.find("name");
+const greeting = ui.find("greeting");
+const clear = ui.find("clear");
+while (true) {
+    const event = await ui.nextEvent();
+    if (event.kind == "input") {
+        if (event.target == name) {
+            ui.setText(greeting, text.concat("Hello, ", event.value));
+        }
+    }
+    if (event.kind == "click") {
+        if (event.target == clear) {
+            ui.setValue(name, "");
+            ui.setText(greeting, "Hello, ");
+        }
+    }
+}

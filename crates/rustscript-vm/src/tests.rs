@@ -638,3 +638,252 @@ fn collection_preserves_suspended_task_registers() {
     assert!(result.peak_heap_bytes <= 400);
     assert_eq!(host.output(), ["root held during await"]);
 }
+
+fn event_type() -> Type {
+    Type::Record(vec![
+        ("key".into(), Type::String),
+        ("kind".into(), Type::String),
+        ("target".into(), Type::Number),
+        ("value".into(), Type::String),
+    ])
+}
+fn event_value(value: &str) -> HostValue {
+    HostValue::Record(vec![
+        ("key".into(), HostValue::String("Enter".into())),
+        ("kind".into(), HostValue::String("input".into())),
+        ("target".into(), HostValue::Number(2.0)),
+        ("value".into(), HostValue::String(value.into())),
+    ])
+}
+struct EventHost {
+    issued: Vec<CompletionId>,
+    canceled: Vec<CompletionId>,
+    received: Vec<HostValue>,
+}
+impl EventHost {
+    fn new() -> Self {
+        Self {
+            issued: vec![],
+            canceled: vec![],
+            received: vec![],
+        }
+    }
+}
+impl Host for EventHost {
+    fn signatures(&self) -> Vec<HostSignature> {
+        vec![
+            HostSignature {
+                name: "ui.nextEvent".into(),
+                params: vec![],
+                result: event_type(),
+                is_async: true,
+            },
+            HostSignature {
+                name: "ui.inspect".into(),
+                params: vec![event_type()],
+                result: Type::Void,
+                is_async: false,
+            },
+        ]
+    }
+    fn call(
+        &mut self,
+        signature: &HostSignature,
+        args: &[HostValue],
+        id: CompletionId,
+    ) -> Result<HostResult, String> {
+        if signature.name == "ui.nextEvent" {
+            self.issued.push(id);
+            Ok(HostResult::Pending)
+        } else {
+            self.received.push(args[0].clone());
+            Ok(HostResult::Ready(HostValue::Void))
+        }
+    }
+    fn cancel(&mut self, id: CompletionId) {
+        self.canceled.push(id);
+    }
+}
+fn event_program(looping: bool) -> Program {
+    let mut ops = vec![
+        Op::HostCall {
+            dst: 0,
+            host: 0,
+            args: vec![],
+        },
+        Op::Await { dst: 1, task: 0 },
+    ];
+    if looping {
+        ops.push(Op::Jump { target: 0 });
+    } else {
+        ops.push(Op::HostCall {
+            dst: 2,
+            host: 1,
+            args: vec![1],
+        });
+        ops.push(Op::Return { src: 2 });
+    }
+    Program {
+        functions: vec![function(
+            vec![Type::Task(Box::new(event_type())), event_type(), Type::Void],
+            ops,
+        )],
+        entry: 0,
+        hosts: EventHost::new().signatures(),
+    }
+}
+fn until_waiting(vm: &mut Vm, host: &mut impl Host) {
+    loop {
+        if matches!(vm.step(host).unwrap(), Step::Waiting) {
+            break;
+        }
+    }
+    assert!(!vm.is_runnable());
+}
+
+#[test]
+fn document_survives_idle_and_thousands_of_events_with_bounded_task_slots() {
+    let p = event_program(true);
+    let mut vm = Vm::new_document(
+        &p,
+        Limits {
+            fuel: 16,
+            quantum: 4,
+            max_tasks: 8,
+            max_heap_bytes: 4096,
+            max_wall_time: Duration::from_millis(100),
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    drop(p); // A native browser may own the VM without a self-referential borrow.
+    let mut host = EventHost::new();
+    until_waiting(&mut vm, &mut host);
+    std::thread::sleep(Duration::from_millis(120));
+    assert_eq!(vm.step(&mut host).unwrap(), Step::Waiting);
+    for n in 0..2200 {
+        let id = *host.issued.last().unwrap();
+        vm.complete(id, Ok(event_value(&format!("event {n}"))))
+            .unwrap();
+        assert!(vm.is_runnable());
+        until_waiting(&mut vm, &mut host);
+        assert!(vm.complete(id, Ok(event_value("stale"))).is_err());
+    }
+    let last = *host.issued.last().unwrap();
+    vm.cancel(&mut host);
+    assert_eq!(host.canceled, [last]);
+    assert!(vm.complete(last, Ok(event_value("late"))).is_err());
+}
+
+#[test]
+fn document_records_round_trip_and_invalid_shapes_or_types_fail() {
+    let p = event_program(false);
+    let mut host = EventHost::new();
+    let mut vm = Vm::new_document(&p, Limits::default()).unwrap();
+    until_waiting(&mut vm, &mut host);
+    let event = event_value("hello");
+    vm.complete(host.issued[0], Ok(event.clone())).unwrap();
+    while !matches!(vm.step(&mut host).unwrap(), Step::Finished(_)) {}
+    assert_eq!(host.received, [event]);
+    let HostValue::Record(fields) = event_value("bad") else {
+        panic!()
+    };
+    let mut wrong_name = fields.clone();
+    wrong_name[0].0 = "unknown".into();
+    let mut wrong_type = fields.clone();
+    wrong_type[2].1 = HostValue::String("2".into());
+    let mut wrong_order = fields.clone();
+    wrong_order.swap(0, 1);
+    let mut missing = fields.clone();
+    missing.pop();
+    for bad in [
+        HostValue::Record(wrong_name),
+        HostValue::Record(wrong_type),
+        HostValue::Record(wrong_order),
+        HostValue::Record(missing),
+        HostValue::Void,
+    ] {
+        let mut host = EventHost::new();
+        let mut vm = Vm::new_document(&p, Limits::default()).unwrap();
+        until_waiting(&mut vm, &mut host);
+        assert!(vm.complete(host.issued[0], Ok(bad)).is_err());
+        assert!(vm.step(&mut host).is_err());
+    }
+    let mut host = EventHost::new();
+    let mut vm = Vm::new_document(
+        &p,
+        Limits {
+            max_heap_bytes: 128,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    until_waiting(&mut vm, &mut host);
+    assert!(
+        vm.complete(host.issued[0], Ok(event_value(&"x".repeat(1024))))
+            .unwrap_err()
+            .message
+            .contains("allocation")
+    );
+}
+
+#[test]
+fn only_quiescent_external_wakes_reset_document_execution_budgets() {
+    let mut p = event_program(true);
+    p.functions[0].code[2].op = Op::Jump { target: 2 };
+    let mut vm = Vm::new_document(
+        &p,
+        Limits {
+            fuel: 24,
+            quantum: 1,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let mut host = EventHost::new();
+    until_waiting(&mut vm, &mut host);
+    vm.complete(host.issued[0], Ok(event_value("wake")))
+        .unwrap();
+    let failure = loop {
+        if let Err(failure) = vm.step(&mut host) {
+            break failure;
+        }
+    };
+    assert!(failure.message.contains("fuel"));
+
+    // Completing unawaited native work while runnable code loops must not grant
+    // a second activation budget.
+    p.functions[0].code[1].op = Op::Jump { target: 1 };
+    let mut vm = Vm::new_document(
+        &p,
+        Limits {
+            fuel: 3,
+            quantum: 1,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let mut host = EventHost::new();
+    vm.step(&mut host).unwrap();
+    vm.step(&mut host).unwrap();
+    vm.complete(host.issued[0], Ok(event_value("unawaited")))
+        .unwrap();
+    vm.step(&mut host).unwrap();
+    assert!(vm.step(&mut host).unwrap_err().message.contains("fuel"));
+
+    // CLI retains its total lifetime fuel policy across host completions.
+    let p = event_program(true);
+    let mut vm = Vm::new(
+        &p,
+        Limits {
+            fuel: 5,
+            ..Limits::default()
+        },
+    )
+    .unwrap();
+    let mut host = EventHost::new();
+    until_waiting(&mut vm, &mut host);
+    vm.complete(host.issued[0], Ok(event_value("first")))
+        .unwrap();
+    assert!(vm.step(&mut host).unwrap_err().message.contains("fuel"));
+}

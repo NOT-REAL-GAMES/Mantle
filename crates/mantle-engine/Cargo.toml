@@ -1,0 +1,13 @@
+[package]
+name = "mantle-engine"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+html5ever = "=0.40.1"
+cssparser = "=0.38.0"
+taffy = { version = "=0.14.0", default-features = false, features = ["std", "taffy_tree", "block_layout", "flexbox", "content_size"] }
+serde = { version = "1", features = ["derive"] }
+url = "2"

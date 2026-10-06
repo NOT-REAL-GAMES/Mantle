@@ -1,5 +1,6 @@
 use crate::{bytecode::*, verify};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
@@ -9,7 +10,7 @@ pub struct Limits {
     pub quantum: usize,
     /// Maximum live guest frames across all tasks.
     pub max_frames: usize,
-    /// Maximum tasks created during one invocation, including completed tasks.
+    /// CLI: total tasks created. Document mode: retained live task slots.
     pub max_tasks: usize,
     pub max_heap_bytes: usize,
     /// Maximum live register slots across all guest frames.
@@ -51,24 +52,15 @@ fn error(span: Span, message: impl Into<String>) -> RuntimeError {
     }
 }
 
-/// Scalar values crossing the host boundary. Guest heap handles never escape.
+/// Typed values crossing the host boundary. Records use canonical sorted field
+/// names and exact shapes. Guest heap handles never escape.
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostValue {
     Number(f64),
     Boolean(bool),
     String(String),
+    Record(Vec<(String, HostValue)>),
     Void,
-}
-impl HostValue {
-    fn matches(&self, ty: &Type) -> bool {
-        matches!(
-            (self, ty),
-            (Self::Number(_), Type::Number)
-                | (Self::Boolean(_), Type::Boolean)
-                | (Self::String(_), Type::String)
-                | (Self::Void, Type::Void)
-        )
-    }
 }
 /// IDs are globally scoped to a VM invocation and cannot be forged by source code.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -212,8 +204,13 @@ enum Value {
     Number(f64),
     Boolean(bool),
     Ref(usize),
-    Task(usize),
+    Task(TaskId),
     Void,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct TaskId {
+    index: usize,
+    generation: u64,
 }
 enum Object {
     String(String),
@@ -318,7 +315,7 @@ struct Frame {
 }
 enum TaskState {
     Runnable,
-    Waiting(usize),
+    Waiting(TaskId),
     HostPending,
     Complete(Value),
 }
@@ -337,7 +334,7 @@ impl Task {
     }
 }
 struct Pending {
-    task: usize,
+    task: TaskId,
     result: Type,
     span: Span,
 }
@@ -356,25 +353,39 @@ pub enum Step {
 
 static NEXT_INVOCATION: AtomicU64 = AtomicU64::new(1);
 
-pub struct Vm<'a> {
-    program: &'a Program,
+pub struct Vm {
+    program: Arc<Program>,
     limits: Limits,
     heap: Heap,
     tasks: Vec<Option<Task>>,
-    runnable: VecDeque<usize>,
+    task_generations: Vec<u64>,
+    free_tasks: Vec<usize>,
+    runnable: VecDeque<TaskId>,
     pending: HashMap<CompletionId, Pending>,
     invocation: u64,
     next_completion: u64,
     instructions: u64,
+    activation_instructions: u64,
     frames: usize,
     registers: usize,
     started: Instant,
     stopped: bool,
     failure: Option<RuntimeError>,
     host_checked: bool,
+    document: bool,
+    quiescent: bool,
+    import_roots: Vec<Value>,
 }
-impl<'a> Vm<'a> {
-    pub fn new(program: &'a Program, limits: Limits) -> Result<Self, RuntimeError> {
+impl Vm {
+    pub fn new(program: &Program, limits: Limits) -> Result<Self, RuntimeError> {
+        Self::new_mode(program, limits, false)
+    }
+    /// Embed a long-lived document. Idle time is excluded; a native completion
+    /// that wakes a fully quiescent document starts a new execution budget.
+    pub fn new_document(program: &Program, limits: Limits) -> Result<Self, RuntimeError> {
+        Self::new_mode(program, limits, true)
+    }
+    fn new_mode(program: &Program, limits: Limits, document: bool) -> Result<Self, RuntimeError> {
         verify(program).map_err(|e| error(e.span, e.message))?;
         if limits.quantum == 0 || limits.max_tasks == 0 {
             return Err(error(
@@ -386,28 +397,37 @@ impl<'a> Vm<'a> {
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| error(Span::default(), "VM invocation identifiers exhausted"))?;
         let mut vm = Self {
-            program,
+            program: Arc::new(program.clone()),
             limits,
             heap: Heap::default(),
             tasks: Vec::new(),
+            task_generations: vec![0],
+            free_tasks: Vec::new(),
             runnable: VecDeque::new(),
             pending: HashMap::new(),
             invocation,
             next_completion: 0,
             instructions: 0,
+            activation_instructions: 0,
             frames: 0,
             registers: 0,
             started: Instant::now(),
             stopped: false,
             failure: None,
             host_checked: false,
+            document,
+            quiescent: false,
+            import_roots: Vec::new(),
         };
         let frame = vm.frame(program.entry, &[], None, Span::default())?;
         vm.tasks.push(Some(Task {
             frames: vec![frame],
             state: TaskState::Runnable,
         }));
-        vm.runnable.push_back(0);
+        vm.runnable.push_back(TaskId {
+            index: 0,
+            generation: 0,
+        });
         Ok(vm)
     }
     fn frame(
@@ -436,7 +456,7 @@ impl<'a> Vm<'a> {
         })
     }
     fn roots(&self, current: Option<&Task>) -> Vec<Value> {
-        let mut roots = Vec::new();
+        let mut roots = self.import_roots.clone();
         for task in self.tasks.iter().flatten() {
             task.roots(&mut roots);
         }
@@ -455,6 +475,7 @@ impl<'a> Vm<'a> {
         if self.heap.bytes.saturating_add(size)
             > self.heap.threshold.min(self.limits.max_heap_bytes)
         {
+            self.reclaim_tasks(current);
             let mut roots = self.roots(current);
             if let Object::Array(values) | Object::Record(values) = &object {
                 roots.extend(values);
@@ -466,18 +487,61 @@ impl<'a> Vm<'a> {
         }
         Ok(self.heap.insert(object))
     }
-    fn scalar(&self, value: Value) -> HostValue {
-        match value {
-            Value::Number(value) => HostValue::Number(value),
-            Value::Boolean(value) => HostValue::Boolean(value),
-            Value::Void => HostValue::Void,
-            Value::Ref(_) => {
+    fn export_size(
+        &self,
+        value: Value,
+        ty: &Type,
+        bytes: &mut usize,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        *bytes = bytes.saturating_add(std::mem::size_of::<HostValue>());
+        match (value, ty) {
+            (Value::Ref(_), Type::String) => {
                 let Object::String(text) = self.heap.object(value) else {
-                    unreachable!("verified host scalar")
+                    unreachable!("verified host string")
+                };
+                *bytes = bytes.saturating_add(text.len());
+            }
+            (Value::Ref(_), Type::Record(types)) => {
+                let Object::Record(values) = self.heap.object(value) else {
+                    unreachable!("verified host record")
+                };
+                for (value, (name, ty)) in values.iter().zip(types) {
+                    *bytes = bytes.saturating_add(name.len() + std::mem::size_of::<String>());
+                    self.export_size(*value, ty, bytes, span)?;
+                }
+            }
+            _ => {}
+        }
+        if *bytes > self.limits.max_heap_bytes {
+            return Err(error(span, "host argument allocation limit exceeded"));
+        }
+        Ok(())
+    }
+    fn export(&self, value: Value, ty: &Type) -> HostValue {
+        match (value, ty) {
+            (Value::Number(value), _) => HostValue::Number(value),
+            (Value::Boolean(value), _) => HostValue::Boolean(value),
+            (Value::Void, _) => HostValue::Void,
+            (Value::Ref(_), Type::String) => {
+                let Object::String(text) = self.heap.object(value) else {
+                    unreachable!("verified host string")
                 };
                 HostValue::String(text.clone())
             }
-            Value::Task(_) => unreachable!("verified host scalar"),
+            (Value::Ref(_), Type::Record(types)) => {
+                let Object::Record(values) = self.heap.object(value) else {
+                    unreachable!("verified host record")
+                };
+                HostValue::Record(
+                    values
+                        .iter()
+                        .zip(types)
+                        .map(|(value, (name, ty))| (name.clone(), self.export(*value, ty)))
+                        .collect(),
+                )
+            }
+            _ => unreachable!("verified host value"),
         }
     }
     fn import(
@@ -487,34 +551,148 @@ impl<'a> Vm<'a> {
         current: Option<&Task>,
         span: Span,
     ) -> Result<Value, RuntimeError> {
-        if !value.matches(ty) {
-            return Err(error(span, "host result type mismatch"));
-        }
+        validate_host_value(&value, ty, self.limits.max_heap_bytes, span)?;
+        let root_start = self.import_roots.len();
+        let result = self.import_validated(value, ty, current, span);
+        self.import_roots.truncate(root_start);
+        result
+    }
+    fn import_validated(
+        &mut self,
+        value: HostValue,
+        ty: &Type,
+        current: Option<&Task>,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
         match value {
             HostValue::Number(value) => Ok(Value::Number(value)),
             HostValue::Boolean(value) => Ok(Value::Boolean(value)),
             HostValue::Void => Ok(Value::Void),
-            HostValue::String(value) => self.allocate(Object::String(value), current, span),
+            HostValue::String(value) => {
+                let value = self.allocate(Object::String(value), current, span)?;
+                self.import_roots.push(value);
+                Ok(value)
+            }
+            HostValue::Record(fields) => {
+                let Type::Record(types) = ty else {
+                    unreachable!("validated host record")
+                };
+                let mut values = Vec::with_capacity(fields.len());
+                for ((_, value), (_, ty)) in fields.into_iter().zip(types) {
+                    values.push(self.import_validated(value, ty, current, span)?);
+                }
+                let value = self.allocate(Object::Record(values), current, span)?;
+                self.import_roots.push(value);
+                Ok(value)
+            }
         }
     }
-    fn new_task(&mut self, task: Task, span: Span) -> Result<usize, RuntimeError> {
-        if self.tasks.len() >= self.limits.max_tasks {
+    fn task(&self, id: TaskId) -> Option<&Task> {
+        if self.task_generations.get(id.index) != Some(&id.generation) {
+            return None;
+        }
+        self.tasks.get(id.index).and_then(Option::as_ref)
+    }
+    /// Trace heap-to-task and task-to-heap edges before reclaiming completed
+    /// tasks. Active tasks are roots even if their handles have been dropped.
+    fn reclaim_tasks(&mut self, current: Option<&Task>) {
+        if !self.document {
+            return;
+        }
+        let mut values = self.import_roots.clone();
+        let mut marked_tasks = vec![false; self.tasks.len()];
+        let mut marked_heap = vec![false; self.heap.cells.len()];
+        for (index, task) in self.tasks.iter().enumerate() {
+            if let Some(task) = task
+                && !matches!(task.state, TaskState::Complete(_))
+            {
+                marked_tasks[index] = true;
+                task.roots(&mut values);
+            }
+        }
+        if let Some(task) = current {
+            task.roots(&mut values);
+        }
+        while let Some(value) = values.pop() {
+            match value {
+                Value::Task(id) => {
+                    if let Some(task) = self.task(id)
+                        && !marked_tasks[id.index]
+                    {
+                        marked_tasks[id.index] = true;
+                        task.roots(&mut values);
+                    }
+                }
+                Value::Ref(index) if !marked_heap[index] => {
+                    marked_heap[index] = true;
+                    if let Some(cell) = &self.heap.cells[index]
+                        && let Object::Array(items) | Object::Record(items) = &cell.object
+                    {
+                        values.extend(items);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (index, task) in self.tasks.iter_mut().enumerate() {
+            if !marked_tasks[index]
+                && task
+                    .as_ref()
+                    .is_some_and(|task| matches!(task.state, TaskState::Complete(_)))
+            {
+                *task = None;
+                self.free_tasks.push(index);
+            }
+        }
+    }
+    fn ensure_task_capacity(
+        &mut self,
+        current: Option<&Task>,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        if self.tasks.len() >= self.limits.max_tasks && self.free_tasks.is_empty() {
+            self.reclaim_tasks(current);
+        }
+        if self.tasks.len() >= self.limits.max_tasks && self.free_tasks.is_empty() {
             return Err(error(span, "task creation limit exceeded"));
         }
-        let index = self.tasks.len();
-        if matches!(task.state, TaskState::Runnable) {
-            self.runnable.push_back(index);
-        }
-        self.tasks.push(Some(task));
-        Ok(index)
+        Ok(())
     }
-    fn wake(&mut self, completed: usize) {
+    fn new_task(&mut self, task: Task, span: Span) -> Result<TaskId, RuntimeError> {
+        let index = if let Some(index) = self.free_tasks.pop() {
+            self.task_generations[index] = self.task_generations[index]
+                .checked_add(1)
+                .ok_or_else(|| error(span, "task generation identifiers exhausted"))?;
+            self.tasks[index] = Some(task);
+            index
+        } else {
+            if self.tasks.len() >= self.limits.max_tasks {
+                return Err(error(span, "task creation limit exceeded"));
+            }
+            self.tasks.push(Some(task));
+            self.task_generations.push(0);
+            self.tasks.len() - 1
+        };
+        let id = TaskId {
+            index,
+            generation: self.task_generations[index],
+        };
+        let task = self.tasks[index].as_ref().expect("new task");
+        if matches!(task.state, TaskState::Runnable) {
+            self.runnable.push_back(id);
+        }
+        Ok(id)
+    }
+    fn wake(&mut self, completed: TaskId) {
         for (id, task) in self.tasks.iter_mut().enumerate() {
             if let Some(task) = task
                 && matches!(task.state, TaskState::Waiting(id) if id == completed)
             {
                 task.state = TaskState::Runnable;
-                self.runnable.push_back(id);
+                self.runnable.push_back(TaskId {
+                    index: id,
+                    generation: self.task_generations[id],
+                });
             }
         }
     }
@@ -544,11 +722,16 @@ impl<'a> Vm<'a> {
                 return Err(failure);
             }
         };
-        self.tasks[pending.task]
+        self.tasks[pending.task.index]
             .as_mut()
             .expect("pending task exists")
             .state = TaskState::Complete(value);
         self.wake(pending.task);
+        if self.document && self.quiescent && !self.runnable.is_empty() {
+            self.started = Instant::now();
+            self.activation_instructions = 0;
+            self.quiescent = false;
+        }
         Ok(())
     }
     /// Cancel all pending host operations and discard guest execution state.
@@ -561,6 +744,9 @@ impl<'a> Vm<'a> {
         self.pending.clear();
         self.runnable.clear();
         self.tasks.clear();
+        self.free_tasks.clear();
+        self.task_generations.clear();
+        self.import_roots.clear();
         self.heap = Heap::default();
         self.frames = 0;
         self.registers = 0;
@@ -572,6 +758,10 @@ impl<'a> Vm<'a> {
             self.cancel(host);
         }
         result
+    }
+    /// Whether a guest quantum can run without waiting for a native completion.
+    pub fn is_runnable(&self) -> bool {
+        !self.stopped && self.failure.is_none() && !self.runnable.is_empty()
     }
     fn step_inner(&mut self, host: &mut impl Host) -> Result<Step, RuntimeError> {
         if let Some(failure) = &self.failure {
@@ -589,7 +779,8 @@ impl<'a> Vm<'a> {
             }
             self.host_checked = true;
         }
-        if self.started.elapsed() >= self.limits.max_wall_time {
+        if !(self.document && self.quiescent) && self.started.elapsed() >= self.limits.max_wall_time
+        {
             return Err(error(Span::default(), "execution wall time limit exceeded"));
         }
         for (id, value) in host.poll() {
@@ -613,33 +804,47 @@ impl<'a> Vm<'a> {
             if self.pending.is_empty() {
                 return Err(error(Span::default(), "tasks are deadlocked"));
             }
+            self.quiescent = self.document;
             return Ok(Step::Waiting);
         };
-        let mut task = self.tasks[task_id].take().expect("queued task exists");
-        let result = self.execute(&mut task, host);
+        let mut task = self.tasks[task_id.index]
+            .take()
+            .expect("queued task exists");
+        let result = self.execute(&mut task, task_id, host);
         if matches!(task.state, TaskState::Runnable) {
             self.runnable.push_back(task_id);
         }
         let completed = matches!(task.state, TaskState::Complete(_));
-        self.tasks[task_id] = Some(task);
+        self.tasks[task_id.index] = Some(task);
         result?;
         if completed {
             self.wake(task_id);
         }
+        if self.document && self.runnable.is_empty() && !self.pending.is_empty() {
+            self.quiescent = true;
+            return Ok(Step::Waiting);
+        }
         Ok(Step::Runnable)
     }
-    fn execute(&mut self, task: &mut Task, host: &mut impl Host) -> Result<(), RuntimeError> {
+    fn execute(
+        &mut self,
+        task: &mut Task,
+        current_id: TaskId,
+        host: &mut impl Host,
+    ) -> Result<(), RuntimeError> {
+        let program = Arc::clone(&self.program);
         for _ in 0..self.limits.quantum {
             let frame = task.frames.last().expect("runnable guest task has frame");
-            let instruction = &self.program.functions[frame.function].code[frame.pc];
+            let instruction = &program.functions[frame.function].code[frame.pc];
             let span = instruction.span;
-            if self.instructions >= self.limits.fuel {
+            if self.activation_instructions >= self.limits.fuel {
                 return Err(error(span, "instruction fuel exhausted"));
             }
             if self.started.elapsed() >= self.limits.max_wall_time {
                 return Err(error(span, "execution wall time limit exceeded"));
             }
-            self.instructions += 1;
+            self.instructions = self.instructions.saturating_add(1);
+            self.activation_instructions += 1;
             let registers = &frame.registers;
             let mut write = None;
             let mut next = frame.pc + 1;
@@ -723,9 +928,7 @@ impl<'a> Vm<'a> {
                 } => {
                     let args: Vec<Value> = args.iter().map(|index| registers[*index]).collect();
                     if self.program.functions[*function].is_async {
-                        if self.tasks.len() >= self.limits.max_tasks {
-                            return Err(error(span, "task creation limit exceeded"));
-                        }
+                        self.ensure_task_capacity(Some(task), span)?;
                         let frame = self.frame(*function, &args, None, span)?;
                         let id = self.new_task(
                             Task {
@@ -747,29 +950,18 @@ impl<'a> Vm<'a> {
                     host: index,
                     args,
                 } => {
-                    let signature = &self.program.hosts[*index];
+                    let signature = &program.hosts[*index];
                     let mut argument_bytes = 0usize;
-                    for index in args {
-                        let bytes = if let Value::Ref(_) = registers[*index] {
-                            let Object::String(text) = self.heap.object(registers[*index]) else {
-                                unreachable!("verified host scalar")
-                            };
-                            text.len()
-                        } else {
-                            0
-                        };
-                        argument_bytes = argument_bytes
-                            .saturating_add(bytes.saturating_add(std::mem::size_of::<HostValue>()));
-                    }
-                    if argument_bytes > self.limits.max_heap_bytes {
-                        return Err(error(span, "host argument allocation limit exceeded"));
+                    for (index, ty) in args.iter().zip(&signature.params) {
+                        self.export_size(registers[*index], ty, &mut argument_bytes, span)?;
                     }
                     let args: Vec<HostValue> = args
                         .iter()
-                        .map(|index| self.scalar(registers[*index]))
+                        .zip(&signature.params)
+                        .map(|(index, ty)| self.export(registers[*index], ty))
                         .collect();
-                    if signature.is_async && self.tasks.len() >= self.limits.max_tasks {
-                        return Err(error(span, "task creation limit exceeded"));
+                    if signature.is_async {
+                        self.ensure_task_capacity(Some(task), span)?;
                     }
                     let id = CompletionId {
                         invocation: self.invocation,
@@ -894,7 +1086,12 @@ impl<'a> Vm<'a> {
                     let Value::Task(id) = registers[*dependency] else {
                         unreachable!("verified task")
                     };
-                    match self.tasks[id].as_ref().map(|task| &task.state) {
+                    if self.task_generations.get(id.index) != Some(&id.generation)
+                        || (self.task(id).is_none() && id != current_id)
+                    {
+                        return Err(error(span, "expired task handle"));
+                    }
+                    match self.task(id).map(|task| &task.state) {
                         Some(TaskState::Complete(value)) => write = Some((*dst, *value)),
                         _ => {
                             task.state = TaskState::Waiting(id);
@@ -920,6 +1117,52 @@ fn array_index(value: Value, len: usize, span: Span) -> Result<usize, RuntimeErr
         return Err(error(span, "array index out of bounds or not an integer"));
     }
     Ok(value as usize)
+}
+
+fn validate_host_value(
+    value: &HostValue,
+    ty: &Type,
+    limit: usize,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let mut pending = vec![(value, ty, 0usize)];
+    let mut bytes = 0usize;
+    let mut nodes = 0usize;
+    while let Some((value, ty, depth)) = pending.pop() {
+        nodes += 1;
+        if depth > 128 || nodes > 100_000 {
+            return Err(error(span, "host result complexity limit exceeded"));
+        }
+        match (value, ty) {
+            (HostValue::Number(_), Type::Number)
+            | (HostValue::Boolean(_), Type::Boolean)
+            | (HostValue::Void, Type::Void) => {}
+            (HostValue::String(text), Type::String) => {
+                bytes = bytes
+                    .saturating_add(text.capacity())
+                    .saturating_add(std::mem::size_of::<Cell>() + 2 * std::mem::size_of::<usize>());
+            }
+            (HostValue::Record(fields), Type::Record(types)) => {
+                if fields.len() != types.len() {
+                    return Err(error(span, "host record shape mismatch"));
+                }
+                bytes = bytes
+                    .saturating_add(fields.len().saturating_mul(std::mem::size_of::<Value>()))
+                    .saturating_add(std::mem::size_of::<Cell>() + 2 * std::mem::size_of::<usize>());
+                for ((name, value), (expected, ty)) in fields.iter().zip(types) {
+                    if name != expected {
+                        return Err(error(span, "host record shape mismatch"));
+                    }
+                    pending.push((value, ty, depth + 1));
+                }
+            }
+            _ => return Err(error(span, "host result type mismatch")),
+        }
+        if bytes > limit {
+            return Err(error(span, "heap allocation limit exceeded"));
+        }
+    }
+    Ok(())
 }
 
 pub fn run(
@@ -958,5 +1201,92 @@ mod heap_tests {
         let reused = heap.insert(Object::String("reused".into()));
         assert!(matches!(heap.object(reused), Object::String(s) if s == "reused"));
         assert_eq!(heap.cells.len(), 2);
+    }
+
+    #[test]
+    fn document_task_tracing_follows_heap_and_result_edges_and_guards_reused_slots() {
+        let program = Program {
+            hosts: standard_hosts(),
+            entry: 0,
+            functions: vec![Function {
+                name: "entry".into(),
+                params: 0,
+                result: Type::Void,
+                is_async: true,
+                registers: vec![Type::Void],
+                code: vec![
+                    Instruction {
+                        op: Op::Constant {
+                            dst: 0,
+                            value: Constant::Void,
+                        },
+                        span: Span::default(),
+                    },
+                    Instruction {
+                        op: Op::Return { src: 0 },
+                        span: Span::default(),
+                    },
+                ],
+            }],
+        };
+        let mut vm = Vm::new_document(
+            &program,
+            Limits {
+                max_tasks: 3,
+                ..Limits::default()
+            },
+        )
+        .unwrap();
+        let payload = vm
+            .heap
+            .insert(Object::String("kept through task result".into()));
+        let child = vm
+            .new_task(
+                Task {
+                    frames: vec![],
+                    state: TaskState::Complete(payload),
+                },
+                Span::default(),
+            )
+            .unwrap();
+        let array = vm.heap.insert(Object::Array(vec![Value::Task(child)]));
+        let record = vm.heap.insert(Object::Record(vec![array]));
+        let parent = vm
+            .new_task(
+                Task {
+                    frames: vec![],
+                    state: TaskState::Complete(record),
+                },
+                Span::default(),
+            )
+            .unwrap();
+        vm.tasks[0].as_mut().unwrap().frames[0].registers[0] = Value::Task(parent);
+        vm.reclaim_tasks(None);
+        assert!(vm.task(child).is_some());
+        assert!(vm.task(parent).is_some());
+        vm.heap.collect(vm.roots(None));
+        assert!(
+            matches!(vm.heap.object(payload), Object::String(value) if value == "kept through task result")
+        );
+        // Reusing a slot never makes an old handle refer to its replacement.
+        vm.tasks[0].as_mut().unwrap().frames[0].registers[0] = Value::Void;
+        vm.reclaim_tasks(None);
+        assert!(vm.task(child).is_none());
+        assert!(vm.task(parent).is_none());
+        let replacement = vm
+            .new_task(
+                Task {
+                    frames: vec![],
+                    state: TaskState::Complete(Value::Void),
+                },
+                Span::default(),
+            )
+            .unwrap();
+        assert_eq!(replacement.index, parent.index);
+        assert_ne!(replacement.generation, parent.generation);
+        assert!(vm.task(parent).is_none());
+        assert!(vm.task(replacement).is_some());
+        vm.heap.collect(vm.roots(None));
+        assert_eq!(vm.heap.bytes, 0);
     }
 }

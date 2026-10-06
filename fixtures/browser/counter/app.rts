@@ -1,0 +1,12 @@
+const count = ui.find("count");
+const increment = ui.find("increment");
+const reset = ui.find("reset");
+let value = 0;
+while (true) {
+    const event = await ui.nextEvent();
+    if (event.kind == "click") {
+        if (event.target == increment) { value = value + 1; }
+        if (event.target == reset) { value = 0; }
+        ui.setText(count, text.number(value));
+    }
+}

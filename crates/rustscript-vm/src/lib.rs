@@ -1,6 +1,7 @@
-//! A bounded, standalone interpreter for Rustscript's internal typed bytecode.
+//! A bounded interpreter for Rustscript's internal typed bytecode.
 //!
-//! This runtime is not the browser page runtime or a production security sandbox.
+//! Standalone checks do not establish browser integration or a production
+//! security sandbox. Document mode requires a trusted native embedding host.
 pub mod bytecode;
 mod runtime;
 mod verifier;

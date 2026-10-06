@@ -5,18 +5,23 @@ product; STATUS.md distinguishes implemented code from future work.
 
 ## 1. Purpose and fixed requirements
 
-Build a full browser for macOS, iPhone and iPad that supports normal websites and
-lets Rust compiled to WebAssembly call permitted native capabilities directly from
-the page's WASM runtime. The original **Rustscript** SDK and capability ABI remain
-intact. The user has additionally approved a strict TypeScript-like language,
-compiled on load to typed register bytecode and interpreted by a Rust VM. Its
-first milestone is a standalone compiler/CLI; see [RUSTSCRIPT.md](RUSTSCRIPT.md).
-JavaScript remains available to normal web applications.
+Build a lightweight Rustscript-first browser for macOS, iPhone and iPad. The
+user has approved a new engine that owns a small HTML/CSS subset and runs a
+strict TypeScript-like language compiled to typed register bytecode in Rust.
+Use native platform rendering/input and small independent parser/layout crates.
+See [LIGHTWEIGHT_ENGINE.md](LIGHTWEIGHT_ENGINE.md) for the current implementation
+contract and [RUSTSCRIPT.md](RUSTSCRIPT.md) for the language.
 
-This language expansion is an explicit product decision. A successful CLI program
-is not a substitute for the original page-WASM native-import proof or browser
-isolation checks. Browser integration of the new language is a later milestone;
-the language work may proceed independently of the currently blocked engine build.
+This explicit product revision supersedes the earlier Servo-first/no-engine-
+rewrite restriction and permits the new macOS shell before the old Gate A
+passes. Ordinary JavaScript websites, WALA and a future JavaScript-to-Rustscript
+translation front end remain goals, not present compatibility claims. Maintain
+an explicit supported subset and measure installed bytes, physical footprint,
+launch time and idle CPU. No universal 10× performance claim is established.
+
+The original page-WASM SDK, capability ABI and Servo experiments remain
+preserved research. Running the new Rustscript VM does not establish the old
+page-WASM native-import proof, browser permission isolation or iOS eligibility.
 
 The first application is WALA virtual production: native ARKit position/orientation
 tracking, plus independently selectable camera-movement and camera-video recording.
@@ -32,34 +37,47 @@ see the primary-source assessment in FEASIBILITY.md.
 
 ## 2. Architecture and Gate A
 
-Use Servo as the first engine candidate, pinned in engine/servo.json. Reuse its
-rendering, JavaScript, WASM and web platform; do not create a new engine or interchangeable
-backends before a real second implementation exists. Keep the engine patch minimal.
-
-Separate native browser policy from engine integration and thin Apple platform code:
+The active architecture is the new Mantle engine:
 
 | Component | Responsibility |
 | --- | --- |
-| Rust browser core | Navigation state, profiles, capability permissions and recording metadata |
-| Servo integration | Page realm identity, native imports, web rendering and runtime lifecycle |
-| Apple platform layer | Native UI, ARKit, camera encoder, Keychain, system permissions and lifecycle |
+| Rust document engine | Bounded HTML/CSS parsing, DOM, cascade, block/flex layout and display list |
+| Rustscript compiler/VM | Typed bytecode, document-owned tasks, bounded host calls and cancellation |
+| Rust native embedding | Typed document UI/events and trusted C ABI to the platform shell |
+| Apple platform layer | Window/navigation, HTTPS loading, CoreText/CoreGraphics, native text input and accessibility |
 
-Use Swift/Apple frameworks where they directly provide the required service; Rust does
-not remove Xcode, Apple signing or native framework requirements. The browser repository,
-WALA and its shared authentication service stay separate.
+The first scope is one macOS window with HTTPS/bundled documents, counter/form/
+scroll fixtures, system fonts and PNGs. Browser dependencies and supported
+features stay explicit. The JavaScript translation bridge may later target the
+typed compiler boundary, with semantic differential tests and explicit rejection
+of unsupported behavior. It is not a substitute for implementing missing web APIs.
 
-Before full-browser work, prove all six Gate A results:
+Use Swift/Apple frameworks where they directly provide the required service.
+The browser, WALA and authentication repositories remain separate. Preserve the
+pinned Servo toolchain/revision and its historical evidence; do not add Servo to
+the lightweight application build.
 
-1. On macOS, pinned Servo loads an ordinary HTTPS page and executes JS, WASM and WebGPU.
-2. Current WALA authenticates, draws, runs workers, stores/reloads and recovers in Servo.
+### Preserved Gate A: full website/native capability feasibility
+
+These earlier gates remain unresolved where STATUS.md says pending. They are
+still required before claiming the associated compatibility/capability or
+shipping result; they no longer block the user-approved subset prototype:
+
+1. Establish ordinary HTTPS, JS, WASM and WebGPU in the selected compatibility runtime.
+2. Current WALA authenticates, draws, runs workers, stores/reloads and recovers.
 3. A Rust WASM guest in that page runtime calls native functions without JS forwarding.
 4. Real origins, frames, profiles, navigation and revocation cannot reuse another page's authority.
-5. An applicable supported iOS engine/signing/entitlement route can run on physical hardware.
+5. An applicable supported iOS engine/signing/entitlement route runs on physical hardware.
 6. Worldwide App Store eligibility has a substantiated route, separately from developer builds.
 
-The supplied portable prototype does not pass these browser/device gates. Stop the
-affected milestone when a requirement fails. Report concrete evidence instead of
-starting an engine rewrite or quietly weakening a requirement.
+Historical pinned-Servo results remain labeled as such. A standalone WASM
+interpreter, the new page Rustscript VM or a successful CLI cannot pass the
+page-WASM result. Track Apple build, browser runtime and physical-device results
+separately. A failed compatibility check must not be silently reported as a pass.
+
+The following native capability/WALA sections preserve the longer-term research
+requirements; the lightweight page host currently exposes only document UI,
+console and timers.
 
 ## 3. Rustscript execution, ABI and trust boundary
 

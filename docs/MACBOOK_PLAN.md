@@ -1,6 +1,16 @@
 # Mantle: MacBook Codex continuation plan
 
-## Assignment
+## Current product revision
+
+The user subsequently selected a new lightweight Rustscript-first engine with
+an explicit HTML/CSS subset and a future JavaScript translation front end. That
+explicit decision supersedes this handoff's Servo-first/no-rewrite restriction.
+Execute the current contract in [LIGHTWEIGHT_ENGINE.md](LIGHTWEIGHT_ENGINE.md).
+The stages below remain the historical Servo/native-WASM investigation plan;
+[STATUS.md](STATUS.md) preserves actual results and unresolved gates. The new
+Rustscript page VM does not establish the old WASM bridge or WALA compatibility.
+
+## Original assignment
 
 Continue [NOT-REAL-GAMES/Mantle](https://github.com/NOT-REAL-GAMES/Mantle) on macOS.
 Mantle is the browser; Rustscript is its native capability API. Read AGENTS.md,

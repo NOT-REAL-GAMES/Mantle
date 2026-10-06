@@ -1,0 +1,988 @@
+//! Document-owned Rustscript runtime. The C ABI is a trusted native embedding
+//! boundary, never a guest FFI. All calls for one handle must stay on one thread.
+use mantle_engine::{Document, TextMeasurer};
+use rustscript_compiler::compile_with_hosts;
+use rustscript_vm::bytecode::{HostSignature, Type, standard_hosts};
+use rustscript_vm::{CompletionId, Host, HostResult, HostValue, Limits, StandardHost, Step, Vm};
+use serde_json::{Value as Json, json};
+use std::cell::{Cell, RefCell};
+use std::collections::{HashMap, VecDeque};
+use std::ffi::{CStr, CString, c_char, c_void};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+use std::time::{Duration, Instant};
+use url::Url;
+
+const MAX_EVENTS: usize = 64;
+const MAX_TEXT: usize = 8192;
+const MAX_DIAGNOSTICS: usize = 64;
+
+fn event_type() -> Type {
+    Type::Record(vec![
+        ("key".into(), Type::String),
+        ("kind".into(), Type::String),
+        ("target".into(), Type::Number),
+        ("value".into(), Type::String),
+    ])
+}
+fn browser_signatures() -> Vec<HostSignature> {
+    let mut hosts: Vec<_> = standard_hosts()
+        .into_iter()
+        .filter(|s| !s.name.starts_with("diagnostic."))
+        .collect();
+    for (name, params, result, is_async) in [
+        ("ui.find", vec![Type::String], Type::Number, false),
+        (
+            "ui.setText",
+            vec![Type::Number, Type::String],
+            Type::Void,
+            false,
+        ),
+        (
+            "ui.setClass",
+            vec![Type::Number, Type::String],
+            Type::Void,
+            false,
+        ),
+        (
+            "ui.setValue",
+            vec![Type::Number, Type::String],
+            Type::Void,
+            false,
+        ),
+        ("ui.getValue", vec![Type::Number], Type::String, false),
+        ("ui.nextEvent", vec![], event_type(), true),
+        ("text.number", vec![Type::Number], Type::String, false),
+        (
+            "text.concat",
+            vec![Type::String, Type::String],
+            Type::String,
+            false,
+        ),
+    ] {
+        hosts.push(HostSignature {
+            name: name.into(),
+            params,
+            result,
+            is_async,
+        });
+    }
+    hosts
+}
+
+struct DocumentHost {
+    document: Rc<RefCell<Document>>,
+    dirty: Rc<Cell<bool>>,
+    console: StandardHost,
+    events: VecDeque<HostValue>,
+    waiters: VecDeque<CompletionId>,
+    timers: HashMap<CompletionId, Instant>,
+    ready: Vec<(CompletionId, Result<HostValue, String>)>,
+}
+impl DocumentHost {
+    fn new(document: Rc<RefCell<Document>>, dirty: Rc<Cell<bool>>) -> Self {
+        Self {
+            document,
+            dirty,
+            console: StandardHost::new(),
+            events: VecDeque::new(),
+            waiters: VecDeque::new(),
+            timers: HashMap::new(),
+            ready: Vec::new(),
+        }
+    }
+    fn push_event(&mut self, node: u64, kind: &str, value: &str, key: &str) -> Result<(), String> {
+        if !self.document.borrow().element_exists(node) {
+            return Err("stale or foreign event target".into());
+        }
+        if !["click", "input", "keydown", "change"].contains(&kind) {
+            return Err("unsupported event kind".into());
+        }
+        if value.len() > MAX_TEXT || key.len() > 64 {
+            return Err("event text limit exceeded".into());
+        }
+        if value.contains('\0') || key.contains('\0') {
+            return Err("native input cannot contain NUL".into());
+        }
+        if self.waiters.is_empty() && self.events.len() >= MAX_EVENTS {
+            return Err("input event queue limit exceeded".into());
+        }
+        if kind == "input" || kind == "change" {
+            self.document.borrow_mut().set_value(node, value)?;
+            self.dirty.set(true);
+        }
+        let event = HostValue::Record(vec![
+            ("key".into(), HostValue::String(key.into())),
+            ("kind".into(), HostValue::String(kind.into())),
+            ("target".into(), HostValue::Number(node as f64)),
+            ("value".into(), HostValue::String(value.into())),
+        ]);
+        if let Some(id) = self.waiters.pop_front() {
+            self.ready.push((id, Ok(event)));
+        } else {
+            if self.events.len() >= MAX_EVENTS {
+                return Err("input event queue limit exceeded".into());
+            }
+            self.events.push_back(event);
+        }
+        Ok(())
+    }
+    fn next_wake_ms(&self) -> Option<f64> {
+        self.timers
+            .values()
+            .min()
+            .map(|due| due.saturating_duration_since(Instant::now()).as_secs_f64() * 1000.0)
+    }
+    fn node(value: f64) -> Result<u64, String> {
+        if !value.is_finite()
+            || value.fract() != 0.0
+            || !(1.0..=9_007_199_254_740_991.0).contains(&value)
+        {
+            return Err("invalid document element handle".into());
+        }
+        Ok(value as u64)
+    }
+}
+impl Host for DocumentHost {
+    fn signatures(&self) -> Vec<HostSignature> {
+        browser_signatures()
+    }
+    fn call(
+        &mut self,
+        signature: &HostSignature,
+        args: &[HostValue],
+        id: CompletionId,
+    ) -> Result<HostResult, String> {
+        let ready = |value| Ok(HostResult::Ready(value));
+        match (signature.name.as_str(), args) {
+            ("ui.find", [HostValue::String(name)]) => {
+                let node = self
+                    .document
+                    .borrow()
+                    .find(name)
+                    .ok_or_else(|| format!("element #{name} was not found"))?;
+                ready(HostValue::Number(node as f64))
+            }
+            (
+                name @ ("ui.setText" | "ui.setClass" | "ui.setValue"),
+                [HostValue::Number(node), HostValue::String(text)],
+            ) => {
+                if text.len() > MAX_TEXT {
+                    return Err("UI text limit exceeded".into());
+                }
+                if text.contains('\0') {
+                    return Err("native UI text cannot contain NUL".into());
+                }
+                let node = Self::node(*node)?;
+                let mut document = self.document.borrow_mut();
+                match name {
+                    "ui.setText" => document.set_text(node, text)?,
+                    "ui.setClass" => document.set_class(node, text)?,
+                    _ => document.set_value(node, text)?,
+                }
+                self.dirty.set(true);
+                ready(HostValue::Void)
+            }
+            ("ui.getValue", [HostValue::Number(node)]) => ready(HostValue::String(
+                self.document.borrow().get_value(Self::node(*node)?)?,
+            )),
+            ("ui.nextEvent", []) => {
+                if let Some(event) = self.events.pop_front() {
+                    ready(event)
+                } else {
+                    if self.waiters.len() >= MAX_EVENTS {
+                        return Err("event waiter limit exceeded".into());
+                    }
+                    self.waiters.push_back(id);
+                    Ok(HostResult::Pending)
+                }
+            }
+            ("sleep", [HostValue::Number(ms)]) => {
+                if !ms.is_finite() || !(0.0..=30_000.0).contains(ms) {
+                    return Err("sleep duration must be 0 to 30000 milliseconds".into());
+                }
+                self.timers
+                    .insert(id, Instant::now() + Duration::from_secs_f64(ms / 1000.0));
+                Ok(HostResult::Pending)
+            }
+            ("text.number", [HostValue::Number(number)]) => {
+                ready(HostValue::String(number.to_string()))
+            }
+            ("text.concat", [HostValue::String(a), HostValue::String(b)]) => {
+                if a.len().saturating_add(b.len()) > MAX_TEXT {
+                    return Err("text concatenation limit exceeded".into());
+                }
+                ready(HostValue::String(format!("{a}{b}")))
+            }
+            ("console.log" | "console.write", _) => self.console.call(signature, args, id),
+            _ => Err("host operation is unavailable in this document".into()),
+        }
+    }
+    fn poll(&mut self) -> Vec<(CompletionId, Result<HostValue, String>)> {
+        let now = Instant::now();
+        let mut ready = std::mem::take(&mut self.ready);
+        self.timers.retain(|id, due| {
+            if *due <= now {
+                ready.push((*id, Ok(HostValue::Void)));
+                false
+            } else {
+                true
+            }
+        });
+        ready
+    }
+    fn cancel(&mut self, id: CompletionId) {
+        self.waiters.retain(|other| *other != id);
+        self.timers.remove(&id);
+        self.ready.retain(|(other, _)| *other != id);
+    }
+}
+
+struct Browser {
+    document: Option<Rc<RefCell<Document>>>,
+    host: Option<DocumentHost>,
+    vm: Option<Vm>,
+    dirty: Rc<Cell<bool>>,
+    diagnostics: Vec<String>,
+    dimensions: (f32, f32),
+    state: &'static str,
+    generation: u64,
+}
+impl Browser {
+    fn new() -> Self {
+        Self {
+            document: None,
+            host: None,
+            vm: None,
+            dirty: Rc::new(Cell::new(false)),
+            diagnostics: Vec::new(),
+            dimensions: (0.0, 0.0),
+            state: "finished",
+            generation: 0,
+        }
+    }
+    fn cancel(&mut self) {
+        if let (Some(vm), Some(host)) = (&mut self.vm, &mut self.host) {
+            vm.cancel(host);
+        }
+        self.vm = None;
+        self.host = None;
+    }
+    fn diagnostic(&mut self, message: impl Into<String>) {
+        if self.diagnostics.len() < MAX_DIAGNOSTICS {
+            self.diagnostics
+                .push(message.into().chars().take(1024).collect());
+        }
+    }
+    fn open(&mut self, url: &str, html: &str) -> Result<Json, String> {
+        self.cancel();
+        self.document = None;
+        self.diagnostics.clear();
+        self.state = "finished";
+        self.generation = self
+            .generation
+            .checked_add(1)
+            .ok_or("document generation exhausted")?;
+        let parsed = Url::parse(url).map_err(|_| "invalid document URL")?;
+        if !matches!(parsed.scheme(), "https" | "mantle") {
+            return Err("only HTTPS and bundled fixture documents are supported".into());
+        }
+        let document = Document::parse(url, html)?;
+        let resources = document.resources();
+        let document = Rc::new(RefCell::new(document));
+        self.host = Some(DocumentHost::new(document.clone(), self.dirty.clone()));
+        self.document = Some(document);
+        self.dirty.set(true);
+        Ok(json!({"generation":self.generation,"resources":resources}))
+    }
+    fn style(&mut self, url: Option<&str>, css: &str) -> Result<(), String> {
+        let document = self.document.as_ref().ok_or("no active document")?;
+        if let Some(url) = url {
+            document.borrow_mut().add_stylesheet_for(url, css)?;
+        } else {
+            document.borrow_mut().add_stylesheet(css)?;
+        }
+        self.dirty.set(true);
+        Ok(())
+    }
+    fn script(&mut self, source: &str) -> Result<(), String> {
+        if self.vm.is_some() {
+            return Err("only one script entry is permitted per document".into());
+        }
+        if self.document.is_none() {
+            return Err("no active document".into());
+        }
+        let program = compile_with_hosts(source, browser_signatures()).map_err(|e| {
+            format!(
+                "Rustscript bytes {}..{}: {}",
+                e.span.start, e.span.end, e.message
+            )
+        })?;
+        self.vm = Some(
+            Vm::new_document(
+                &program,
+                Limits {
+                    fuel: 200_000,
+                    quantum: 1024,
+                    max_frames: 128,
+                    max_tasks: 128,
+                    max_heap_bytes: 8 * 1024 * 1024,
+                    max_registers: 20_000,
+                    max_wall_time: Duration::from_millis(250),
+                },
+            )
+            .map_err(|e| e.to_string())?,
+        );
+        self.state = "runnable";
+        Ok(())
+    }
+    fn event(&mut self, node: u64, kind: &str, value: &str, key: &str) -> Result<(), String> {
+        if self.vm.is_none() || matches!(self.state, "finished" | "error") {
+            let document = self.document.as_ref().ok_or("no active document")?;
+            if !document.borrow().element_exists(node) {
+                return Err("stale or foreign event target".into());
+            }
+            if value.len() > MAX_TEXT {
+                return Err("event text limit exceeded".into());
+            }
+            if value.contains('\0') || key.contains('\0') {
+                return Err("native input cannot contain NUL".into());
+            }
+            if matches!(kind, "input" | "change") {
+                document.borrow_mut().set_value(node, value)?;
+                self.dirty.set(true);
+            }
+            return Ok(());
+        }
+        self.host
+            .as_mut()
+            .ok_or("no active document")?
+            .push_event(node, kind, value, key)?;
+        self.state = "runnable";
+        Ok(())
+    }
+    fn abandon(&mut self) {
+        self.cancel();
+        self.document = None;
+        self.state = "finished";
+        self.dirty.set(true);
+        self.diagnostics.clear();
+    }
+    fn frame(
+        &mut self,
+        width: f32,
+        height: f32,
+        measure: &mut TextMeasurer<'_>,
+    ) -> Result<Json, String> {
+        if !width.is_finite()
+            || !height.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+            || width > 16384.0
+            || height > 16384.0
+        {
+            return Err("invalid viewport dimensions".into());
+        }
+        if self.dimensions != (width, height) {
+            self.dirty.set(true);
+            self.dimensions = (width, height);
+        }
+        if self.state != "finished"
+            && self.state != "error"
+            && let (Some(vm), Some(host)) = (&mut self.vm, &mut self.host)
+        {
+            for _ in 0..8 {
+                match vm.step(host) {
+                    Ok(Step::Runnable) => self.state = "runnable",
+                    Ok(Step::Waiting) => {
+                        self.state = "waiting";
+                        break;
+                    }
+                    Ok(Step::Finished(_)) => {
+                        self.state = "finished";
+                        break;
+                    }
+                    Err(error) => {
+                        self.state = "error";
+                        self.diagnostic(format!("Rustscript runtime: {error}"));
+                        break;
+                    }
+                }
+            }
+        }
+        let scene = if self.dirty.replace(false) {
+            match &self.document {
+                Some(document) => {
+                    let laid_out = document.borrow_mut().layout(width, height, measure);
+                    match laid_out {
+                        Ok(scene) => Some(scene),
+                        Err(error) => {
+                            self.dirty.set(true);
+                            self.cancel();
+                            self.state = "error";
+                            return Err(error);
+                        }
+                    }
+                }
+                None => None,
+            }
+        } else {
+            None
+        };
+        let next_wake = self.host.as_ref().and_then(DocumentHost::next_wake_ms);
+        Ok(
+            json!({"scene":scene,"runtime_state":self.state,"next_wake_ms":next_wake,"diagnostics":self.diagnostics}),
+        )
+    }
+}
+impl Drop for Browser {
+    fn drop(&mut self) {
+        self.cancel();
+    }
+}
+
+type Measure = unsafe extern "C" fn(*const c_char, f32, i32, f32, *mut f32, *mut f32);
+fn string(value: Json) -> *mut c_char {
+    CString::new(value.to_string())
+        .expect("JSON escapes zero bytes")
+        .into_raw()
+}
+unsafe fn input<'a>(value: *const c_char) -> Result<&'a str, String> {
+    if value.is_null() {
+        return Err("missing native string".into());
+    }
+    // SAFETY: the embedding supplies valid NUL-terminated UTF-8 for the call.
+    unsafe { CStr::from_ptr(value) }
+        .to_str()
+        .map_err(|_| "native text is not UTF-8".into())
+}
+unsafe fn browser<'a>(handle: *mut c_void) -> Option<&'a mut Browser> {
+    // SAFETY: handles originate in mantle_create and are used exclusively on one thread.
+    unsafe { handle.cast::<Browser>().as_mut() }
+}
+fn result(browser: &mut Browser, outcome: Result<(), String>) -> i32 {
+    match outcome {
+        Ok(()) => 1,
+        Err(error) => {
+            browser.diagnostic(error);
+            0
+        }
+    }
+}
+
+/// Allocate a native document owner. Calls on it must be serialized on one thread.
+#[unsafe(no_mangle)]
+pub extern "C" fn mantle_create() -> *mut c_void {
+    Box::into_raw(Box::new(Browser::new())).cast()
+}
+/// Cancel immediately when navigation begins, before an asynchronous replacement load.
+/// # Safety
+/// Handle must be live and exclusively accessible on its native owner thread.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_cancel(handle: *mut c_void) {
+    if let Some(browser) = unsafe { browser(handle) } {
+        browser.abandon();
+    }
+}
+/// # Safety
+/// Handle must be live, exclusively owned, and returned by mantle_create; destroy once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_destroy(handle: *mut c_void) {
+    if !handle.is_null() {
+        drop(unsafe { Box::from_raw(handle.cast::<Browser>()) });
+    }
+}
+/// # Safety
+/// Handle must be live and exclusive; input strings must remain NUL-terminated and valid for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_open(
+    handle: *mut c_void,
+    url: *const c_char,
+    html: *const c_char,
+) -> *mut c_char {
+    let Some(browser) = (unsafe { browser(handle) }) else {
+        return string(json!({"error":"invalid native handle"}));
+    };
+    let output = catch_unwind(AssertUnwindSafe(|| unsafe {
+        browser.open(input(url)?, input(html)?)
+    }));
+    match output {
+        Ok(Ok(value)) => string(value),
+        Ok(Err(error)) => {
+            browser.diagnostic(&error);
+            string(json!({"error":error,"resources":[],"generation":browser.generation}))
+        }
+        Err(_) => {
+            browser.cancel();
+            browser.state = "error";
+            string(json!({"error":"native document processing failed"}))
+        }
+    }
+}
+/// # Safety
+/// Handle and CSS string must be valid and exclusively accessible for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_add_style(handle: *mut c_void, css: *const c_char) -> i32 {
+    unsafe { mantle_add_style_for(handle, std::ptr::null(), css) }
+}
+/// # Safety
+/// Handle and supplied NUL-terminated strings must be live and exclusive for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_add_style_for(
+    handle: *mut c_void,
+    url: *const c_char,
+    css: *const c_char,
+) -> i32 {
+    let Some(browser) = (unsafe { browser(handle) }) else {
+        return 0;
+    };
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let url = if url.is_null() {
+            None
+        } else {
+            Some(unsafe { input(url) }?)
+        };
+        browser.style(url, unsafe { input(css) }?)
+    }))
+    .unwrap_or_else(|_| Err("native style processing failed".into()));
+    result(browser, outcome)
+}
+/// # Safety
+/// Handle and source string must be live and exclusively accessible for the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_set_script(handle: *mut c_void, source: *const c_char) -> i32 {
+    let Some(browser) = (unsafe { browser(handle) }) else {
+        return 0;
+    };
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        browser.script(unsafe { input(source) }?)
+    }))
+    .unwrap_or_else(|_| Err("native script processing failed".into()));
+    result(browser, outcome)
+}
+/// # Safety
+/// Handle and all strings must be live and exclusive; node must come from the current scene.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_event(
+    handle: *mut c_void,
+    node: u64,
+    kind: *const c_char,
+    value: *const c_char,
+    key: *const c_char,
+) -> i32 {
+    let Some(browser) = (unsafe { browser(handle) }) else {
+        return 0;
+    };
+    let outcome = catch_unwind(AssertUnwindSafe(|| unsafe {
+        browser.event(node, input(kind)?, input(value)?, input(key)?)
+    }))
+    .unwrap_or_else(|_| Err("native input processing failed".into()));
+    result(browser, outcome)
+}
+/// # Safety
+/// Handle must be live/exclusive. Callback may measure text but must not re-enter this handle.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_frame(
+    handle: *mut c_void,
+    width: f32,
+    height: f32,
+    measure: Option<Measure>,
+) -> *mut c_char {
+    let Some(browser) = (unsafe { browser(handle) }) else {
+        return string(json!({"error":"invalid native handle"}));
+    };
+    let mut native_measure = |text: &str, size: f32, bold: bool, max_width: f32| {
+        if let Some(callback) = measure {
+            let text = CString::new(text.replace('\0', "�")).expect("zero bytes replaced");
+            let (mut w, mut h) = (0.0, 0.0);
+            unsafe {
+                callback(
+                    text.as_ptr(),
+                    size,
+                    i32::from(bold),
+                    max_width,
+                    &mut w,
+                    &mut h,
+                )
+            };
+            if w.is_finite() && h.is_finite() && w >= 0.0 && h >= 0.0 {
+                (w, h)
+            } else {
+                (0.0, size.max(1.0))
+            }
+        } else {
+            (
+                (text.chars().count() as f32 * size * 0.55).min(max_width.max(1.0)),
+                size * 1.3,
+            )
+        }
+    };
+    match catch_unwind(AssertUnwindSafe(|| {
+        browser.frame(width, height, &mut native_measure)
+    })) {
+        Ok(Ok(frame)) => string(frame),
+        Ok(Err(error)) => {
+            browser.diagnostic(&error);
+            string(
+                json!({"error":error,"runtime_state":"error","next_wake_ms":null,"diagnostics":browser.diagnostics}),
+            )
+        }
+        Err(_) => {
+            browser.cancel();
+            browser.state = "error";
+            string(json!({"error":"native frame processing failed","runtime_state":"error"}))
+        }
+    }
+}
+/// # Safety
+/// Handle and diagnostic string must be live and exclusive for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_error(handle: *mut c_void, message: *const c_char) {
+    if let (Some(browser), Ok(message)) = (unsafe { browser(handle) }, unsafe { input(message) }) {
+        browser.diagnostic(message);
+    }
+}
+/// # Safety
+/// Value must be a live pointer returned by this library; free exactly once.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_string_free(value: *mut c_char) {
+    if !value.is_null() {
+        drop(unsafe { CString::from_raw(value) });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const HTML: &str = include_str!("../../../fixtures/browser/counter/index.html");
+    const SCRIPT: &str = include_str!("../../../fixtures/browser/counter/app.rts");
+    fn frame(browser: &mut Browser) -> Json {
+        browser
+            .frame(800.0, 600.0, &mut |text, size, _, width| {
+                (
+                    (text.len() as f32 * size * 0.55).min(width.max(1.0)),
+                    size * 1.3,
+                )
+            })
+            .unwrap()
+    }
+    fn browser() -> Browser {
+        let mut browser = Browser::new();
+        browser
+            .open("mantle://fixture/counter/index.html", HTML)
+            .unwrap();
+        browser.script(SCRIPT).unwrap();
+        assert_eq!(frame(&mut browser)["runtime_state"], "waiting");
+        browser
+    }
+    fn text(frame: &Json, id: u64) -> String {
+        frame["scene"]["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id && item["kind"] == "text")
+            .unwrap()["text"]
+            .as_str()
+            .unwrap()
+            .into()
+    }
+    #[test]
+    fn document_script_updates_scene_and_does_not_redraw_when_idle() {
+        let mut browser = browser();
+        let inc = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("increment")
+            .unwrap();
+        let count = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("count")
+            .unwrap();
+        assert!(frame(&mut browser)["scene"].is_null());
+        browser.event(inc, "click", "", "").unwrap();
+        let updated = frame(&mut browser);
+        assert_eq!(updated["runtime_state"], "waiting");
+        assert_eq!(text(&updated, count), "1");
+        assert!(frame(&mut browser)["scene"].is_null());
+    }
+    #[test]
+    fn repeated_interactions_do_not_exhaust_completed_task_capacity() {
+        let mut browser = browser();
+        let inc = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("increment")
+            .unwrap();
+        let count = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("count")
+            .unwrap();
+        for value in 1..=2100 {
+            browser.event(inc, "click", "", "").unwrap();
+            let updated = frame(&mut browser);
+            assert_eq!(
+                updated["runtime_state"], "waiting",
+                "{:?}",
+                updated["diagnostics"]
+            );
+            assert_eq!(text(&updated, count), value.to_string());
+        }
+    }
+    #[test]
+    fn navigation_rejects_old_targets_and_cancels_pending_input() {
+        let mut browser = browser();
+        let old = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("increment")
+            .unwrap();
+        assert_eq!(browser.host.as_ref().unwrap().waiters.len(), 1);
+        browser
+            .open("mantle://fixture/counter/index.html", HTML)
+            .unwrap();
+        assert!(browser.event(old, "click", "", "").is_err());
+        assert!(browser.host.as_ref().unwrap().waiters.is_empty());
+        assert_ne!(
+            browser
+                .document
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .find("increment")
+                .unwrap(),
+            old
+        );
+    }
+    #[test]
+    fn form_input_is_typed_and_synchronized_with_document() {
+        let mut browser = Browser::new();
+        browser
+            .open(
+                "mantle://fixture/form/index.html",
+                include_str!("../../../fixtures/browser/form/index.html"),
+            )
+            .unwrap();
+        browser
+            .script(include_str!("../../../fixtures/browser/form/app.rts"))
+            .unwrap();
+        frame(&mut browser);
+        let name = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("name")
+            .unwrap();
+        let greeting = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("greeting")
+            .unwrap();
+        browser
+            .event(name, "input", "Reykjavík 東京 👋", "")
+            .unwrap();
+        let output = frame(&mut browser);
+        assert_eq!(text(&output, greeting), "Hello, Reykjavík 東京 👋");
+        assert_eq!(
+            browser
+                .document
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .get_value(name)
+                .unwrap(),
+            "Reykjavík 東京 👋"
+        );
+    }
+    #[test]
+    fn document_host_excludes_native_diagnostic_authority_and_bounds_work() {
+        let mut browser = Browser::new();
+        assert!(browser.open("http://example.com/", HTML).is_err());
+        browser.open("https://example.com/", HTML).unwrap();
+        assert!(browser.script("diagnostic.probeAdd(1,2);").is_err());
+        browser.script("while(true) {}").unwrap();
+        for _ in 0..30 {
+            if frame(&mut browser)["runtime_state"] == "error" {
+                break;
+            }
+        }
+        assert_eq!(browser.state, "error");
+        assert!(
+            browser
+                .diagnostics
+                .iter()
+                .any(|s| s.contains("fuel") || s.contains("time"))
+        );
+    }
+    #[test]
+    fn event_queue_and_text_are_bounded() {
+        let mut browser = Browser::new();
+        browser.open("https://example.com/", HTML).unwrap();
+        let node = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("increment")
+            .unwrap();
+        let host = browser.host.as_mut().unwrap();
+        assert!(
+            host.push_event(node, "input", &"x".repeat(MAX_TEXT + 1), "")
+                .is_err()
+        );
+        for _ in 0..MAX_EVENTS {
+            host.push_event(node, "click", "", "").unwrap();
+        }
+        assert!(host.push_event(node, "click", "", "").is_err());
+    }
+    #[test]
+    fn finished_scripts_and_static_inputs_do_not_restart_vm_or_fill_event_queue() {
+        let mut browser = Browser::new();
+        browser
+            .open(
+                "mantle://fixture/form/index.html",
+                include_str!("../../../fixtures/browser/form/index.html"),
+            )
+            .unwrap();
+        browser
+            .script("ui.setText(ui.find(\"greeting\"),\"Ready\");")
+            .unwrap();
+        assert_eq!(frame(&mut browser)["runtime_state"], "finished");
+        let input = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("name")
+            .unwrap();
+        for _ in 0..100 {
+            browser.event(input, "input", "Updated", "").unwrap();
+        }
+        assert_eq!(frame(&mut browser)["runtime_state"], "finished");
+        assert!(browser.diagnostics.is_empty());
+        assert!(browser.host.as_ref().unwrap().events.is_empty());
+    }
+    #[test]
+    fn navigation_start_cancels_before_replacement_arrives() {
+        let mut browser = browser();
+        let old = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("increment")
+            .unwrap();
+        browser.abandon();
+        assert!(browser.document.is_none());
+        assert!(browser.vm.is_none());
+        assert!(browser.host.is_none());
+        assert!(browser.event(old, "click", "", "").is_err());
+    }
+    #[test]
+    fn rejected_input_does_not_mutate_document() {
+        let mut browser = Browser::new();
+        browser
+            .open(
+                "mantle://fixture/form/index.html",
+                include_str!("../../../fixtures/browser/form/index.html"),
+            )
+            .unwrap();
+        let node = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("name")
+            .unwrap();
+        let host = browser.host.as_mut().unwrap();
+        for _ in 0..MAX_EVENTS {
+            host.push_event(node, "click", "", "").unwrap();
+        }
+        assert!(host.push_event(node, "input", "Rejected", "").is_err());
+        assert_eq!(host.document.borrow().get_value(node).unwrap(), "World");
+    }
+    #[test]
+    fn nul_ui_text_is_rejected_without_mutating_input() {
+        let mut browser = Browser::new();
+        browser
+            .open(
+                "mantle://fixture/form/index.html",
+                include_str!("../../../fixtures/browser/form/index.html"),
+            )
+            .unwrap();
+        let input = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("name")
+            .unwrap();
+        assert!(browser.event(input, "input", "prefix\0suffix", "").is_err());
+        assert_eq!(
+            browser
+                .document
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .get_value(input)
+                .unwrap(),
+            "World"
+        );
+        assert!(
+            browser
+                .host
+                .as_mut()
+                .unwrap()
+                .push_event(input, "input", "prefix\0suffix", "")
+                .is_err()
+        );
+        browser
+            .script("ui.setValue(ui.find(\"name\"), \"prefix\0suffix\");")
+            .unwrap();
+        assert_eq!(frame(&mut browser)["runtime_state"], "error");
+        assert_eq!(
+            browser
+                .document
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .get_value(input)
+                .unwrap(),
+            "World"
+        );
+    }
+    #[test]
+    fn ffi_json_allocation_and_invalid_inputs_are_safe_at_trusted_boundary() {
+        let handle = mantle_create();
+        let url = CString::new("mantle://fixture/counter/index.html").unwrap();
+        let html = CString::new(HTML).unwrap();
+        unsafe {
+            let response = mantle_open(handle, url.as_ptr(), html.as_ptr());
+            let json: Json =
+                serde_json::from_str(CStr::from_ptr(response).to_str().unwrap()).unwrap();
+            assert!(json["resources"].is_array());
+            mantle_string_free(response);
+            assert_eq!(mantle_set_script(handle, std::ptr::null()), 0);
+            let response = mantle_frame(handle, 800.0, 600.0, None);
+            let json: Json =
+                serde_json::from_str(CStr::from_ptr(response).to_str().unwrap()).unwrap();
+            assert!(json["scene"].is_object());
+            mantle_string_free(response);
+            mantle_destroy(handle);
+        }
+    }
+}

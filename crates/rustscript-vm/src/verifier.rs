@@ -97,7 +97,7 @@ pub fn verify(program: &Program) -> Result<(), VerificationError> {
         if host.params.len() > 1000 || !host.params.iter().chain([&host.result]).all(host_type) {
             return Err(error(
                 Span::default(),
-                "host signatures support only scalar values",
+                "host signatures support only scalar values and closed records",
             ));
         }
     }
@@ -108,7 +108,11 @@ pub fn verify(program: &Program) -> Result<(), VerificationError> {
 }
 
 pub(crate) fn host_type(ty: &Type) -> bool {
-    matches!(ty, Type::Number | Type::Boolean | Type::String | Type::Void)
+    match ty {
+        Type::Number | Type::Boolean | Type::String | Type::Void => true,
+        Type::Record(fields) => fields.iter().all(|(_, ty)| host_type(ty)),
+        _ => false,
+    }
 }
 
 fn verify_function(program: &Program, function: &Function) -> Result<(), VerificationError> {

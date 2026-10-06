@@ -51,12 +51,7 @@ pub(crate) fn lower(
             return Err(Diagnostic::new(Span::default(), "duplicate host function"));
         }
         for ty in host.params.iter().chain([&host.result]) {
-            if !matches!(ty, Type::Number | Type::Boolean | Type::String | Type::Void) {
-                return Err(Diagnostic::new(
-                    Span::default(),
-                    "host signatures support only scalar values",
-                ));
-            }
+            valid_host_type(ty, limits, &mut budget)?;
         }
         for ty in &host.params {
             valid_value_type(ty, Span::default())?;
@@ -145,6 +140,55 @@ pub(crate) fn lower(
         Diagnostic::new(e.span, format!("bytecode validation failed: {}", e.message))
     })?;
     Ok(program)
+}
+
+// Host metadata is supplied independently of source parsing. Bound it before
+// recursive value-type checks, cloning, equality, or lowering can traverse it.
+fn valid_host_type(
+    ty: &Type,
+    limits: CompileLimits,
+    budget: &mut Budget,
+) -> Result<(), Diagnostic> {
+    let mut pending = vec![(ty, 0usize)];
+    while let Some((ty, depth)) = pending.pop() {
+        budget.type_nodes = budget.type_nodes.saturating_add(1);
+        if depth > limits.max_nesting || budget.type_nodes > 100_000 {
+            return Err(Diagnostic::new(
+                Span::default(),
+                "host type complexity limit exceeded",
+            ));
+        }
+        match ty {
+            Type::Number | Type::Boolean | Type::String => {}
+            Type::Void if depth == 0 => {}
+            Type::Record(fields) => {
+                if fields.len() > 100_000 {
+                    return Err(Diagnostic::new(
+                        Span::default(),
+                        "host type complexity limit exceeded",
+                    ));
+                }
+                let mut previous: Option<&str> = None;
+                for (name, ty) in fields {
+                    if previous.is_some_and(|old| old >= name.as_str()) {
+                        return Err(Diagnostic::new(
+                            Span::default(),
+                            "host record fields must be unique and sorted",
+                        ));
+                    }
+                    previous = Some(name);
+                    pending.push((ty, depth + 1));
+                }
+            }
+            _ => {
+                return Err(Diagnostic::new(
+                    Span::default(),
+                    "host signatures support only scalar values and closed records",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn valid_return_type(ty: &Type, span: Span) -> Result<(), Diagnostic> {
