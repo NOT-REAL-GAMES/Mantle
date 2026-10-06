@@ -41,10 +41,28 @@ final class GPURenderer {
         let result = bytes.withUnsafeBufferPointer { mantle_renderer_upload(handle, id, UInt32(width), UInt32(height), kind, $0.baseAddress, $0.count) }
         if result != 0 { throw GPUFailure(message: string(mantle_renderer_error(handle))) }
     }
+    /// Flattened closed contours, four local CSS coordinates per line segment.
+    /// Kind 3 commands map their document rect to the local bounds in u0/v0/u1/v1.
+    func outlineBytes(segments: [Float]) throws -> Int {
+        let count = segments.withUnsafeBufferPointer {
+            mantle_renderer_outline_bytes($0.baseAddress, $0.count)
+        }
+        guard count > 0 else { throw GPUFailure(message: "Invalid glyph outline geometry or segment limit") }
+        return count
+    }
+    func uploadOutline(id: UInt64, segments: [Float]) throws {
+        let result = segments.withUnsafeBufferPointer {
+            mantle_renderer_upload_outline(handle, id, $0.baseAddress, $0.count)
+        }
+        if result != 0 { throw GPUFailure(message: string(mantle_renderer_error(handle))) }
+    }
     func remove(id: UInt64) { mantle_renderer_remove(handle, id) }
-    func render(_ commands: [MantleGpuCommand], viewport: CGRect, scale: CGFloat) throws -> Bool {
+    func render(_ commands: [MantleGpuCommand], viewport: CGRect, scale: CGFloat, skipUnchanged: Bool = false) throws -> Bool {
         let result = commands.withUnsafeBufferPointer {
-            mantle_renderer_render(handle, $0.baseAddress, $0.count, Float(viewport.width), Float(viewport.height), Float(scale), Float(viewport.minX), Float(viewport.minY))
+            if skipUnchanged {
+                return mantle_renderer_render_if_changed(handle, $0.baseAddress, $0.count, Float(viewport.width), Float(viewport.height), Float(scale), Float(viewport.minX), Float(viewport.minY))
+            }
+            return mantle_renderer_render(handle, $0.baseAddress, $0.count, Float(viewport.width), Float(viewport.height), Float(scale), Float(viewport.minX), Float(viewport.minY))
         }
         if result < 0 { throw GPUFailure(message: string(mantle_renderer_error(handle))) }
         return result == 0

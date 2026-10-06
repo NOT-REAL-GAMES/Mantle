@@ -61,6 +61,13 @@ such as `calc(100% - 2rem)` retain their containing-box percentage basis.
 See [programmable calculations](docs/CSS_CALC.md) and
 `mantle://fixture/calc/index.html` for syntax, execution limits and examples.
 
+[Spatial text](docs/SPATIAL_TEXT.md) adds numeric variable-font weights,
+`vrel`/`drel`/`erel` coordinate queries and typed relative lengths, with explicit
+layout feedback-loop rejection. Open `mantle://fixture/spatial/index.html` for
+thin-to-bold text, a clock-driven weight effect and editable variable text.
+`mantle://fixture/weight-stress/index.html` randomizes eleven weight stops every
+0.01 seconds (100 Hz) using a reproducible seed.
+
 ## Rendering
 
 All page pixels go through **wgpu 29.0.4 with the Metal backend**: boxes, borders,
@@ -68,8 +75,9 @@ PNGs, text, buttons, input selection, composition underlines and caret. The GPU
 surface is viewport-sized. Layout and Rustscript stay on the CPU; AppKit provides
 window chrome, scrolling, event routing, input methods and accessibility.
 
-CoreText shapes text using system fonts and rasterizes glyphs into bounded
-coverage/color atlases. Page controls are nonpainting responders, including a
+CoreText shapes text using system fonts. Stable glyphs use bounded coverage/color
+atlases; spatial weights use on-demand font outlines filled by the GPU.
+Page controls are nonpainting responders, including a
 custom `NSTextInputClient`; they do not put native control pixels above the GPU
 surface. Drawing responds to invalidation, and caret blinking does not advance
 the VM. Renderer failures are reported in the browser chrome.
@@ -80,6 +88,12 @@ characters. The proposed MSDF cache will prewarm available printable characters
 in U+0000–U+07FF, deduplicate glyphs, and fill additional shaped glyphs on demand.
 The `text-fill` fixture supplies the future filled-text acceptance cases.
 The installed application target is **64 MiB**.
+
+Open **Mantle → Settings…** (`⌘,`) to enable **Show FPS counter**. The saved
+setting shows a counter at the bottom center of the window. It measures submitted
+GPU page frames over the last second, falls to zero on idle pages, and does not
+request page redraws. It does not measure physical display presentation.
+
 See [STATUS.md](docs/STATUS.md) for measurements and separate offscreen GPU,
 visible-window and physical-interaction results.
 

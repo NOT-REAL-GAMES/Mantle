@@ -48,6 +48,63 @@ fn execute(program: &Program, limits: Limits) -> Result<RunResult, RuntimeError>
 }
 
 #[test]
+fn verified_images_share_only_code_and_preserve_per_invocation_limits() {
+    let source = program(function(
+        vec![Type::Void],
+        vec![void(0), Op::Return { src: 0 }],
+    ));
+    let verified = VerifiedProgram::new(source).unwrap();
+    let mut first = Vm::new_verified(&verified, Limits::default()).unwrap();
+    let mut second = Vm::new_verified(&verified, Limits::default()).unwrap();
+    let mut host = StandardHost::new();
+    for vm in [&mut first, &mut second] {
+        loop {
+            match vm.step(&mut host).unwrap() {
+                Step::Finished(result) => {
+                    assert_eq!(result.instructions, 2);
+                    break;
+                }
+                Step::Runnable => {}
+                Step::Waiting => panic!("pure invocation suspended"),
+            }
+        }
+    }
+    let mut limited = Vm::new_verified(
+        &verified,
+        Limits {
+            fuel: 1,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(limited.step(&mut host).is_err());
+    let malformed = program(function(vec![Type::Void], vec![Op::Return { src: 0 }]));
+    assert!(VerifiedProgram::new(malformed).is_err());
+    struct WrongHost;
+    impl Host for WrongHost {
+        fn signatures(&self) -> Vec<HostSignature> {
+            vec![]
+        }
+        fn call(
+            &mut self,
+            _: &HostSignature,
+            _: &[HostValue],
+            _: CompletionId,
+        ) -> Result<HostResult, String> {
+            Err("unexpected".into())
+        }
+    }
+    let mut mismatch = Vm::new_verified(&verified, Limits::default()).unwrap();
+    assert!(
+        mismatch
+            .step(&mut WrongHost)
+            .unwrap_err()
+            .message
+            .contains("host registration")
+    );
+}
+
+#[test]
 fn verifier_checks_control_flow_initialization() {
     let mut p = program(function(
         vec![Type::Boolean, Type::Number, Type::Void],

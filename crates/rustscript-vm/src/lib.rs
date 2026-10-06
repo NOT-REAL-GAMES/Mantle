@@ -8,7 +8,7 @@ mod verifier;
 
 pub use runtime::{
     CompletionId, Host, HostResult, HostValue, Limits, RunResult, RuntimeError, StandardHost, Step,
-    Vm, run,
+    VerifiedProgram, Vm, run,
 };
 pub use verifier::{VerificationError, verify};
 

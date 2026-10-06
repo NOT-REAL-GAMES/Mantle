@@ -42,6 +42,9 @@ pub struct Document {
     pub(crate) diagnostics: Vec<String>,
     pub(crate) rules: Vec<Rule>,
     pub(crate) calc_evaluator: Rc<RefCell<mantle_css_calc::CalcEvaluator>>,
+    pub(crate) viewport_references: BTreeMap<String, mantle_css_calc::RelativeRect>,
+    pub(crate) geometry_snapshot: Option<crate::geometry::GeometrySnapshot>,
+    pub(crate) spatial_budget: RefCell<crate::geometry::SpatialBudget>,
     sheets: Vec<Sheet>,
     resources: Vec<Resource>,
     inline_css_bytes: usize,
@@ -83,6 +86,9 @@ impl Document {
             diagnostics: sink.diagnostics.into_inner(),
             rules: vec![],
             calc_evaluator: Rc::new(RefCell::new(mantle_css_calc::CalcEvaluator::new())),
+            viewport_references: BTreeMap::new(),
+            geometry_snapshot: None,
+            spatial_budget: crate::geometry::budget(),
             sheets: vec![],
             resources: vec![],
             inline_css_bytes: 0,
@@ -132,7 +138,7 @@ impl Document {
     pub(crate) fn id(&self, index: usize) -> u64 {
         (self.generation << 14) | (index as u64 + 1)
     }
-    fn index(&self, id: u64) -> Result<usize, String> {
+    pub(crate) fn index(&self, id: u64) -> Result<usize, String> {
         if id >> 14 != self.generation {
             return Err("stale or foreign document node ID".into());
         }
@@ -220,6 +226,7 @@ impl Document {
             pending.extend(std::mem::take(&mut self.nodes[child].children));
         }
         self.nodes[index].text = value.into();
+        self.geometry_snapshot = None;
         Ok(())
     }
     pub fn set_class(&mut self, id: u64, value: &str) -> Result<(), String> {
@@ -229,6 +236,7 @@ impl Document {
         }
         self.check_mutation_size(value)?;
         self.nodes[index].attrs.insert("class".into(), value.into());
+        self.geometry_snapshot = None;
         Ok(())
     }
     pub fn set_value(&mut self, id: u64, value: &str) -> Result<(), String> {
@@ -238,6 +246,7 @@ impl Document {
             return Err("value is supported only for input type=text".into());
         }
         self.nodes[index].attrs.insert("value".into(), value.into());
+        self.geometry_snapshot = None;
         Ok(())
     }
     pub fn get_value(&self, id: u64) -> Result<String, String> {
@@ -322,6 +331,7 @@ impl Document {
             return Err("stylesheet rule limit 1024 exceeded".into());
         }
         self.rules = rules;
+        self.geometry_snapshot = None;
         for diagnostic in diagnostics {
             self.diagnose(diagnostic);
         }

@@ -81,6 +81,11 @@ pub enum HostResult {
 /// when an embedding multiplexes several VMs.
 pub trait Host {
     fn signatures(&self) -> Vec<HostSignature>;
+    /// Borrowing hosts can compare registrations without cloning metadata for
+    /// every short invocation. This remains a trusted embedding operation.
+    fn matches_signatures(&self, expected: &[HostSignature]) -> bool {
+        self.signatures() == expected
+    }
     fn call(
         &mut self,
         signature: &HostSignature,
@@ -353,6 +358,23 @@ pub enum Step {
 
 static NEXT_INVOCATION: AtomicU64 = AtomicU64::new(1);
 
+/// An immutable bytecode image whose verifier proof cannot be invalidated.
+/// Repeated pure invocations share code while retaining independent guest state.
+#[derive(Clone, Debug)]
+pub struct VerifiedProgram(Arc<Program>);
+impl VerifiedProgram {
+    pub fn new(program: Program) -> Result<Self, crate::VerificationError> {
+        verify(&program)?;
+        Ok(Self(Arc::new(program)))
+    }
+}
+impl std::ops::Deref for VerifiedProgram {
+    type Target = Program;
+    fn deref(&self) -> &Program {
+        &self.0
+    }
+}
+
 pub struct Vm {
     program: Arc<Program>,
     limits: Limits,
@@ -387,6 +409,18 @@ impl Vm {
     }
     fn new_mode(program: &Program, limits: Limits, document: bool) -> Result<Self, RuntimeError> {
         verify(program).map_err(|e| error(e.span, e.message))?;
+        Self::from_verified(Arc::new(program.clone()), limits, document)
+    }
+    /// Start fresh state from a verified immutable image. Host signature matching
+    /// and every runtime resource limit still apply to each invocation.
+    pub fn new_verified(program: &VerifiedProgram, limits: Limits) -> Result<Self, RuntimeError> {
+        Self::from_verified(program.0.clone(), limits, false)
+    }
+    fn from_verified(
+        program: Arc<Program>,
+        limits: Limits,
+        document: bool,
+    ) -> Result<Self, RuntimeError> {
         if limits.quantum == 0 || limits.max_tasks == 0 {
             return Err(error(
                 Span::default(),
@@ -397,7 +431,7 @@ impl Vm {
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| error(Span::default(), "VM invocation identifiers exhausted"))?;
         let mut vm = Self {
-            program: Arc::new(program.clone()),
+            program,
             limits,
             heap: Heap::default(),
             tasks: Vec::new(),
@@ -419,7 +453,7 @@ impl Vm {
             quiescent: false,
             import_roots: Vec::new(),
         };
-        let frame = vm.frame(program.entry, &[], None, Span::default())?;
+        let frame = vm.frame(vm.program.entry, &[], None, Span::default())?;
         vm.tasks.push(Some(Task {
             frames: vec![frame],
             state: TaskState::Runnable,
@@ -771,7 +805,7 @@ impl Vm {
             return Err(error(Span::default(), "VM is stopped"));
         }
         if !self.host_checked {
-            if host.signatures() != self.program.hosts {
+            if !host.matches_signatures(&self.program.hosts) {
                 return Err(error(
                     Span::default(),
                     "host registration does not match program signatures",

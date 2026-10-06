@@ -41,6 +41,30 @@ impl Document {
         height: f32,
         measure: &mut crate::StyledTextMeasurer<'_>,
     ) -> Result<Scene, String> {
+        self.geometry_snapshot = None;
+        let (scene, needs_reference) = self.layout_pass(width, height, measure, None)?;
+        if !needs_reference {
+            return Ok(scene);
+        }
+        let reference = self
+            .geometry_snapshot
+            .take()
+            .expect("completed reference layout")
+            .geometry;
+        let (mut final_scene, _) = self.layout_pass(width, height, measure, Some(&reference))?;
+        final_scene.calc_statistics.evaluations += scene.calc_statistics.evaluations;
+        final_scene.calc_statistics.cache_hits += scene.calc_statistics.cache_hits;
+        final_scene.calc_statistics.errors += scene.calc_statistics.errors;
+        Ok(final_scene)
+    }
+
+    fn layout_pass(
+        &mut self,
+        width: f32,
+        height: f32,
+        measure: &mut crate::StyledTextMeasurer<'_>,
+        reference: Option<&mantle_css_calc::RelativeGeometry>,
+    ) -> Result<(Scene, bool), String> {
         if !width.is_finite()
             || !height.is_finite()
             || !(1.0..=16384.0).contains(&width)
@@ -49,15 +73,39 @@ impl Document {
             return Err("viewport dimensions must be finite and between 1 and 16384".into());
         }
         let evaluator = self.calc_evaluator.clone();
-        let calc = crate::calc::CalcPass::new(&evaluator);
-        let styles = css::compute(
+        let calc = crate::calc::CalcPass::new(&evaluator, reference);
+        let mut styles = css::compute(
             &self.nodes,
             &self.rules,
             width,
             height,
             &calc,
+            self.generation,
             &mut self.diagnostics,
         )?;
+        if calc.reject_feedback_loops(&self.nodes, &styles, self.generation) {
+            styles = css::compute(
+                &self.nodes,
+                &self.rules,
+                width,
+                height,
+                &calc,
+                self.generation,
+                &mut self.diagnostics,
+            )?;
+            if calc.reject_feedback_loops(&self.nodes, &styles, self.generation) {
+                calc.disable_relative_layout();
+                styles = css::compute(
+                    &self.nodes,
+                    &self.rules,
+                    width,
+                    height,
+                    &calc,
+                    self.generation,
+                    &mut self.diagnostics,
+                )?;
+            }
+        }
         let mut labels = HashMap::new();
         for (index, node) in self.nodes.iter().enumerate() {
             if node.alive
@@ -185,6 +233,8 @@ impl Document {
             let text_style = crate::TextStyle {
                 font_size: item.font_size,
                 bold: item.bold,
+                font_weight: item.font_weight,
+                font_variations: item.font_variations.clone(),
                 text_align: item.text_align.clone(),
                 direction: item.direction.clone(),
                 font_family: item.font_family.clone(),
@@ -221,16 +271,68 @@ impl Document {
         if !content_height.is_finite() || content_height > 10_000_000.0 {
             return Err("document layout exceeds coordinate limit".into());
         }
-        Ok(Scene {
-            title,
-            url: self.url.to_string(),
-            width,
-            height,
-            content_height,
-            items,
-            diagnostics: self.diagnostics.clone(),
-            calc_statistics: calc.statistics(),
-        })
+        let mut geometry = mantle_css_calc::RelativeGeometry::new(
+            mantle_css_calc::RelativeRect::new([0.0, 0.0, width, content_height])
+                .map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())?;
+        for (name, rect) in &self.viewport_references {
+            geometry
+                .insert_viewport(name, *rect)
+                .map_err(|error| error.to_string())?;
+        }
+        let mut snapshot_styles = HashMap::new();
+        for item in items.iter().filter(|item| item.kind != "text") {
+            let index = self.index(item.id)?;
+            geometry
+                .insert_element(
+                    item.id,
+                    self.nodes[index].attrs.get("id").map(String::as_str),
+                    mantle_css_calc::RelativeRect::new([item.x, item.y, item.width, item.height])
+                        .map_err(|error| error.to_string())?,
+                )
+                .map_err(|error| error.to_string())?;
+            snapshot_styles.insert(
+                item.id,
+                crate::geometry::SpatialStyle {
+                    font_size: styles[index].font_size,
+                    font_weight: styles[index].font_weight,
+                    spatial_weight: styles[index].spatial_weight.clone(),
+                },
+            );
+        }
+        let root_font = self
+            .nodes
+            .iter()
+            .position(|node| node.tag == "html")
+            .map_or(16.0, |index| styles[index].font_size);
+        let mut retained = std::collections::HashSet::new();
+        let retained_program_bytes = snapshot_styles
+            .values()
+            .filter_map(|style| style.spatial_weight.as_ref())
+            .filter(|program| retained.insert(std::sync::Arc::as_ptr(program) as usize))
+            .map(|program| program.charged_bytes())
+            .sum();
+        self.geometry_snapshot = Some(crate::geometry::GeometrySnapshot {
+            geometry,
+            styles: snapshot_styles,
+            root_font,
+            viewport: [width, height],
+            retained_program_bytes,
+        });
+        Ok((
+            Scene {
+                title,
+                url: self.url.to_string(),
+                width,
+                height,
+                content_height,
+                items,
+                diagnostics: self.diagnostics.clone(),
+                calc_statistics: calc.statistics(),
+            },
+            calc.needs_reference(),
+        ))
     }
     fn build_render(
         &mut self,
@@ -457,6 +559,13 @@ impl Document {
             radius: style.radius,
             font_size: style.font_size,
             bold: style.bold,
+            font_weight: style.font_weight,
+            font_variations: style.font_variations.clone(),
+            spatial_weight: style.spatial_weight.is_some(),
+            animated_weight: style
+                .spatial_weight
+                .as_ref()
+                .is_some_and(|program| program.uses_time()),
             text_align: style.text_align.clone(),
             direction: style.direction.clone(),
             font_family: style.font_family.clone(),

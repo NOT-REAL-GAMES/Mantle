@@ -6,6 +6,11 @@ adds functions, conditionals, loops, arrays, records, and recursion. These
 language features support general computation; each actual evaluation still
 has finite instruction, memory, stack, and time budgets.
 
+[Spatial text and relative geometry](SPATIAL_TEXT.md) extends this contract with
+`vrel`/`drel`/`erel`, typed relative lengths, a feedback-loop rejector, and pure
+clock/seeded-random inputs for font effects. Compiled bytecode is verified once
+and shared across fresh bounded invocations; guest state is never shared.
+
 The block form is a Mantle extension, not standard CSS. Standard arithmetic is
 guided by [CSS Values and Units Level 4](https://www.w3.org/TR/css-values-4/#calc-func),
 but this prototype does not implement the complete CSS math specification.

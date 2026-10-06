@@ -66,7 +66,7 @@ pub(crate) enum Expression {
     Field(Box<Expr>, String),
 }
 impl Expr {
-    fn new(kind: Expression, span: Span, limit: usize) -> Result<Self, Diagnostic> {
+    pub(crate) fn new(kind: Expression, span: Span, limit: usize) -> Result<Self, Diagnostic> {
         use Expression::*;
         let depth = 1 + match &kind {
             Literal(_) | Name(_) => 0,

@@ -41,6 +41,9 @@ pub(crate) struct Computed {
     pub radius: f32,
     pub font_size: f32,
     pub bold: bool,
+    pub font_weight: f32,
+    pub font_variations: Vec<crate::FontVariation>,
+    pub spatial_weight: Option<std::sync::Arc<mantle_css_calc::CalcProgram>>,
     pub text_align: String,
     pub direction: String,
     pub font_family: Vec<String>,
@@ -64,6 +67,8 @@ impl Computed {
         crate::TextStyle {
             font_size: self.font_size,
             bold: self.bold,
+            font_weight: self.font_weight,
+            font_variations: self.font_variations.clone(),
             text_align: self.text_align.clone(),
             direction: self.direction.clone(),
             font_family: self.font_family.clone(),
@@ -78,6 +83,7 @@ struct LengthContext<'a> {
     width: f32,
     height: f32,
     validating: bool,
+    node: u64,
     calc: Option<&'a CalcPass<'a>>,
 }
 impl Default for LengthContext<'_> {
@@ -88,6 +94,7 @@ impl Default for LengthContext<'_> {
             width: 800.0,
             height: 600.0,
             validating: false,
+            node: 0,
             calc: None,
         }
     }
@@ -107,6 +114,9 @@ impl Default for Computed {
             radius: 0.0,
             font_size: 16.0,
             bold: false,
+            font_weight: 400.0,
+            font_variations: vec![],
+            spatial_weight: None,
             text_align: "start".into(),
             direction: "ltr".into(),
             font_family: vec!["system-ui".into()],
@@ -359,6 +369,9 @@ fn cascade(
         // Invalid declarations are atomic, including shorthands and values that
         // exceed resource bounds after relative-unit resolution.
         let mut candidate = style.clone();
+        if let Some(calc) = context.calc {
+            calc.begin_declaration();
+        }
         if apply(
             &mut candidate,
             &declaration.name,
@@ -367,8 +380,12 @@ fn cascade(
             parent,
         ) {
             *style = candidate;
+            if let Some(calc) = context.calc {
+                calc.applied(context.node, &declaration.name, &declaration.value);
+            }
         } else if declaration.value.to_ascii_lowercase().contains("calc(")
             && let Some(calc) = context.calc
+            && !calc.deferred_declaration()
         {
             calc.diagnose(format!(
                 "CSS calc value is invalid for {}; previous value retained",
@@ -483,8 +500,10 @@ pub(crate) fn compute(
     width: f32,
     height: f32,
     calc: &CalcPass<'_>,
+    generation: u64,
     diagnostics: &mut Vec<String>,
 ) -> Result<Vec<Computed>, String> {
+    calc.begin_cascade();
     let mut styles: Vec<Computed> = vec![];
     let mut budget = 2_000_000usize;
     // Hash each class token only once per layout, borrowing the DOM attribute.
@@ -509,6 +528,13 @@ pub(crate) fn compute(
         if let Some(parent) = node.parent {
             style.font_size = styles[parent].font_size;
             style.bold = styles[parent].bold;
+            style.font_weight = styles[parent].font_weight;
+            style
+                .font_variations
+                .clone_from(&styles[parent].font_variations);
+            style
+                .spatial_weight
+                .clone_from(&styles[parent].spatial_weight);
             style.color = styles[parent].color;
             style.text_align.clone_from(&styles[parent].text_align);
             style.direction.clone_from(&styles[parent].direction);
@@ -532,10 +558,16 @@ pub(crate) fn compute(
                     _ => 18.0,
                 };
                 style.bold = true;
+                style.font_weight = 700.0;
+                style.spatial_weight = None;
                 style.layout.margin.top = length(16.0);
                 style.layout.margin.bottom = length(10.0);
             }
-            "strong" | "b" => style.bold = true,
+            "strong" | "b" => {
+                style.bold = true;
+                style.font_weight = 700.0;
+                style.spatial_weight = None;
+            }
             "small" => style.font_size *= 0.8,
             "button" => {
                 // Preserve the platform button presentation as a UA default;
@@ -598,6 +630,7 @@ pub(crate) fn compute(
                     width,
                     height,
                     validating: false,
+                    node: (generation << 14) | (index as u64 + 1),
                     calc: Some(calc),
                 };
                 for important in [false, true] {
@@ -710,6 +743,7 @@ fn calc_value(value: &str, context: LengthContext<'_>) -> Option<CalcValue> {
         context.root,
         context.width,
         context.height,
+        context.node,
     )
 }
 fn calc_coefficients(value: &str, context: LengthContext<'_>) -> Option<(f64, f64)> {
@@ -916,7 +950,14 @@ fn apply(
         };
         match name {
             "font-size" => style.font_size = inherited.font_size,
-            "font-weight" => style.bold = inherited.bold,
+            "font-weight" => {
+                style.bold = inherited.bold;
+                style.font_weight = inherited.font_weight;
+                style.spatial_weight.clone_from(&inherited.spatial_weight);
+            }
+            "font-variation-settings" => {
+                style.font_variations.clone_from(&inherited.font_variations)
+            }
             "text-align" => style.text_align.clone_from(&inherited.text_align),
             "direction" => style.direction.clone_from(&inherited.direction),
             "font-family" => style.font_family.clone_from(&inherited.font_family),
@@ -1028,24 +1069,56 @@ fn apply(
             };
         }
         "font-weight" => {
-            if is_calc(value) {
-                if context.validating {
-                    return true;
-                }
-                let weight = val!(scalar(value, context));
-                style.bold = match weight {
-                    400.0 => false,
-                    600.0 | 700.0 | 800.0 | 900.0 => true,
-                    _ => return false,
-                };
+            if is_calc(value) && context.validating {
                 return true;
             }
-            style.bold = match value {
-                "normal" | "400" => false,
-                "bold" | "600" | "700" | "800" | "900" => true,
-                _ => return false,
+            if is_calc(value) {
+                let program = val!(context.calc.and_then(|calc| calc.compile(value)));
+                if program.uses_geometry() || program.uses_time() {
+                    if program.kind() != mantle_css_calc::CalcKind::Number {
+                        return false;
+                    }
+                    if !context
+                        .calc
+                        .is_some_and(|calc| calc.retain_spatial(&program))
+                    {
+                        return false;
+                    }
+                    style.spatial_weight = Some(program);
+                    return true;
+                }
             }
+            let weight = match keyword.as_str() {
+                "normal" => 400.0,
+                "bold" => 700.0,
+                "bolder" => {
+                    if parent.font_weight < 350.0 {
+                        400.0
+                    } else if parent.font_weight < 550.0 {
+                        700.0
+                    } else {
+                        900.0
+                    }
+                }
+                "lighter" => {
+                    if parent.font_weight < 550.0 {
+                        100.0
+                    } else if parent.font_weight < 750.0 {
+                        400.0
+                    } else {
+                        700.0
+                    }
+                }
+                _ => val!(scalar(value, context)),
+            };
+            if !(1.0..=1000.0).contains(&weight) {
+                return false;
+            }
+            style.font_weight = weight;
+            style.bold = weight >= 600.0;
+            style.spatial_weight = None;
         }
+        "font-variation-settings" => style.font_variations = val!(font_variations(value)),
         "box-sizing" => {
             style.layout.box_sizing = match value {
                 "border-box" => BoxSizing::BorderBox,
@@ -1137,6 +1210,44 @@ fn apply(
         _ => return false,
     }
     true
+}
+
+fn font_variations(value: &str) -> Option<Vec<crate::FontVariation>> {
+    if value.eq_ignore_ascii_case("normal") {
+        return Some(vec![]);
+    }
+    let mut parser = Parser::new(value);
+    let mut values = vec![];
+    loop {
+        let tag = match parser.next().ok()? {
+            Token::QuotedString(tag)
+                if tag.len() == 4 && tag.bytes().all(|byte| (0x20..=0x7e).contains(&byte)) =>
+            {
+                tag.to_string()
+            }
+            _ => return None,
+        };
+        let value = match parser.next().ok()? {
+            Token::Number { value, .. } if value.is_finite() && value.abs() <= 100_000.0 => *value,
+            _ => return None,
+        };
+        if let Some(previous) = values
+            .iter_mut()
+            .find(|previous: &&mut crate::FontVariation| previous.tag == tag)
+        {
+            previous.value = value;
+        } else {
+            values.push(crate::FontVariation { tag, value });
+        }
+        if values.len() > 16 {
+            return None;
+        }
+        if parser.is_exhausted() {
+            break;
+        }
+        parser.expect_comma().ok()?;
+    }
+    Some(values)
 }
 
 #[cfg(test)]

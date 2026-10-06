@@ -10,6 +10,7 @@ final class GPUTextCache {
         case invalidGlyph
         case exhausted(String)
         case bitmap
+        case invalidWeights
 
         var errorDescription: String? {
             switch self {
@@ -17,15 +18,23 @@ final class GPUTextCache {
             case .invalidGlyph: return "Glyph dimensions exceed the bounded raster atlas"
             case .exhausted(let resource): return "GPU text resource limit exceeded: \(resource)"
             case .bitmap: return "Could not rasterize a CoreText glyph"
+            case .invalidWeights: return "Spatial font weight must return one finite value between1 and1000 per shaped cluster"
             }
         }
     }
 
     private final class FontIdentity: Hashable {
         let font: CTFont
-        init(_ font: CTFont) { self.font = font }
-        static func == (lhs: FontIdentity, rhs: FontIdentity) -> Bool { CFEqual(lhs.font, rhs.font) }
-        func hash(into hasher: inout Hasher) { hasher.combine(CFHash(font)) }
+        private let variationKey: [Double]
+        private let fontHash: CFHashCode
+        init(_ font: CTFont) {
+            self.font = font
+            fontHash = CFHash(font)
+            let values = (CTFontCopyVariation(font) as? [NSNumber: NSNumber]) ?? [:]
+            variationKey = values.keys.sorted { $0.uint32Value < $1.uint32Value }.flatMap { [Double($0.uint32Value), values[$0]!.doubleValue] }
+        }
+        static func == (lhs: FontIdentity, rhs: FontIdentity) -> Bool { CFEqual(lhs.font, rhs.font) && lhs.variationKey == rhs.variationKey }
+        func hash(into hasher: inout Hasher) { hasher.combine(fontHash); hasher.combine(variationKey) }
     }
     private struct GlyphKey: Hashable {
         let font: FontIdentity
@@ -45,6 +54,25 @@ final class GPUTextCache {
         let font: FontIdentity
         let glyph: CGGlyph
         let baseline: CGPoint
+        let cluster: Int
+        var sample: CGPoint
+        let advance: CGFloat
+    }
+    private struct OutlineKey: Hashable {
+        let font: FontIdentity
+        let glyph: CGGlyph
+        let scale: CGFloat
+        let weight: CGFloat?
+    }
+    private struct VariationKey: Hashable {
+        let font: FontIdentity
+        let weight: CGFloat
+    }
+    private struct OutlineGlyph {
+        let id: UInt64
+        let bounds: CGRect
+        let chargedBytes: Int
+        var lastUsed: UInt64
     }
     private struct ShapeKey: Hashable {
         let text: String
@@ -111,15 +139,32 @@ final class GPUTextCache {
     private var pageEvictions: UInt64 = 0
     private var shapeEvictions: UInt64 = 0
     private var uploads: UInt64 = 0
+    private let maximumOutlineBytes: Int
+    private var outlines: [OutlineKey: OutlineGlyph] = [:]
+    private var outlineBytes = 0
+    private var outlineUploads: UInt64 = 0
+    private var outlineCacheHits: UInt64 = 0
+    private var outlineCacheMisses: UInt64 = 0
+    private var outlineEvictions: UInt64 = 0
+    private var variedFonts: [VariationKey: CTFont] = [:]
+    private var weightAxes: [FontIdentity: [PageFontAxis]] = [:]
+    private var fontVariationMs = 0.0
+    private var outlineFlattenMs = 0.0
+    private var outlineUploadMs = 0.0
+    private var sampledClusters = 0
+    private var nonvariableGlyphs = 0
+    private var nonvariableFonts = Set<String>()
 
     /// Smaller limits/page extents are useful for exercising eviction in native
     /// readback tests. Production pages start at 1024 for coverage and 256 for
     /// color glyphs, within the fixed 16 MiB / 4 MiB defaults.
     init(renderer: GPURenderer, maximumTextureBytes: Int = 16 * 1_048_576,
-         maximumShapeBytes: Int = 4 * 1_048_576, pageExtent: Int = 1024) {
+         maximumShapeBytes: Int = 4 * 1_048_576, pageExtent: Int = 1024,
+         maximumOutlineBytes: Int = 4 * 1_048_576) {
         self.renderer = renderer
         self.maximumTextureBytes = max(1, maximumTextureBytes)
         self.maximumShapeBytes = max(1, maximumShapeBytes)
+        self.maximumOutlineBytes = max(1, min(4 * 1_048_576, maximumOutlineBytes))
         defaultPageExtent = max(16, min(2048, pageExtent))
     }
 
@@ -129,7 +174,14 @@ final class GPUTextCache {
          "shapingChargedBytes": shapeBytes, "shapingEntries": shapes.count,
          "glyphCacheHits": cacheHits, "glyphCacheMisses": cacheMisses,
          "glyphPageEvictions": pageEvictions, "shapingEvictions": shapeEvictions,
-         "glyphPageUploads": uploads]
+         "glyphPageUploads": uploads,
+         "outlineBytes": outlineBytes, "outlineEntries": outlines.count,
+         "outlineUploads": outlineUploads, "outlineCacheHits": outlineCacheHits,
+         "outlineCacheMisses": outlineCacheMisses, "outlineEvictions": outlineEvictions,
+         "fontVariationMs": fontVariationMs,"outlineFlattenMs": outlineFlattenMs,"outlineUploadMs": outlineUploadMs,
+         "fontCaches": PageTextStyle.fontCacheStatistics,
+         "spatialClusters": sampledClusters,
+         "spatialUnvaryingGlyphs": nonvariableGlyphs, "spatialUnvaryingFonts": nonvariableFonts.sorted()]
     }
 
     /// Native self-test hook: exercises real GPU uploads with deliberately tiny
@@ -188,6 +240,8 @@ final class GPUTextCache {
                             "error": error.localizedDescription])
         }
         results.append(contentsOf: runTypographyGPUChecks(renderer: renderer))
+        results.append(contentsOf: runVariableGPUChecks(renderer: renderer))
+        results.append(contentsOf: runGradientStressChecks(renderer: renderer))
         return results
     }
 
@@ -264,10 +318,229 @@ final class GPUTextCache {
         return checks
     }
 
+    /// Variable outlines use the same GPU readback path as ordinary page text.
+    /// Their positions come from one reference shape and never feed layout.
+    private static func runVariableGPUChecks(renderer: GPURenderer) -> [[String: Any]] {
+        let cache = GPUTextCache(renderer: renderer)
+        let capture = FileManager.default.temporaryDirectory.appendingPathComponent("mantle-variable-\(UUID().uuidString).png")
+        defer { cache.reset(); try? FileManager.default.removeItem(at: capture) }
+        var checks: [[String: Any]] = []
+        let viewport = CGRect(x: 0, y: 0, width: 240, height: 90)
+        let style = PageTextStyle(size: 36, bold: false, families: ["system-ui"], weight: 400, spatialWeight: true)
+        func draw(weight: CGFloat, scale: CGFloat, text: String = "HHH") throws -> (ink: Int, points: [CGPoint], commands: [MantleGpuCommand]) {
+            cache.beginFrame(scale: scale)
+            var commands = [gpuCommand(rect: viewport, clip: viewport, color: [1,1,1,1])]
+            var points: [CGPoint] = []
+            try cache.append(text: text, font: style.font, rect: CGRect(x: 16, y: 18, width: 210, height: 55),
+                clip: viewport, color: [0,0,0,1], scale: scale, style: style, weightProvider: { samples in
+                    points = samples
+                    return samples.map { _ in weight }
+                }, commands: &commands)
+            try cache.endFrame()
+            _ = try renderer.render(commands, viewport: viewport, scale: scale)
+            try renderer.capturePNG(to: capture)
+            guard let bitmap = NSBitmapImageRep(data: try Data(contentsOf: capture)) else { throw CacheError.bitmap }
+            var ink = 0
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide {
+                    if let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), color.redComponent < 0.7 { ink += 1 }
+                }
+            }
+            return (ink,points,commands)
+        }
+        do {
+            for scale: CGFloat in [1,2] {
+                let light = try draw(weight: 150, scale: scale)
+                let heavy = try draw(weight: 850, scale: scale)
+                checks.append(["name": "variable_outline_gpu_weight_\(Int(scale))x", "passed": light.ink > 0 && heavy.ink > light.ink
+                    && light.points == heavy.points && heavy.commands.dropFirst().allSatisfy { $0.kind == 3 }
+                    && (cache.statistics["glyphAtlasBytes"] as? Int == 0), "lightInkPixels": light.ink, "heavyInkPixels": heavy.ink])
+                checks.append(["name": "variable_outline_frame_resources_\(Int(scale))x", "passed":
+                    (cache.statistics["outlineEntries"] as? Int ?? Int.max) <= 2 && (cache.statistics["outlineBytes"] as? Int ?? Int.max) <= 4 * 1_048_576])
+            }
+            cache.beginFrame(scale: 1)
+            var commands: [MantleGpuCommand] = []
+            var samples: [CGPoint] = []
+            var weights: [CGFloat] = []
+            try cache.append(text: "MMMM", font: style.font, rect: CGRect(x: 10, y: 10, width: 220, height: 60), clip: viewport,
+                color: [0,0,0,1], scale: 1, style: style, weightProvider: { points in
+                    samples = points; weights = points.enumerated().map { 100 + CGFloat($0.offset) * 250 }; return weights
+                }, commands: &commands)
+            try cache.endFrame(); _ = try renderer.render(commands, viewport: viewport, scale: 1)
+            checks.append(["name": "variable_outline_spatial_progression", "passed": samples.count == 4 && weights == [100,350,600,850]
+                && zip(samples,samples.dropFirst()).allSatisfy { $0.x < $1.x }
+                && commands.allSatisfy { $0.kind == 3 } && Set(commands.map(\.texture)).count == 4])
+            let multilingual = "office q\u{0307}\u{0323} العربية 🙂"
+            let reference = CTLineCreateWithAttributedString(NSAttributedString(string: multilingual, attributes: style.attributes))
+            let positioned = cache.positionedGlyphs(line: reference, baseline: CGPoint(x: 4,y: 45), sourceText: multilingual)
+            let markRange = (multilingual as NSString).range(of: "q\u{0307}\u{0323}")
+            let marks = positioned.filter { $0.cluster == markRange.location }
+            checks.append(["name": "variable_outline_reference_cluster_geometry", "passed": !marks.isEmpty && marks.allSatisfy { $0.sample == marks[0].sample }
+                && positioned.count == CTLineGetGlyphCount(reference) && positioned.allSatisfy { $0.baseline.x.isFinite && $0.baseline.y.isFinite }])
+            cache.beginFrame(scale: 1); commands.removeAll()
+            try cache.append(line: reference, baseline: CGPoint(x: 4,y: 45), clip: CGRect(x: 0,y: 0,width: 600,height: 90), color: [0,0,0,1],
+                scale: 1, sourceText: multilingual, weightProvider: { $0.map { _ in 650 } }, commands: &commands)
+            try cache.endFrame()
+            _ = try renderer.render(commands, viewport: CGRect(x: 0,y: 0,width: 600,height: 90), scale: 1)
+            checks.append(["name": "variable_outline_multilingual_color_emoji", "passed": commands.contains { $0.kind == 3 }
+                && commands.contains { $0.kind == 2 } && (cache.statistics["spatialClusters"] as? Int ?? 0) > 0])
+            cache.beginFrame(scale: 1); commands.removeAll()
+            let fixed = PageTextStyle(size: 24, bold: false, families: ["Times New Roman"], spatialWeight: true)
+            try cache.append(text: "Fixed", font: fixed.font, rect: viewport, clip: viewport, color: [0,0,0,1], scale: 1, style: fixed,
+                weightProvider: { $0.map { _ in 900 } }, commands: &commands)
+            checks.append(["name": "variable_outline_nonvariable_reference_fallback", "passed": commands.allSatisfy { $0.kind == 3 }
+                && (cache.statistics["spatialUnvaryingGlyphs"] as? Int ?? 0) > 0])
+            let bounded = GPUTextCache(renderer: renderer, maximumOutlineBytes: 16)
+            defer { bounded.reset() }
+            bounded.beginFrame(scale: 1)
+            var rejected = false
+            do { try bounded.append(text: "H", font: style.font, rect: viewport, clip: viewport, color: [0,0,0,1], scale: 1, style: style,
+                    weightProvider: { $0.map { _ in 600 } }, commands: &commands) }
+            catch CacheError.exhausted { rejected = true }
+            checks.append(["name": "variable_outline_memory_budget", "passed": rejected && (bounded.statistics["outlineBytes"] as? Int == 0)])
+            let existingGPUBytes = renderer.statistics["outline_buffer_bytes"] as? Int ?? 0
+            let lru = GPUTextCache(renderer: renderer, maximumOutlineBytes: 4096)
+            defer { lru.reset() }
+            var firstOutlineBytes = 0, lruBounded = true
+            for index in 0..<48 {
+                lru.beginFrame(scale: 1); commands.removeAll()
+                try lru.append(text: "H", font: style.font, rect: viewport, clip: viewport, color: [0,0,0,1], scale: 1, style: style,
+                    weightProvider: { $0.map { _ in 100 + CGFloat(index) * 16 } }, commands: &commands)
+                try lru.endFrame(); _ = try renderer.render(commands, viewport: viewport, scale: 1)
+                let bytes = lru.statistics["outlineBytes"] as? Int ?? Int.max
+                if index == 0 { firstOutlineBytes = bytes }
+                lruBounded = lruBounded && bytes <= 4096 && lru.statistics["glyphEntries"] as? Int == 0
+                    && (renderer.statistics["outline_buffer_bytes"] as? Int ?? -1) - existingGPUBytes == bytes
+            }
+            checks.append(["name": "variable_outline_lru_evicts_old_frames", "passed": lruBounded
+                && (lru.statistics["outlineEvictions"] as? UInt64 ?? 0) > 0, "statistics": lru.statistics])
+            let pinned = GPUTextCache(renderer: renderer, maximumOutlineBytes: max(1, firstOutlineBytes))
+            defer { pinned.reset() }
+            pinned.beginFrame(scale: 1); commands.removeAll()
+            var pinnedRejected = false
+            do {
+                try pinned.append(text: "HH", font: style.font, rect: viewport, clip: viewport, color: [0,0,0,1], scale: 1, style: style,
+                    weightProvider: { $0.enumerated().map { 100 + CGFloat($0.offset) * 500 } }, commands: &commands)
+            } catch CacheError.exhausted { pinnedRejected = true }
+            checks.append(["name": "variable_outline_lru_pins_current_frame", "passed": pinnedRejected
+                && (pinned.statistics["outlineEvictions"] as? UInt64 == 0)
+                && (pinned.statistics["outlineEntries"] as? Int == 1)])
+            let curve = CGMutablePath(); curve.move(to: .zero); curve.addCurve(to: CGPoint(x: 60,y: 0), control1: CGPoint(x: 0,y: 80), control2: CGPoint(x: 60,y: 80)); curve.closeSubpath()
+            let coarse = try flatten(path: curve,tolerance: 0.25), fine = try flatten(path: curve,tolerance: 0.125)
+            var segmentRejected = false
+            do { _ = try flatten(path: curve,tolerance: 0.125,maximumSegments: 1) }
+            catch CacheError.exhausted { segmentRejected = true }
+            checks.append(["name": "variable_outline_curve_tolerance_and_limit", "passed": fine.count >= coarse.count && fine.count <= 2048 * 4 && segmentRejected])
+        } catch { checks.append(["name": "variable_outline_gpu_checks", "passed": false, "error": error.localizedDescription]) }
+        return checks
+    }
+
+    /// GPU-only stress replay of eleven seeded stops at 100 updates/second.
+    /// Simulated timestamps keep this reproducible without sleeping. The browser
+    /// fixture independently verifies the real CSS/Rustscript clock integration.
+    static func runGradientStressChecks(renderer: GPURenderer) -> [[String: Any]] {
+        let cache = GPUTextCache(renderer: renderer)
+        let capture = FileManager.default.temporaryDirectory.appendingPathComponent("mantle-gradient-\(UUID().uuidString).png")
+        defer { cache.reset(); try? FileManager.default.removeItem(at: capture) }
+        let style = PageTextStyle(size: 36,bold: false,families: ["system-ui"],weight: 400,spatialWeight: true)
+        PageTextStyle.preloadDefaultAxes()
+        let font = style.font
+        let text = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+        let viewport = CGRect(x: 0,y: 0,width: 720,height: 90)
+        let rect = CGRect(x: 12,y: 14,width: 696,height: 60)
+        let input = GPUTextInput(frame: viewport)
+        input.style = style; input.updateValue(text); input.setSelection(NSRange(location: 13,length: 0))
+        let caret = input.caretRect
+        defer { input.shutdown() }
+        func random(seed: UInt32,tick: UInt32,stop: UInt32) -> CGFloat {
+            var bits = seed ^ (tick &* 0x9e3779b9) ^ (stop &* 0x85ebca6b)
+            bits ^= bits >> 16; bits = bits &* 0x7feb352d
+            bits ^= bits >> 15; bits = bits &* 0x846ca68b; bits ^= bits >> 16
+            return CGFloat(Double(bits) / 4_294_967_296)
+        }
+        func percentile(_ values: [Double],_ fraction: Double) -> Double {
+            let sorted = values.sorted()
+            return sorted[min(sorted.count - 1,Int((Double(sorted.count - 1) * fraction).rounded(.up)))]
+        }
+        var checks: [[String: Any]] = []
+        for (scale,count) in [(CGFloat(1),120),(CGFloat(2),120)] {
+            cache.reset()
+            var timings: [Double] = [], captures: [Int: Data] = [:], captureTimes: [Double] = []
+            var referencePoints: [CGPoint] = [], stable = true, bounded = true, allVectors = true, axesPreloaded = true
+            var maxOutlineBytes = 0, maxShapes = 0, maxEntries = 0, totalDrawCommands = 0
+            var ticks = Set<UInt32>()
+            var temporalBoundaries = true
+            let totalStart = ProcessInfo.processInfo.systemUptime
+            do {
+                for index in 0..<count {
+                    let seconds = index < 4 ? [0.0,0.0099,0.01,0.0101][index] : Double(index - 2) * 0.01 + 0.0001
+                    let tick = UInt32(floor(seconds * 100)); ticks.insert(tick)
+                    temporalBoundaries = temporalBoundaries && tick == UInt32(index < 4 ? index / 2 : index - 2)
+                    let stops = (0...10).map { 100 + 800 * random(seed: 7,tick: tick,stop: UInt32($0)) }
+                    let started = ProcessInfo.processInfo.systemUptime
+                    let enumerations = PageTextStyle.fontCacheStatistics["variationAxisEnumerations"]
+                    cache.beginFrame(scale: scale)
+                    var commands = [gpuCommand(rect: viewport,clip: viewport,color: [1,1,1,1])]
+                    var points: [CGPoint] = []
+                    try cache.append(text: text,font: font,rect: rect,clip: viewport,color: [0,0,0,1],scale: scale,style: style,
+                        weightProvider: { samples in
+                            points = samples
+                            return samples.map { point in
+                                let progress = min(1,max(0,(point.x-rect.minX)/rect.width)) * 10
+                                let lower = min(9,Int(floor(progress)))
+                                let fraction = progress-CGFloat(lower)
+                                return stops[lower] * (1-fraction) + stops[lower+1] * fraction
+                            }
+                        },commands: &commands)
+                    try cache.endFrame()
+                    axesPreloaded = axesPreloaded && PageTextStyle.fontCacheStatistics["variationAxisEnumerations"] == enumerations
+                    _ = try renderer.render(commands,viewport: viewport,scale: scale)
+                    timings.append((ProcessInfo.processInfo.systemUptime-started) * 1000)
+                    if index == 0 { referencePoints = points }
+                    stable = stable && points == referencePoints && input.caretRect == caret
+                    allVectors = allVectors && commands.dropFirst().allSatisfy { $0.kind == 3 }
+                    totalDrawCommands += commands.count-1
+                    let stats = cache.statistics
+                    let bytes = stats["outlineBytes"] as? Int ?? Int.max
+                    maxOutlineBytes = max(maxOutlineBytes,bytes)
+                    maxEntries = max(maxEntries,stats["outlineEntries"] as? Int ?? Int.max)
+                    maxShapes = max(maxShapes,stats["shapingChargedBytes"] as? Int ?? Int.max)
+                    bounded = bounded && bytes <= 4 * 1_048_576 && maxShapes <= 4 * 1_048_576
+                        && (stats["glyphAtlasBytes"] as? Int == 0) && (stats["glyphEntries"] as? Int == 0)
+                    if [0,1,2,3,count-1].contains(index) {
+                        let began = ProcessInfo.processInfo.systemUptime
+                        try renderer.capturePNG(to: capture)
+                        captures[index] = try Data(contentsOf: capture)
+                        captureTimes.append((ProcessInfo.processInfo.systemUptime-began) * 1000)
+                    }
+                }
+                let pixelsChanged = captures[0] != captures[2] && captures[0] != captures[count-1]
+                let intervalsStable = captures[0] == captures[1] && captures[2] == captures[3]
+                checks.append(["name": "spatial_gradient_stress_\(Int(scale))x", "passed": stable && bounded && allVectors && pixelsChanged && intervalsStable && axesPreloaded
+                    && referencePoints.count == 26 && temporalBoundaries && ticks.count == count - 2,
+                    "frames": count,"stops": 11,"updatesPerSecond": 100,"distinctTicks": ticks.count,
+                    "tenMillisecondTickBoundaries": temporalBoundaries,
+                    "glyphSamplesPerFrame": referencePoints.count,"drawCommands": totalDrawCommands,
+                    "referenceGeometryAndCaretStable": stable,"pixelsChangeAtBoundary": pixelsChanged,"pixelsStableWithinInterval": intervalsStable,
+                    "variationAxesPreloadedBeforeGPUFrames": axesPreloaded,
+                    "maximumOutlineBytes": maxOutlineBytes,"maximumOutlineEntries": maxEntries,"maximumShapingBytes": maxShapes,
+                    "rasterGlyphEntries": cache.statistics["glyphEntries"] ?? -1,
+                    "cpuFramePreparationAndSubmissionMs": ["minimum": timings.min()!,"median": percentile(timings,0.5),"p95": percentile(timings,0.95)],
+                    "captureAndGPUWaitMs": ["minimum": captureTimes.min()!,"median": percentile(captureTimes,0.5),"p95": percentile(captureTimes,0.95)],
+                    "totalCompletedSequenceMs": (ProcessInfo.processInfo.systemUptime-totalStart) * 1000,
+                    "finalTextStatistics": cache.statistics])
+            } catch { checks.append(["name": "spatial_gradient_stress_\(Int(scale))x", "passed": false,"error": error.localizedDescription]) }
+        }
+        return checks
+    }
+
     /// Call before constructing a frame's command list. Scale changes discard
     /// old rasterization; no previous-frame command list may then be resubmitted.
     func beginFrame(scale: CGFloat) {
         if let backingScale, backingScale != scale { reset() }
+        variedFonts.removeAll(keepingCapacity: true); weightAxes.removeAll(keepingCapacity: true)
+        fontVariationMs = 0; outlineFlattenMs = 0; outlineUploadMs = 0
+        sampledClusters = 0; nonvariableGlyphs = 0; nonvariableFonts.removeAll(keepingCapacity: true)
         backingScale = scale
         frame &+= 1
     }
@@ -284,7 +557,15 @@ final class GPUTextCache {
         }
     }
 
+    private func clearOutlines() {
+        for outline in outlines.values { renderer.remove(id: outline.id) }
+        outlines.removeAll(keepingCapacity: true)
+        outlineBytes = 0
+    }
+
     func reset() {
+        clearOutlines()
+        variedFonts.removeAll(keepingCapacity: false); weightAxes.removeAll(keepingCapacity: false)
         for page in pages { renderer.remove(id: page.id) }
         pages.removeAll(keepingCapacity: false)
         glyphs.removeAll(keepingCapacity: false)
@@ -298,6 +579,7 @@ final class GPUTextCache {
     /// matches the existing CoreText measurement and wrapping contract exactly.
     func append(text: String, font: NSFont, rect: CGRect, clip: CGRect,
                 color: [Double], scale: CGFloat, style: PageTextStyle? = nil,
+                weightProvider: (([CGPoint]) throws -> [CGFloat])? = nil,
                 commands: inout [MantleGpuCommand]) throws {
         let style = style ?? PageTextStyle(size: font.pointSize, bold: NSFontManager.shared.traits(of: font).contains(.boldFontMask))
         guard !text.isEmpty, rect.width > 0,
@@ -312,13 +594,14 @@ final class GPUTextCache {
         } else {
             var result: [PositionedGlyph] = []
             for positioned in style.positionedLines(text: text, size: rect.size, font: font) {
-                result.append(contentsOf: positionedGlyphs(line: positioned.line, baseline: positioned.baseline))
+                result.append(contentsOf: positionedGlyphs(line: positioned.line, baseline: positioned.baseline, sourceText: text))
             }
             // Only flattened glyph geometry is retained; frames, lines, and
             // attributed strings are released. Conservatively charge two array
             // capacities plus text keys, font identities, and dictionary storage.
             let charged = 512 + text.utf8.count * 2 + text.utf16.count * 2
                 + style.families.reduce(0) { $0 + $1.utf8.count * 2 }
+                + style.variations.reduce(0) { $0 + $1.tag.utf8.count * 2 + MemoryLayout<PageFontVariation>.stride * 2 }
                 + result.count * (MemoryLayout<PositionedGlyph>.stride * 2 + 96)
             guard charged <= maximumShapeBytes else { throw CacheError.exhausted("shaped text") }
             while shapeBytes + charged > maximumShapeBytes, let oldest = shapes.min(by: { $0.value.lastUsed < $1.value.lastUsed }) {
@@ -330,45 +613,238 @@ final class GPUTextCache {
             shapeBytes += charged
             positioned = result
         }
-        for glyph in positioned {
-            try append(glyph: glyph, offset: rect.origin, clip: clip, color: color, scale: scale, commands: &commands)
-        }
+        try append(positioned: positioned, offset: rect.origin, clip: clip, color: color, scale: scale,
+                   weightProvider: weightProvider, commands: &commands)
     }
 
     /// Single-line controls pass their CoreText line and its baseline in top-left
     /// page coordinates. Run positions are converted from CoreText's upward Y.
     func append(line: CTLine, baseline: CGPoint, clip: CGRect, color: [Double],
-                scale: CGFloat, commands: inout [MantleGpuCommand]) throws {
+                scale: CGFloat, sourceText: String? = nil,
+                weightProvider: (([CGPoint]) throws -> [CGFloat])? = nil,
+                commands: inout [MantleGpuCommand]) throws {
         try validate(scale: scale)
-        for glyph in positionedGlyphs(line: line, baseline: baseline) {
-            try append(glyph: glyph, offset: .zero, clip: clip, color: color, scale: scale, commands: &commands)
-        }
+        try append(positioned: positionedGlyphs(line: line, baseline: baseline, sourceText: sourceText), offset: .zero,
+                   clip: clip, color: color, scale: scale, weightProvider: weightProvider, commands: &commands)
     }
 
     private func validate(scale: CGFloat) throws {
         guard scale.isFinite, scale > 0, scale <= 8 else { throw CacheError.invalidScale }
     }
 
-    private func positionedGlyphs(line: CTLine, baseline: CGPoint) -> [PositionedGlyph] {
+    private func positionedGlyphs(line: CTLine, baseline: CGPoint, sourceText: String? = nil) -> [PositionedGlyph] {
+        PageTextStyle.preloadAxes(in: line)
         var result: [PositionedGlyph] = []
         result.reserveCapacity(CTLineGetGlyphCount(line))
+        let string = sourceText as NSString?
         for run in CTLineGetGlyphRuns(line) as! [CTRun] {
             let attributes = CTRunGetAttributes(run) as NSDictionary
-            // CoreText always supplies the actual resolved font in a shaped run,
-            // including fallback fonts. Do not substitute the requested font.
             guard let value = attributes[kCTFontAttributeName] else { continue }
             let identity = FontIdentity(value as! CTFont)
             let count = CTRunGetGlyphCount(run)
             var ids = [CGGlyph](repeating: 0, count: count)
             var positions = [CGPoint](repeating: .zero, count: count)
+            var indices = [CFIndex](repeating: 0, count: count)
+            var advances = [CGSize](repeating: .zero, count: count)
             CTRunGetGlyphs(run, CFRange(location: 0, length: 0), &ids)
             CTRunGetPositions(run, CFRange(location: 0, length: 0), &positions)
+            CTRunGetStringIndices(run, CFRange(location: 0, length: 0), &indices)
+            CTRunGetAdvances(run, CFRange(location: 0, length: 0), &advances)
             for index in 0..<count {
-                result.append(PositionedGlyph(font: identity, glyph: ids[index],
-                    baseline: CGPoint(x: baseline.x + positions[index].x, y: baseline.y - positions[index].y)))
+                let stringIndex = indices[index]
+                let cluster = string.flatMap { text in
+                    (stringIndex >= 0 && stringIndex < text.length) ? text.rangeOfComposedCharacterSequence(at: stringIndex).location : nil
+                } ?? stringIndex
+                let point = CGPoint(x: baseline.x + positions[index].x, y: baseline.y - positions[index].y)
+                result.append(PositionedGlyph(font: identity, glyph: ids[index], baseline: point,
+                    cluster: cluster, sample: point, advance: advances[index].width))
             }
         }
+        // Ligatures share their source index. Extended graphemes keep combining
+        // marks with their base even when CoreText emits separate font runs.
+        // For callers without source text, zero-advance marks share the closest
+        // preceding source cluster; editor callers should pass sourceText.
+        if string == nil {
+            let bases = result.filter { abs($0.advance) > 0.0001 }
+            result = result.map { glyph in
+                guard abs(glyph.advance) <= 0.0001,
+                      let base = bases.filter({ $0.cluster <= glyph.cluster }).max(by: { $0.cluster < $1.cluster }) else { return glyph }
+                return PositionedGlyph(font: glyph.font, glyph: glyph.glyph, baseline: glyph.baseline,
+                    cluster: base.cluster, sample: glyph.sample, advance: glyph.advance)
+            }
+        }
+        var ranges: [Int: (CGFloat, CGFloat, CGFloat)] = [:]
+        for glyph in result {
+            let low = min(glyph.baseline.x, glyph.baseline.x + glyph.advance)
+            let high = max(glyph.baseline.x, glyph.baseline.x + glyph.advance)
+            if let old = ranges[glyph.cluster] { ranges[glyph.cluster] = (min(old.0, low), max(old.1, high), old.2) }
+            else { ranges[glyph.cluster] = (low, high, glyph.baseline.y) }
+        }
+        for index in result.indices {
+            let range = ranges[result[index].cluster]!
+            result[index].sample = CGPoint(x: (range.0 + range.1) / 2, y: range.2)
+        }
         return result
+    }
+
+    private func append(positioned: [PositionedGlyph], offset: CGPoint, clip: CGRect, color: [Double], scale: CGFloat,
+                        weightProvider: (([CGPoint]) throws -> [CGFloat])?, commands: inout [MantleGpuCommand]) throws {
+        guard let weightProvider else {
+            for glyph in positioned { try append(glyph: glyph, offset: offset, clip: clip, color: color, scale: scale, commands: &commands) }
+            return
+        }
+        let visible = positioned.filter { glyph in
+            var id = glyph.glyph
+            let bounds = CTFontGetBoundingRectsForGlyphs(glyph.font.font, .horizontal, &id, nil, 1)
+            guard !bounds.isEmpty, !bounds.isNull else { return false }
+            let ink = CGRect(x: glyph.baseline.x + offset.x + bounds.minX, y: glyph.baseline.y + offset.y - bounds.maxY,
+                             width: bounds.width, height: bounds.height)
+            let allowance = CTFontGetSize(glyph.font.font) * 0.25 + 1 / scale
+            return ink.insetBy(dx: -allowance, dy: -allowance).intersects(clip)
+        }
+        var indices: [Int: Int] = [:]
+        var points: [CGPoint] = []
+        for glyph in visible where indices[glyph.cluster] == nil {
+            indices[glyph.cluster] = points.count
+            points.append(CGPoint(x: glyph.sample.x + offset.x, y: glyph.sample.y + offset.y))
+        }
+        guard !points.isEmpty else { return }
+        let weights = try weightProvider(points)
+        guard weights.count == points.count, weights.allSatisfy({ $0.isFinite && (1...1000).contains($0) }) else { throw CacheError.invalidWeights }
+        sampledClusters += weights.count
+        for glyph in visible {
+            if CTFontGetSymbolicTraits(glyph.font.font).contains(.traitColorGlyphs) {
+                try append(glyph: glyph, offset: offset, clip: clip, color: color, scale: scale, commands: &commands)
+                continue
+            }
+            let axes: [PageFontAxis]
+            if let cached = weightAxes[glyph.font] { axes = cached }
+            else {
+                axes = PageTextStyle.axes(of: glyph.font.font)
+                if weightAxes.count < 256 { weightAxes[glyph.font] = axes }
+            }
+            let hasWeight = axes.contains { $0.identifier == PageTextStyle.weightAxisID }
+            if !hasWeight {
+                nonvariableGlyphs += 1
+                if nonvariableFonts.count < 32 { nonvariableFonts.insert(CTFontCopyPostScriptName(glyph.font.font) as String) }
+            }
+            try appendOutline(font: glyph.font, weight: hasWeight ? weights[indices[glyph.cluster]!] : nil,
+                              glyph: glyph.glyph, baseline: CGPoint(x: glyph.baseline.x + offset.x, y: glyph.baseline.y + offset.y),
+                              clip: clip, color: color, scale: scale, commands: &commands)
+        }
+    }
+
+    private func appendOutline(font: FontIdentity, weight: CGFloat?, glyph: CGGlyph, baseline: CGPoint, clip: CGRect, color: [Double],
+                               scale: CGFloat, commands: inout [MantleGpuCommand]) throws {
+        let key = OutlineKey(font: font, glyph: glyph, scale: scale, weight: weight)
+        let entry: OutlineGlyph
+        if var cached = outlines[key] {
+            cached.lastUsed = frame; outlines[key] = cached; entry = cached
+            outlineCacheHits &+= 1
+        }
+        else {
+            outlineCacheMisses &+= 1
+            let fontStarted = ProcessInfo.processInfo.systemUptime
+            let varied: CTFont
+            if let weight {
+                let variationKey = VariationKey(font: font,weight: weight)
+                if let cached = variedFonts[variationKey] { varied = cached }
+                else {
+                    varied = PageTextStyle.variedFont(font.font,weight: weight,
+                        knownAxes: weightAxes[font] ?? PageTextStyle.axes(of: font.font))
+                    if variedFonts.count < 4096 { variedFonts[variationKey] = varied }
+                }
+            } else { varied = font.font }
+            guard let path = CTFontCreatePathForGlyph(varied, glyph, nil) else { throw CacheError.invalidGlyph }
+            fontVariationMs += (ProcessInfo.processInfo.systemUptime-fontStarted) * 1000
+            let bounds = path.boundingBoxOfPath
+            guard !bounds.isNull, !bounds.isEmpty else { return }
+            let local = CGRect(x: bounds.minX, y: -bounds.maxY, width: bounds.width, height: bounds.height).insetBy(dx: -1 / scale, dy: -1 / scale)
+            guard [local.minX,local.minY,local.width,local.height].allSatisfy({ $0.isFinite && abs($0) <= 100_000 }) else { throw CacheError.invalidGlyph }
+            let document = local.offsetBy(dx: baseline.x, dy: baseline.y)
+            guard document.intersects(clip) else { return }
+            let flattenStarted = ProcessInfo.processInfo.systemUptime
+            let segments = try Self.flatten(path: path, tolerance: 0.25 / scale)
+            outlineFlattenMs += (ProcessInfo.processInfo.systemUptime-flattenStarted) * 1000
+            guard !segments.isEmpty else { return }
+            let bytes = try renderer.outlineBytes(segments: segments)
+            guard bytes <= maximumOutlineBytes else { throw CacheError.exhausted("visible glyph outlines") }
+            while outlines.count >= 4096 || outlineBytes + bytes > maximumOutlineBytes {
+                guard let oldest = outlines.filter({ $0.value.lastUsed != frame }).min(by: { $0.value.lastUsed < $1.value.lastUsed }) else {
+                    throw CacheError.exhausted("pinned visible glyph outlines")
+                }
+                renderer.remove(id: oldest.value.id)
+                outlineBytes -= oldest.value.chargedBytes
+                outlines.removeValue(forKey: oldest.key); outlineEvictions &+= 1
+            }
+            let id = renderer.allocateTextureID()
+            let uploadStarted = ProcessInfo.processInfo.systemUptime
+            try renderer.uploadOutline(id: id, segments: segments)
+            outlineUploadMs += (ProcessInfo.processInfo.systemUptime-uploadStarted) * 1000
+            entry = OutlineGlyph(id: id, bounds: local, chargedBytes: bytes, lastUsed: frame)
+            outlines[key] = entry; outlineBytes += bytes; outlineUploads &+= 1
+        }
+        let bounds = entry.bounds.offsetBy(dx: baseline.x, dy: baseline.y)
+        guard bounds.intersects(clip) else { return }
+        var command = gpuCommand(rect: bounds, clip: clip, color: color, texture: entry.id, kind: 3)
+        command.u0 = Float(entry.bounds.minX); command.v0 = Float(entry.bounds.minY)
+        command.u1 = Float(entry.bounds.maxX); command.v1 = Float(entry.bounds.maxY)
+        commands.append(command)
+    }
+
+    /// Adaptively flatten outlines in logical pixels; the requested tolerance
+    /// bounds curve-to-segment deviation to one quarter of a physical pixel.
+    static func flatten(path: CGPath, tolerance: CGFloat, maximumSegments: Int = 2048) throws -> [Float] {
+        guard tolerance.isFinite, tolerance > 0, maximumSegments > 0, maximumSegments <= 2048 else { throw CacheError.invalidGlyph }
+        var output: [Float] = []
+        var current = CGPoint.zero, first = CGPoint.zero
+        var active = false
+        var failure: CacheError?
+        func distance(_ point: CGPoint, _ a: CGPoint, _ b: CGPoint) -> CGFloat {
+            let dx = b.x - a.x, dy = b.y - a.y
+            let squaredLength = dx * dx + dy * dy
+            guard squaredLength > 0.00000000000001 else { return hypot(point.x-a.x,point.y-a.y) }
+            let along = min(1, max(0, ((point.x-a.x) * dx + (point.y-a.y) * dy) / squaredLength))
+            return hypot(point.x-a.x-along * dx,point.y-a.y-along * dy)
+        }
+        func midpoint(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x+b.x)/2, y: (a.y+b.y)/2) }
+        func emit(_ a: CGPoint, _ b: CGPoint) {
+            guard failure == nil, a != b else { return }
+            guard [a.x,a.y,b.x,b.y].allSatisfy({ $0.isFinite && abs($0) <= 100_000 }) else { failure = .invalidGlyph; return }
+            guard output.count / 4 < maximumSegments else { failure = .exhausted("glyph outline segments"); return }
+            output.append(contentsOf: [Float(a.x),Float(-a.y),Float(b.x),Float(-b.y)])
+        }
+        func quadratic(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ depth: Int) {
+            guard failure == nil else { return }
+            if distance(b,a,c) <= tolerance { emit(a,c); return }
+            guard depth < 16 else { failure = .exhausted("outline subdivision depth"); return }
+            let ab=midpoint(a,b), bc=midpoint(b,c), center=midpoint(ab,bc)
+            quadratic(a,ab,center,depth+1); quadratic(center,bc,c,depth+1)
+        }
+        func cubic(_ a: CGPoint, _ b: CGPoint, _ c: CGPoint, _ d: CGPoint, _ depth: Int) {
+            guard failure == nil else { return }
+            if max(distance(b,a,d),distance(c,a,d)) <= tolerance { emit(a,d); return }
+            guard depth < 16 else { failure = .exhausted("outline subdivision depth"); return }
+            let ab=midpoint(a,b),bc=midpoint(b,c),cd=midpoint(c,d),abc=midpoint(ab,bc),bcd=midpoint(bc,cd),center=midpoint(abc,bcd)
+            cubic(a,ab,abc,center,depth+1); cubic(center,bcd,cd,d,depth+1)
+        }
+        path.applyWithBlock { pointer in
+            guard failure == nil else { return }
+            let element=pointer.pointee
+            switch element.type {
+            case .moveToPoint:
+                if active { emit(current,first) }
+                current=element.points[0]; first=current; active=true
+            case .addLineToPoint: emit(current,element.points[0]); current=element.points[0]
+            case .addQuadCurveToPoint: quadratic(current,element.points[0],element.points[1],0); current=element.points[1]
+            case .addCurveToPoint: cubic(current,element.points[0],element.points[1],element.points[2],0); current=element.points[2]
+            case .closeSubpath: emit(current,first); current=first; active=false
+            @unknown default: failure = .invalidGlyph
+            }
+        }
+        if active { emit(current,first) }
+        if let failure { throw failure }
+        return output
     }
 
     private func append(glyph: PositionedGlyph, offset: CGPoint, clip: CGRect, color: [Double],

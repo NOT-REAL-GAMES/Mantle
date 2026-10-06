@@ -2,6 +2,99 @@ use rustscript_compiler::{COMPUTED_RESULT_HOST, CompileLimits, compile_computed_
 use rustscript_vm::bytecode::{HostSignature, Type};
 use rustscript_vm::{CompletionId, Host, HostResult, HostValue, Limits, run};
 
+#[test]
+fn embedding_defaults_are_typed_ast_arguments_with_ordinary_budgets() {
+    use rustscript_compiler::compile_computed_with_defaults;
+    use rustscript_vm::bytecode::{Constant, Op};
+    let hosts = vec![HostSignature {
+        name: "relative".into(),
+        params: vec![Type::String],
+        result: Type::Number,
+        is_async: false,
+    }];
+    let defaults = vec![("relative".into(), vec![Constant::String(String::new())])];
+    for source in [
+        "return relative();",
+        "return relative('target');",
+        "let text = 'relative()'; /* relative() */ return relative();",
+    ] {
+        let program = compile_computed_with_defaults(
+            source,
+            hosts.clone(),
+            CompileLimits::default(),
+            &defaults,
+        )
+        .unwrap();
+        assert!(
+            program
+                .functions
+                .iter()
+                .flat_map(|f| &f.code)
+                .any(|i| matches!(&i.op,Op::HostCall {host:0,args,..} if args.len()==1))
+        );
+        rustscript_vm::verify(&program).unwrap();
+    }
+    for source in [
+        "return relative(1);",
+        "return relative('a','b');",
+        "let relative=3; return relative();",
+    ] {
+        assert!(
+            compile_computed_with_defaults(
+                source,
+                hosts.clone(),
+                CompileLimits::default(),
+                &defaults
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        compile_computed_with_defaults(
+            "return relative();",
+            hosts.clone(),
+            CompileLimits::default(),
+            &[("relative".into(), vec![Constant::Number(4.0)])]
+        )
+        .is_err()
+    );
+    assert!(
+        compile_computed_with_defaults(
+            "return relative();",
+            hosts,
+            CompileLimits {
+                max_registers: 3,
+                ..Default::default()
+            },
+            &defaults
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn repeated_large_host_defaults_cannot_expand_unbounded_before_lowering() {
+    use rustscript_compiler::compile_computed_with_defaults;
+    use rustscript_vm::bytecode::Constant;
+    let hosts = vec![HostSignature {
+        name: "relative".into(),
+        params: vec![Type::String],
+        result: Type::Number,
+        is_async: false,
+    }];
+    let error = compile_computed_with_defaults(
+        "let n=relative(); return relative();",
+        hosts,
+        CompileLimits {
+            max_source_bytes: 4096,
+            ..Default::default()
+        },
+        &[("relative".into(), vec![Constant::String("x".repeat(3000))])],
+    )
+    .unwrap_err();
+    assert!(error.message.contains("expanded host defaults"));
+}
+
 struct Capture {
     hosts: Vec<HostSignature>,
     result: Option<HostValue>,

@@ -20,7 +20,8 @@ behavior needed to use those basics together. It does not implement media querie
 | `direction` | Inherited `ltr`, `rtl`; determines logical start/end and paragraph direction | Horizontal text only; no vertical writing modes or `unicode-bidi` controls. |
 | `font-family` | First installed family from an ordered list; `system-ui`, `sans-serif`, `serif`, `monospace`, and installed font names, with platform glyph fallback | No `@font-face`, downloaded fonts, bundled font library, or per-character fallback through the author's remaining family list. Other generic families currently fall through to system fallback. Quoted generic names lose their quoted distinction: `"serif"` is treated as generic `serif`, not a literal installed family name. |
 | `font-size` | `px`, `%`, `em`, `rem`, `vw`, `vh`, `vmin`, `vmax`, and supported `calc()` results within the engine's size bounds | No keyword scale, `clamp()`, `ch`, or `ex`. |
-| `font-weight` | `normal`/`400`; `bold`/`600`/`700`/`800`/`900` | Two rendering weights, not the complete CSS numeric weight range. |
+| `font-weight` | `normal`/400, `bold`/700, finite numeric1–1000 and scalar calculations; spatial weight calculations | Real variable `wght` where present; nearest installed face for uniform static weights. Spatial effects preserve reference metrics and static fallback faces. |
+| `font-variation-settings` | `normal` or up to16 four-character axis tags and finite values | Resolved font axes clamp to supported ranges; no downloaded fonts. |
 | `line-height` | Inherited `normal`, nonnegative unitless multiplier, supported lengths, `%` | Unitless values scale with each child's font; lengths and percentages compute to an inherited length. No full inline line-box model. |
 | Text inheritance keywords | `inherit`, `initial`, `unset` for the six font/alignment/direction/line-height properties above | These keywords are not generally implemented for all CSS properties; `revert` and cascade layers are absent. |
 | Width/height, min/max dimensions | Existing length/percentage/auto forms plus `em`, `rem`, `vw`, `vh`, `vmin`, `vmax`, and supported `calc()` results | No intrinsic sizing keywords or general CSS math-function coverage. |
@@ -70,6 +71,10 @@ general whitespace/text-overflow controls remain outside this pass. Background
 images, gradients, and background-clipped text remain future GPU work. Ordinary
 websites can still render substantially differently even when every property
 name in one rule looks familiar.
+
+Mantle's `css.time()` font effect is separate from standard CSS animations.
+[SPATIAL_TEXT.md](SPATIAL_TEXT.md) specifies spatial text, relative coordinates
+and lengths, and the conservative feedback-loop rejector.
 
 Open `mantle://fixture/css-essentials/index.html` for the static acceptance page.
 It has no script: centered and right-aligned text, wrapped justification, RTL

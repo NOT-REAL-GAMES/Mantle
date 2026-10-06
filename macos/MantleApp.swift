@@ -18,6 +18,7 @@ private func sourceText(_ data: Data) -> String? {
 }
 
 struct PaintItem: Decodable {
+    struct Variation: Decodable { let tag: String; let value: Double }
     let id: UInt64
     let kind: String
     let x, y, width, height: Double
@@ -28,10 +29,14 @@ struct PaintItem: Decodable {
     let fontFamily: [String]
     let contentRect: [Double]
     let bold: Bool
+    let fontWeight: Double
+    let fontVariations: [Variation]
+    let spatialWeight, animatedWeight: Bool
     let clip: [Double]?
     let label: String?
     var textStyle: PageTextStyle {
-        PageTextStyle(size: fontSize, bold: bold, families: fontFamily, align: textAlign, direction: direction, lineHeight: lineHeight)
+        PageTextStyle(size: fontSize, bold: bold, families: fontFamily, align: textAlign, direction: direction, lineHeight: lineHeight,
+            weight: fontWeight, variations: fontVariations.map { PageFontVariation(tag: $0.tag, value: $0.value) }, spatialWeight: spatialWeight)
     }
     var rect: NSRect { NSRect(x: x, y: y, width: max(0, width), height: max(0, height)) }
     var textRect: NSRect {
@@ -58,6 +63,7 @@ private struct FrameResult: Decodable {
     let nextWakeMs: Double?
     let diagnostics: [String]
 }
+private struct SpatialResult: Decodable { let ok: Bool?; let pendingLayout: Bool?; let error: String?; let weights: [Double]?; let value: [String: Double]? }
 
 private func decoded<T: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?) -> T? {
     guard let pointer else { return nil }
@@ -86,8 +92,15 @@ private let measureStyledText: @convention(c) (UnsafePointer<CChar>?, UnsafePoin
     }
     let alignments = ["start", "end", "left", "right", "center", "justify"]
     let alignment = alignments.indices.contains(Int(raw.text_align)) ? alignments[Int(raw.text_align)] : "start"
+    let variations = (0..<min(16, raw.font_variation_count)).compactMap { index -> PageFontVariation? in
+        guard let axis = raw.font_variations?[index] else { return nil }
+        let bytes: [UInt8] = [24,16,8,0].map { UInt8(truncatingIfNeeded: axis.tag >> $0) }
+        guard let tag = String(bytes: bytes, encoding: .ascii) else { return nil }
+        return PageFontVariation(tag: tag, value: CGFloat(axis.value))
+    }
     let typography = PageTextStyle(size: CGFloat(raw.font_size), bold: raw.bold != 0, families: families,
-        align: alignment, direction: raw.direction == 1 ? "rtl" : "ltr", lineHeight: CGFloat(raw.line_height))
+        align: alignment, direction: raw.direction == 1 ? "rtl" : "ltr", lineHeight: CGFloat(raw.line_height),
+        weight: CGFloat(raw.font_weight), variations: variations)
     let measured = typography.measure(text: value, maxWidth: CGFloat(maxWidth))
     outWidth?.pointee = Float(measured.width)
     outHeight?.pointee = Float(measured.height)
@@ -171,12 +184,149 @@ private final class WindowContent: NSView {
         dirtyRect.fill()
     }
 }
+
+/// Fixed-size 10ms buckets count successful submissions in a rolling second.
+/// The counter observes rendering; its refresh timer never requests a frame.
+private struct SubmissionFPSMeter {
+    private struct Bucket { var tick: Int64 = -1; var count = 0 }
+    private var buckets = [Bucket](repeating: Bucket(), count: 100)
+    private func tick(_ seconds: Double) -> Int64? {
+        guard seconds.isFinite, seconds >= 0, seconds < Double(Int64.max) / 100 else { return nil }
+        return Int64(floor(seconds * 100))
+    }
+    mutating func record(at seconds: Double) {
+        guard let tick = tick(seconds) else { return }
+        let index = Int(tick % 100)
+        if buckets[index].tick != tick { buckets[index] = Bucket(tick: tick, count: 0) }
+        buckets[index].count += 1
+    }
+    func value(at seconds: Double) -> Int {
+        guard let tick = tick(seconds) else { return 0 }
+        return buckets.filter { $0.tick > tick - 100 && $0.tick <= tick }.reduce(0) { $0 + $1.count }
+    }
+}
+
+private final class FPSLabel: NSTextField {
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override var acceptsFirstResponder: Bool { false }
+}
+
+private final class FPSChromeCounter {
+    private static let preferenceKey = "showFPSCounter"
+    let label = FPSLabel(labelWithString: "0 FPS")
+    private let defaults: UserDefaults
+    private let clock: () -> Double
+    private var meter = SubmissionFPSMeter()
+    private var timer: Timer?
+    private var fullStatusWidth: NSLayoutConstraint?
+    private var compactStatusWidth: NSLayoutConstraint?
+    private(set) var enabled: Bool
+
+    init(defaults: UserDefaults = .standard, clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }) {
+        self.defaults = defaults; self.clock = clock
+        enabled = defaults.bool(forKey: Self.preferenceKey)
+        label.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+        label.textColor = .secondaryLabelColor
+        label.alignment = .center
+        label.isSelectable = false
+        label.toolTip = "Successful GPU submissions during the last second; this can differ from frames presented by the display."
+        label.setAccessibilityLabel("GPU frames per second")
+        applyVisibility()
+    }
+    deinit { timer?.invalidate() }
+
+    func install(in content: NSView, status: NSTextField) {
+        label.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.centerXAnchor.constraint(equalTo: content.centerXAnchor),
+            label.bottomAnchor.constraint(equalTo: status.bottomAnchor),
+            label.heightAnchor.constraint(equalTo: status.heightAnchor),
+            label.widthAnchor.constraint(equalToConstant: 96),
+        ])
+        fullStatusWidth = status.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12)
+        compactStatusWidth = status.trailingAnchor.constraint(equalTo: label.leadingAnchor, constant: -8)
+        applyVisibility()
+    }
+    func setEnabled(_ value: Bool) {
+        enabled = value
+        defaults.set(value, forKey: Self.preferenceKey)
+        meter = SubmissionFPSMeter()
+        applyVisibility()
+    }
+    func recordSubmission() { if enabled { meter.record(at: clock()) } }
+    private func applyVisibility() {
+        timer?.invalidate(); timer = nil
+        label.isHidden = !enabled
+        fullStatusWidth?.isActive = false; compactStatusWidth?.isActive = false
+        (enabled ? compactStatusWidth : fullStatusWidth)?.isActive = true
+        refresh()
+        if enabled {
+            let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in self?.refresh() }
+            self.timer = timer
+            RunLoop.main.add(timer, forMode: .common)
+        }
+    }
+    private func refresh() {
+        let text = "\(enabled ? meter.value(at: clock()) : 0) FPS"
+        if label.stringValue != text { label.stringValue = text }
+    }
+
+    static func runChecks() -> [[String: Any]] {
+        var results: [[String: Any]] = []
+        func check(_ name: String, _ value: Bool) { results.append(["name": name, "passed": value]) }
+        var meter = SubmissionFPSMeter()
+        meter.record(at: 0.1); meter.record(at: 0.8)
+        check("fps_meter_rolling_submissions_and_idle", meter.value(at: 0.9) == 2 && meter.value(at: 1.2) == 1 && meter.value(at: 1.81) == 0)
+        let suite = "Mantle.FPS.SelfTest.\(UUID().uuidString)"
+        guard let defaults = UserDefaults(suiteName: suite) else { return results + [["name": "fps_isolated_preferences", "passed": false]] }
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var seconds = 10.0
+        let counter = FPSChromeCounter(defaults: defaults, clock: { seconds })
+        check("fps_default_disabled_without_timer", !counter.enabled && counter.label.isHidden && counter.timer == nil)
+        let content = NSView(frame: CGRect(x: 0, y: 0, width: 480, height: 24))
+        let testWindow = NSWindow(contentRect: content.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        testWindow.isReleasedWhenClosed = false
+        testWindow.contentView = content
+        defer { testWindow.close() }
+        let status = NSTextField(labelWithString: String(repeating: "Long diagnostic ", count: 40))
+        status.lineBreakMode = .byTruncatingTail
+        status.translatesAutoresizingMaskIntoConstraints = false
+        content.addSubview(status)
+        NSLayoutConstraint.activate([
+            content.widthAnchor.constraint(equalToConstant: 480),
+            content.heightAnchor.constraint(equalToConstant: 24),
+            status.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12),
+            status.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -5),
+            status.heightAnchor.constraint(equalToConstant: 16),
+        ])
+        counter.install(in: content, status: status)
+        counter.setEnabled(true)
+        counter.recordSubmission(); counter.recordSubmission(); counter.refresh()
+        content.layoutSubtreeIfNeeded()
+        check("fps_enabled_counts_paints_and_reserves_center", counter.label.stringValue == "2 FPS" && counter.timer?.isValid == true
+            && abs(counter.label.frame.midX - content.bounds.midX) < 0.1
+            && status.alignmentRect(forFrame: status.frame).maxX + 7.9 <= counter.label.alignmentRect(forFrame: counter.label.frame).minX
+            && status.frame.maxX <= counter.label.frame.minX && counter.label.hitTest(.zero) == nil)
+        seconds = 11.01; counter.refresh()
+        check("fps_idle_refresh_counts_no_extra_frames", counter.label.stringValue == "0 FPS")
+        let reopened = FPSChromeCounter(defaults: defaults, clock: { seconds })
+        check("fps_preference_survives_reopen", reopened.enabled && !reopened.label.isHidden)
+        reopened.setEnabled(false)
+        counter.setEnabled(false); content.layoutSubtreeIfNeeded()
+        check("fps_disabled_stops_timer_and_restores_status_width", counter.timer == nil && counter.label.isHidden
+            && abs(status.alignmentRect(forFrame: status.frame).maxX - (content.bounds.maxX - 12)) < 0.1 && !defaults.bool(forKey: preferenceKey))
+        return results
+    }
+}
+
 final class Browser: NSObject, NSWindowDelegate {
     let window: NSWindow
     let address = NSTextField()
     let status = NSTextField(labelWithString: "")
     let canvas = Canvas()
     let scroll = NSScrollView()
+    private let fpsCounter = FPSChromeCounter()
     private let back = NSButton(title: "←", target: nil, action: nil)
     private let forward = NSButton(title: "→", target: nil, action: nil)
     private let reload = NSButton(title: "↻", target: nil, action: nil)
@@ -193,6 +343,7 @@ final class Browser: NSObject, NSWindowDelegate {
     private var loading = false
     private var documentURL: URL?
     private var runtimeState = "finished"
+    private var runtimeDiagnostics: [String] = []
     private var documentReady = false
     private var renderedGeneration: UInt64 = 0
     private var frameCount = 0
@@ -205,6 +356,7 @@ final class Browser: NSObject, NSWindowDelegate {
     private var tests: [[String: Any]] = []
 
     override init() {
+        PageTextStyle.preloadDefaultAxes()
         guard let engine = mantle_create() else { fatalError("Could not create Mantle runtime") }
         self.engine = engine
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1100, height: 780), styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
@@ -232,6 +384,35 @@ final class Browser: NSObject, NSWindowDelegate {
         }
     }
     deinit { activeFetch?.cancel(); wakeTimer?.invalidate(); mantle_destroy(engine) }
+
+    func beginSpatialFrame(viewport: CGRect, seconds: Double) throws -> Bool {
+        let rect = MantleGpuRect(x: Float(viewport.minX), y: Float(viewport.minY), width: Float(viewport.width), height: Float(viewport.height))
+        let result: SpatialResult? = decoded(mantle_spatial_begin(engine, rect, seconds))
+        if result?.pendingLayout == true {
+            scheduleFrame()
+            return false
+        }
+        guard result?.ok == true else {
+            throw GPUFailure(message: result?.error ?? "Relative geometry could not begin a paint frame")
+        }
+        return true
+    }
+    var spatialStatistics: [String: Double] { decoded(mantle_spatial_statistics(engine)) ?? [:] }
+    func spatialWeights(node: UInt64, points: [CGPoint]) throws -> [CGFloat] {
+        let samples = points.map { MantlePoint(x: Float($0.x), y: Float($0.y)) }
+        let result: SpatialResult? = samples.withUnsafeBufferPointer { decoded(mantle_spatial_weights(engine, node, $0.baseAddress, $0.count)) }
+        guard let weights = result?.weights, weights.count == points.count else {
+            throw GPUFailure(message: result?.error ?? "Spatial font-weight evaluation failed")
+        }
+        return weights.map { CGFloat($0) }
+    }
+    func relativeGeometry(space: String, target: String = "", node: UInt64 = 0, point: CGPoint) throws -> [String: Double] {
+        let result: SpatialResult? = space.withCString { space in target.withCString { target in
+            decoded(mantle_relative_query(engine, space, target, node, MantlePoint(x: Float(point.x), y: Float(point.y))))
+        } }
+        guard let value = result?.value else { throw GPUFailure(message: result?.error ?? "Relative geometry query failed") }
+        return value
+    }
 
     private func setupViews() {
         guard let content = window.contentView else { return }
@@ -269,11 +450,14 @@ final class Browser: NSObject, NSWindowDelegate {
         NSLayoutConstraint.activate([
             toolbar.topAnchor.constraint(equalTo: content.topAnchor), toolbar.leadingAnchor.constraint(equalTo: content.leadingAnchor), toolbar.trailingAnchor.constraint(equalTo: content.trailingAnchor), toolbar.heightAnchor.constraint(equalToConstant: 48),
             scroll.topAnchor.constraint(equalTo: toolbar.bottomAnchor), scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor), scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor), scroll.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -4),
-            status.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12), status.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12), status.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -5), status.heightAnchor.constraint(equalToConstant: 16),
+            status.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 12), status.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -5), status.heightAnchor.constraint(equalToConstant: 16),
             back.widthAnchor.constraint(equalToConstant: 30), forward.widthAnchor.constraint(equalToConstant: 30), reload.widthAnchor.constraint(equalToConstant: 30),
         ])
+        fpsCounter.install(in: content, status: status)
         updateHistoryButtons()
     }
+    var showFPSCounter: Bool { fpsCounter.enabled }
+    func setShowFPSCounter(_ enabled: Bool) { fpsCounter.setEnabled(enabled) }
     @objc private func addressEntered() {
         var text = address.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
         if !text.contains("://") { text = "https://" + text }
@@ -462,13 +646,13 @@ final class Browser: NSObject, NSWindowDelegate {
         }
         frameCount += 1
         runtimeState = result.runtimeState
+        runtimeDiagnostics = result.diagnostics
         if let scene = result.scene {
             canvas.install(scene, viewport: viewport)
             renderedGeneration = generation
             window.title = scene.title.isEmpty ? "Mantle" : "\(scene.title) — Mantle"
         }
-        if let diagnostic = canvas.lastError ?? result.diagnostics.last ?? canvas.scene?.diagnostics.last { status.stringValue = diagnostic }
-        else { status.stringValue = loading ? "Loading…" : "Ready" }
+        refreshStatus()
         if result.runtimeState == "runnable" { scheduleFrame() }
         else if result.runtimeState == "waiting", let delay = result.nextWakeMs {
             wakeTimer = Timer.scheduledTimer(withTimeInterval: max(0.001, delay / 1000), repeats: false) { [weak self] _ in self?.scheduleFrame() }
@@ -476,6 +660,8 @@ final class Browser: NSObject, NSWindowDelegate {
         if !loading, readyPaintMs == nil { canvas.invalidate() }
     }
     func didPaint() {
+        fpsCounter.recordSubmission()
+        refreshStatus()
         if firstPaintMs == nil, canvas.scene != nil {
             firstPaintUnixSeconds = Date().timeIntervalSince1970
             firstPaintMs = (ProcessInfo.processInfo.systemUptime - applicationEntryTime) * 1000
@@ -485,6 +671,9 @@ final class Browser: NSObject, NSWindowDelegate {
             readyPaintMs = (ProcessInfo.processInfo.systemUptime - applicationEntryTime) * 1000
         }
         triggerModesIfReady()
+    }
+    private func refreshStatus() {
+        status.stringValue = canvas.lastError ?? runtimeDiagnostics.last ?? canvas.scene?.diagnostics.last ?? (loading ? "Loading…" : "Ready")
     }
     private func triggerModesIfReady() {
         guard !loading, canvas.scene != nil, readyPaintMs != nil, runtimeState != "runnable" else { return }
@@ -530,6 +719,13 @@ final class Browser: NSObject, NSWindowDelegate {
         tests.append(["name": "source_rejects_nul_before_c_abi", "passed": sourceText(Data("console.log(1);\0invalid suffix".utf8)) == nil])
         tests.append(contentsOf: GPUTextInput.runSemanticChecks())
         tests.append(contentsOf: PageTextStyle.runChecks())
+        tests.append(contentsOf: Canvas.runAnimationVisibilityChecks())
+        let framesBeforeFPSChecks = frameCount
+        let submissionsBeforeFPSChecks = (canvas.statistics["renderer"] as? [String: Any])?["submissions"] as? Int
+        tests.append(contentsOf: FPSChromeCounter.runChecks())
+        tests.append(["name": "fps_settings_checks_do_not_advance_page_or_gpu", "passed": frameCount == framesBeforeFPSChecks
+            && submissionsBeforeFPSChecks != nil
+            && (canvas.statistics["renderer"] as? [String: Any])?["submissions"] as? Int == submissionsBeforeFPSChecks])
         let initial = canvas.scene?.items.map(\.text).filter { !$0.isEmpty } ?? []
         if let button = canvas.controls.values.compactMap({ $0 as? GPUActionControl }).first(where: { $0.title == "Add one" }) {
             button.performClick(nil)
@@ -558,11 +754,21 @@ final class Browser: NSObject, NSWindowDelegate {
         tests.append(["name": "native_input_accessibility_label", "passed": field.accessibilityLabel() == "Your name"])
         let identity = ObjectIdentifier(field)
         field.insertText("Mantle native input", replacementRange: NSRange(location: 0, length: field.stringValue.utf16.count))
+        let beforeDeferredPaint = frameCount
+        let paintedDirtyLayout = canvas.renderNow() // Intentionally race a repaint against the queued input layout.
+        tests.append(["name": "dirty_layout_repaint_is_deferred", "passed": !paintedDirtyLayout && canvas.lastError == nil && frameCount == beforeDeferredPaint])
+        do {
+            try canvas.capturePNG(to: reportDirectory().appendingPathComponent("unexpected-stale-capture.png"))
+            tests.append(["name": "dirty_layout_capture_rejected", "passed": false])
+        } catch {
+            tests.append(["name": "dirty_layout_capture_rejected", "passed": canvas.lastError == nil && frameCount == beforeDeferredPaint])
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
             guard let self else { return }
             let reused = self.canvas.controls.values.contains { ObjectIdentifier($0) == identity }
             self.tests.append(["name": "focused_input_reused", "passed": reused && field.isFocused])
             self.tests.append(["name": "native_input_updates_document", "passed": self.canvas.scene?.items.contains { $0.text == "Hello, Mantle native input" } == true])
+            self.tests.append(["name": "dirty_layout_message_clears_after_paint", "passed": !self.status.stringValue.contains("requires a current layout") && self.canvas.lastError == nil])
             field.doCommand(by: #selector(NSResponder.insertNewline(_:)))
             self.exportEvidence("form")
             if let clear = self.canvas.controls.values.compactMap({ $0 as? GPUActionControl }).first(where: { $0.title == "Clear name" }) { clear.performClick(nil) }
@@ -743,12 +949,131 @@ final class Browser: NSObject, NSWindowDelegate {
             scroll.contentView.scroll(to: .zero)
             scroll.reflectScrolledClipView(scroll.contentView)
             exportEvidence("calc-resized")
-            finishSelfTest()
+            testSpatialFixture()
         } else if attempt >= 50 {
             tests.append(["name": "calc_resize_recomputes_viewport", "passed": false]); finishSelfTest()
         } else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.waitUntilCalcResized(from: oldWidth, attempt: attempt + 1) }
         }
+    }
+    private func testSpatialFixture() {
+        navigate("mantle://fixture/spatial/index.html")
+        waitUntilReady { [weak self] in
+            guard let self, let scene = self.canvas.scene else { return }
+            let samples = scene.items.filter { $0.kind == "text" }
+            self.tests.append(["name": "spatial_fixture_no_diagnostics", "passed": scene.diagnostics.isEmpty, "diagnostics": scene.diagnostics])
+            self.tests.append(["name": "spatial_numeric_weight_and_effect_metadata", "passed": samples.contains { $0.fontWeight == 350 }
+                && samples.contains { $0.spatialWeight && !$0.animatedWeight } && samples.contains { $0.animatedWeight }])
+            let boxes = scene.items.filter { $0.kind == "box" }
+            self.tests.append(["name": "spatial_relative_lengths", "passed": boxes.contains { abs($0.width - 120) < 0.1 && $0.height == 24 }
+                && boxes.contains { abs($0.width - scene.width * 0.5) < 0.1 && $0.height == 24 }])
+            let directory = self.reportDirectory()
+            try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let frameCalls = self.frameCount
+            do {
+                for scale: CGFloat in [1,2] {
+                    try self.canvas.capturePNG(to: directory.appendingPathComponent("spatial-\(Int(scale))x.png"), scale: scale, effectTimeOverride: 0)
+                    self.tests.append(["name": "spatial_gpu_capture_\(Int(scale))x", "passed": true])
+                }
+                let first = directory.appendingPathComponent("spatial-time-zero.png")
+                let second = directory.appendingPathComponent("spatial-time-two.png")
+                try self.canvas.capturePNG(to: first, scale: 1, effectTimeOverride: 0)
+                try self.canvas.capturePNG(to: second, scale: 1, effectTimeOverride: 2)
+                let different = try Data(contentsOf: first) != Data(contentsOf: second)
+                let textStats = self.canvas.statistics["text"] as? [String: Any] ?? [:]
+                self.tests.append(["name": "spatial_clock_changes_gpu_pixels_without_vm_frame", "passed": different && self.frameCount == frameCalls
+                    && (textStats["outlineEntries"] as? Int ?? 0) > 0])
+                if let flow = samples.first(where: { $0.text == "Thin on the left. Bold on the right." }) {
+                    let rect = try self.relativeGeometry(space: "erel", node: flow.id, point: .zero)
+                    let midpoint = CGPoint(x: (rect["left"] ?? 0) + (rect["width"] ?? 0) / 2,
+                                           y: (rect["top"] ?? 0) + (rect["height"] ?? 0) / 2)
+                    let relative = try self.relativeGeometry(space: "erel", target: "flow", node: flow.id, point: midpoint)
+                    self.tests.append(["name": "spatial_native_query_self_and_identifier", "passed": relative["x"] == 0.5 && relative["y"] == 0.5])
+                    let weights = try self.spatialWeights(node: flow.id, points: [CGPoint(x: rect["left"]!, y: midpoint.y), CGPoint(x: rect["left"]! + rect["width"]!, y: midpoint.y)])
+                    self.tests.append(["name": "spatial_core_weights_reach_native", "passed": weights == [150,900]])
+                } else { self.tests.append(["name": "spatial_native_query_self_and_identifier", "passed": false]) }
+                for time in 0..<16 { self.canvas.renderNow(scaleOverride: 1, effectTimeOverride: Double(time) / 8) }
+                let finalStats = self.canvas.statistics["text"] as? [String: Any] ?? [:]
+                self.tests.append(["name": "spatial_intermediate_outlines_bounded", "passed": (finalStats["outlineBytes"] as? Int ?? Int.max) <= 4 * 1_048_576
+                    && (finalStats["glyphAtlasBytes"] as? Int ?? Int.max) <= 16 * 1_048_576 && self.canvas.lastError == nil])
+                self.scroll.contentView.scroll(to: CGPoint(x: 0, y: min(160, max(0, self.canvas.bounds.height - self.scroll.contentSize.height))))
+                self.scroll.reflectScrolledClipView(self.scroll.contentView)
+                self.canvas.renderNow(effectTimeOverride: 0)
+                let visible = self.scroll.contentView.bounds
+                let point = CGPoint(x: visible.midX, y: visible.midY)
+                let view = try self.relativeGeometry(space: "vrel", point: point)
+                let document = try self.relativeGeometry(space: "drel", point: point)
+                self.tests.append(["name": "spatial_scroll_query_coordinates", "passed": view["x"] == 0.5 && view["y"] == 0.5
+                    && document["height"] == scene.contentHeight && self.frameCount == frameCalls])
+                if let input = self.canvas.controls.values.compactMap({ $0 as? GPUTextInput }).first {
+                    self.scroll.contentView.scroll(to: CGPoint(x: 0, y: max(0, input.convert(input.bounds, to: self.canvas).minY - 50)))
+                    self.scroll.reflectScrolledClipView(self.scroll.contentView)
+                    self.window.makeFirstResponder(input)
+                    input.setSelection(NSRange(location: 0, length: 6))
+                    let caret = input.caretRect
+                    self.canvas.renderNow(effectTimeOverride: 0)
+                    self.canvas.renderNow(effectTimeOverride: 2)
+                    self.tests.append(["name": "spatial_input_reference_geometry_stable", "passed": input.caretRect == caret
+                        && input.selectedRange() == NSRange(location: 0, length: 6) && self.canvas.lastError == nil])
+                }
+                try self.canvas.capturePNG(to: directory.appendingPathComponent("spatial-scrolled-input.png"), effectTimeOverride: 1)
+            } catch { self.tests.append(["name": "spatial_fixture_integration", "passed": false, "error": error.localizedDescription]) }
+            self.exportEvidence("spatial")
+            self.testWeightStressFixture()
+        }
+    }
+    private func testWeightStressFixture() {
+        navigate("mantle://fixture/weight-stress/index.html")
+        waitUntilReady { [weak self] in
+            guard let self, let scene = self.canvas.scene else { return }
+            self.tests.append(["name": "weight_stress_fixture_no_diagnostics", "passed": scene.diagnostics.isEmpty, "diagnostics": scene.diagnostics])
+            let directory = self.reportDirectory()
+            let frameCalls = self.frameCount
+            do {
+                let files = ["weight-stress-zero.png", "weight-stress-before.png", "weight-stress-next.png"]
+                for (name,time) in zip(files,[0.0,0.0099,0.01]) {
+                    try self.canvas.capturePNG(to: directory.appendingPathComponent(name), scale: 1, effectTimeOverride: time)
+                }
+                let pixels = try files.map { try Data(contentsOf: directory.appendingPathComponent($0)) }
+                self.tests.append(["name": "weight_gradient_randomizes_at_ten_milliseconds", "passed": pixels[0] == pixels[1] && pixels[1] != pixels[2] && self.frameCount == frameCalls])
+                let before = (self.canvas.statistics["renderer"] as? [String: Any])?["submissions"] as? Int
+                self.canvas.renderNow(scaleOverride: 1, effectTimeOverride: 0.0101, animationOnly: true)
+                let after = self.canvas.statistics["renderer"] as? [String: Any] ?? [:]
+                self.tests.append(["name": "weight_gradient_identical_animation_skips_gpu_submission", "passed": before != nil && before == after["submissions"] as? Int
+                    && (after["unchanged_skips"] as? Int ?? 0) > 0])
+                var durations: [Double] = []
+                for index in 0..<120 {
+                    let began = ProcessInfo.processInfo.systemUptime
+                    self.canvas.renderNow(scaleOverride: 1, effectTimeOverride: Double(index) * 0.01)
+                    durations.append((ProcessInfo.processInfo.systemUptime - began) * 1000)
+                    if let error = self.canvas.lastError { throw GPUFailure(message: error) }
+                }
+                durations.sort()
+                let rendererStats = self.canvas.statistics["renderer"] as? [String: Any] ?? [:]
+                let textStats = self.canvas.statistics["text"] as? [String: Any] ?? [:]
+                self.tests.append(["name": "weight_gradient_120_updates_bounded", "passed": self.frameCount == frameCalls
+                    && self.spatialStatistics["errors"] == 0 && (rendererStats["outline_buffer_bytes"] as? Int ?? Int.max) <= 4 * 1_048_576
+                    && (textStats["outlineEvictions"] as? UInt64 ?? 0) > 0, "frames": 120, "requestedUpdatesPerSecond": 100,
+                    "cpuPreparationAndSubmissionMs": ["median": durations[60], "p95": durations[114], "maximum": durations[119]],
+                    "statistics": self.canvas.statistics])
+                try self.canvas.capturePNG(to: directory.appendingPathComponent("weight-stress-2x.png"), scale: 2, effectTimeOverride: 0.01)
+            } catch { self.tests.append(["name": "weight_gradient_stress_integration", "passed": false, "error": error.localizedDescription]) }
+            self.exportEvidence("weight-stress")
+            self.window.setContentSize(NSSize(width: 760, height: 680))
+            self.canvas.renderNow()
+            self.waitUntilWeightResized(from: scene.width)
+        }
+    }
+    private func waitUntilWeightResized(from oldWidth: Double, attempt: Int = 0) {
+        if let scene = canvas.scene, scene.width != oldWidth && abs(scene.width - scroll.contentSize.width) < 1 {
+            canvas.renderNow(effectTimeOverride: 0.01)
+            tests.append(["name": "weight_gradient_resize_has_current_geometry", "passed": scene.diagnostics.isEmpty && canvas.lastError == nil
+                && !status.stringValue.contains("requires a current layout")])
+            exportEvidence("weight-stress-resized")
+            finishSelfTest()
+        } else if attempt >= 50 {
+            tests.append(["name": "weight_gradient_resize_has_current_geometry", "passed": false]); finishSelfTest()
+        } else { DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in self?.waitUntilWeightResized(from: oldWidth, attempt: attempt + 1) } }
     }
     private func reportDirectory() -> URL {
         URL(fileURLWithPath: ProcessInfo.processInfo.environment["MANTLE_REPORT_DIR"] ?? NSTemporaryDirectory() + "mantle-native-report", isDirectory: true)
@@ -797,6 +1122,7 @@ final class Browser: NSObject, NSWindowDelegate {
             let cpu = self.cpuTime() - startCPU
             let report: [String: Any] = [
                 "measurementScope": CommandLine.arguments.contains("--offscreen") ? "offscreen-metal-2x" : "window-metal",
+                "fpsCounterEnabled": fpsCounter.enabled,
                 "url": self.address.stringValue, "firstPaintMs": self.firstPaintMs ?? -1,
                 "readyPaintMs": self.readyPaintMs ?? -1,
                 "firstPaintUnixSeconds": self.firstPaintUnixSeconds ?? 0,
@@ -822,12 +1148,45 @@ final class Browser: NSObject, NSWindowDelegate {
 
 private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var browser: Browser?
+    private var settingsPanel: NSPanel?
+    private var fpsCheckbox: NSButton?
+    @objc private func showSettings() {
+        if settingsPanel == nil {
+            let panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 380, height: 128), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+            panel.title = "Settings"
+            panel.isReleasedWhenClosed = false
+            panel.isFloatingPanel = false
+            let checkbox = NSButton(checkboxWithTitle: "Show FPS counter", target: self, action: #selector(toggleFPSCounter(_:)))
+            let detail = NSTextField(wrappingLabelWithString: "Show the page’s rendering rate at the bottom center of the browser window.")
+            detail.font = .systemFont(ofSize: 12)
+            detail.textColor = .secondaryLabelColor
+            if let content = panel.contentView {
+                for view in [checkbox, detail] { view.translatesAutoresizingMaskIntoConstraints = false; content.addSubview(view) }
+                NSLayoutConstraint.activate([
+                    checkbox.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
+                    checkbox.topAnchor.constraint(equalTo: content.topAnchor, constant: 22),
+                    detail.leadingAnchor.constraint(equalTo: checkbox.leadingAnchor),
+                    detail.topAnchor.constraint(equalTo: checkbox.bottomAnchor, constant: 10),
+                    detail.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+                ])
+            }
+            fpsCheckbox = checkbox; settingsPanel = panel
+            panel.center()
+        }
+        fpsCheckbox?.state = browser?.showFPSCounter == true ? .on : .off
+        settingsPanel?.makeKeyAndOrderFront(nil)
+    }
+    @objc private func toggleFPSCounter(_ sender: NSButton) { browser?.setShowFPSCounter(sender.state == .on) }
     func applicationDidFinishLaunching(_ notification: Notification) {
         browser = Browser()
         let menu = NSMenu()
         let appItem = NSMenuItem()
         menu.addItem(appItem)
         let appMenu = NSMenu()
+        let settings = appMenu.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.target = self
+        settings.keyEquivalentModifierMask = .command
+        appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Mantle", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
         let editItem = NSMenuItem()

@@ -4,10 +4,14 @@
 //! `calc({ function f(n: number): number { return n * 2; } return css.px(f(8)); })`.
 
 mod arithmetic;
+mod geometry;
+pub use geometry::{
+    GeometryContext, RelativeDependency, RelativeGeometry, RelativeRect, RelativeValue,
+};
 
-use rustscript_compiler::{COMPUTED_RESULT_HOST, CompileLimits, compile_computed_with_limits};
+use rustscript_compiler::{COMPUTED_RESULT_HOST, CompileLimits, compile_computed_with_defaults};
 use rustscript_vm::bytecode::{Constant, HostSignature, Op, Program, Type};
-use rustscript_vm::{CompletionId, Host, HostResult, HostValue, Limits, Step, Vm};
+use rustscript_vm::{CompletionId, Host, HostResult, HostValue, Limits, Step, VerifiedProgram, Vm};
 use std::collections::VecDeque;
 use std::fmt;
 use std::sync::Arc;
@@ -166,13 +170,50 @@ fn signatures() -> Vec<HostSignature> {
         result: Type::Number,
         is_async: false,
     });
+    for name in ["vrel", "drel", "erel"] {
+        let params = if name == "drel" {
+            vec![]
+        } else {
+            vec![Type::String]
+        };
+        hosts.push(HostSignature {
+            name: name.into(),
+            params,
+            result: geometry::relative_type(),
+            is_async: false,
+        });
+        let mut params = vec![Type::Number, Type::String];
+        if name != "drel" {
+            params.push(Type::String);
+        }
+        hosts.push(HostSignature {
+            name: format!("css.{name}"),
+            params,
+            result: length_type(),
+            is_async: false,
+        });
+    }
+    hosts.push(HostSignature {
+        name: "css.random".into(),
+        params: vec![Type::Number, Type::Number, Type::Number],
+        result: Type::Number,
+        is_async: false,
+    });
+    hosts.push(HostSignature {
+        name: "css.time".into(),
+        params: vec![],
+        result: Type::Number,
+        is_async: false,
+    });
     hosts
 }
 
 pub struct CalcProgram {
-    program: Program,
+    program: VerifiedProgram,
     kind: CalcKind,
     charged_bytes: usize,
+    uses_geometry: bool,
+    uses_time: bool,
 }
 impl fmt::Debug for CalcProgram {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -184,11 +225,39 @@ impl fmt::Debug for CalcProgram {
 }
 
 impl CalcProgram {
+    pub fn charged_bytes(&self) -> usize {
+        self.charged_bytes
+    }
     pub fn kind(&self) -> CalcKind {
         self.kind
     }
 
+    pub fn uses_geometry(&self) -> bool {
+        self.uses_geometry
+    }
+    pub fn uses_time(&self) -> bool {
+        self.uses_time
+    }
+
     pub fn evaluate(&self, context: CalcContext) -> Result<CalcValue, CalcError> {
+        self.evaluate_with_geometry(context, None, EVALUATION_FUEL)
+    }
+
+    pub fn evaluate_geometry(
+        &self,
+        context: CalcContext,
+        geometry: GeometryContext<'_>,
+        fuel: u64,
+    ) -> Result<CalcValue, CalcError> {
+        self.evaluate_with_geometry(context, Some(geometry), fuel.min(EVALUATION_FUEL))
+    }
+
+    fn evaluate_with_geometry(
+        &self,
+        context: CalcContext,
+        geometry: Option<GeometryContext<'_>>,
+        fuel: u64,
+    ) -> Result<CalcValue, CalcError> {
         for value in [
             context.font_size,
             context.root_font_size,
@@ -203,13 +272,14 @@ impl CalcProgram {
         }
         let mut host = CalcHost {
             context,
-            signatures: self.program.hosts.clone(),
+            geometry,
+            signatures: &self.program.hosts,
             result: None,
         };
-        let mut vm = Vm::new(
+        let mut vm = Vm::new_verified(
             &self.program,
             Limits {
-                fuel: EVALUATION_FUEL,
+                fuel,
                 quantum: 1024,
                 max_frames: 32,
                 max_tasks: 1,
@@ -321,7 +391,7 @@ fn compile(source: &str) -> Result<CalcProgram, CalcError> {
     } else {
         format!("return {};", arithmetic::lower(contents)?)
     };
-    let program = compile_computed_with_limits(
+    let program = compile_computed_with_defaults(
         &body,
         signatures(),
         CompileLimits {
@@ -334,6 +404,8 @@ fn compile(source: &str) -> Result<CalcProgram, CalcError> {
             max_instructions: 8192,
             max_functions: 32,
         },
+        &["vrel", "erel", "css.vrel", "css.erel"]
+            .map(|name| (name.to_string(), vec![Constant::String(String::new())])),
     )
     .map_err(|e| CalcError::new(e.to_string()))?;
     let result = &program.hosts.last().expect("computed capture host").params[0];
@@ -346,11 +418,20 @@ fn compile(source: &str) -> Result<CalcProgram, CalcError> {
             "calculation must return a number or CSS length",
         ));
     };
+    let uses_geometry = program.functions.iter().any(|function| function.code.iter().any(|instruction| {
+        matches!(&instruction.op, Op::HostCall { host, .. } if matches!(program.hosts[*host].name.as_str(), "vrel" | "erel" | "drel" | "css.vrel" | "css.erel" | "css.drel"))
+    }));
+    let uses_time = program.functions.iter().any(|function| function.code.iter().any(|instruction| {
+        matches!(&instruction.op, Op::HostCall { host, .. } if program.hosts[*host].name == "css.time")
+    }));
     let charged_bytes = program_bytes(&program) + std::mem::size_of::<CalcProgram>() + 128;
     Ok(CalcProgram {
-        program,
+        program: VerifiedProgram::new(program)
+            .map_err(|error| CalcError::new(error.to_string()))?,
         kind,
         charged_bytes,
+        uses_geometry,
+        uses_time,
     })
 }
 
@@ -425,14 +506,18 @@ fn program_bytes(program: &Program) -> usize {
             .sum::<usize>()
 }
 
-struct CalcHost {
+struct CalcHost<'a> {
     context: CalcContext,
-    signatures: Vec<HostSignature>,
+    geometry: Option<GeometryContext<'a>>,
+    signatures: &'a [HostSignature],
     result: Option<CalcValue>,
 }
-impl Host for CalcHost {
+impl Host for CalcHost<'_> {
+    fn matches_signatures(&self, expected: &[HostSignature]) -> bool {
+        self.signatures == expected
+    }
     fn signatures(&self) -> Vec<HostSignature> {
-        self.signatures.clone()
+        self.signatures.to_vec()
     }
     fn call(
         &mut self,
@@ -446,7 +531,7 @@ impl Host for CalcHost {
         Ok(HostResult::Ready(result))
     }
 }
-impl CalcHost {
+impl CalcHost<'_> {
     fn call_pure(&mut self, name: &str, args: &[HostValue]) -> Result<HostValue, CalcError> {
         if name == COMPUTED_RESULT_HOST {
             if self.result.is_some() {
@@ -470,6 +555,127 @@ impl CalcHost {
                 _ => Err(CalcError::new("calculation requires a CSS length")),
             }
         };
+        if name == "css.random" {
+            let [seed, tick, stop] = args else {
+                return Err(CalcError::new("css.random requires seed, tick and stop"));
+            };
+            let integer = |value: &HostValue| -> Result<u32, CalcError> {
+                let value = number(value)?;
+                if value.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&value) {
+                    return Err(CalcError::new(
+                        "css.random inputs must be integers from 0 to 4294967295",
+                    ));
+                }
+                Ok(value as u32)
+            };
+            let mut bits = integer(seed)?
+                ^ integer(tick)?.wrapping_mul(0x9e37_79b9)
+                ^ integer(stop)?.wrapping_mul(0x85eb_ca6b);
+            bits ^= bits >> 16;
+            bits = bits.wrapping_mul(0x7feb_352d);
+            bits ^= bits >> 15;
+            bits = bits.wrapping_mul(0x846c_a68b);
+            bits ^= bits >> 16;
+            return Ok(HostValue::Number(f64::from(bits) / 4_294_967_296.0));
+        }
+        if name == "css.time" {
+            let time = self
+                .geometry
+                .ok_or_else(|| CalcError::new("css.time requires an effect sampling context"))?
+                .time_seconds;
+            if !time.is_finite() || time < 0.0 {
+                return Err(CalcError::new("effect time must be finite and nonnegative"));
+            }
+            return Ok(HostValue::Number(time));
+        }
+        if matches!(
+            name,
+            "vrel" | "drel" | "erel" | "css.vrel" | "css.drel" | "css.erel"
+        ) {
+            let context = self.geometry.ok_or_else(|| {
+                CalcError::new("relative calculation requires a finalized reference geometry")
+            })?;
+            let text = |value: &HostValue| -> Result<String, CalcError> {
+                if let HostValue::String(value) = value {
+                    Ok(value.clone())
+                } else {
+                    Err(CalcError::new(
+                        "relative identifier and axis must be strings",
+                    ))
+                }
+            };
+            if let Some(space) = name.strip_prefix("css.") {
+                let (percent, axis, target) = match args {
+                    [percent, axis] if space == "drel" => {
+                        (number(percent)?, text(axis)?, String::new())
+                    }
+                    [percent, axis, target] if space != "drel" => {
+                        (number(percent)?, text(axis)?, text(target)?)
+                    }
+                    _ => return Err(CalcError::new("invalid relative length arguments")),
+                };
+                if let Some(dependencies) = context.dependencies {
+                    let mut dependency =
+                        context
+                            .geometry
+                            .dependency(space, &target, context.self_node);
+                    dependency.axis = Some(axis.clone());
+                    let mut dependencies = dependencies.borrow_mut();
+                    if !dependencies.contains(&dependency) {
+                        if dependencies.len() >= 64 {
+                            return Err(CalcError::new("relative dependency limit 64 exceeded"));
+                        }
+                        dependencies.push(dependency);
+                    }
+                }
+                let rect = context.geometry.reference(
+                    space,
+                    &target,
+                    context.self_node,
+                    context.viewport,
+                )?;
+                // Even a query for a single axis rejects a degenerate reference.
+                rect.sample(context.point)?;
+                let dimension = match axis.as_str() {
+                    "x" => rect.width,
+                    "y" => rect.height,
+                    _ => return Err(CalcError::new("relative length axis must be x or y")),
+                };
+                return CalcValue::Length {
+                    px: percent * dimension / 100.0,
+                    percent: 0.0,
+                }
+                .finite()
+                .map(CalcValue::into_host);
+            }
+            let target = match args {
+                [] if name == "drel" => String::new(),
+                [target] if name != "drel" => text(target)?,
+                _ => return Err(CalcError::new("invalid relative coordinate arguments")),
+            };
+            if let Some(dependencies) = context.dependencies {
+                let dependency = context
+                    .geometry
+                    .dependency(name, &target, context.self_node);
+                let mut dependencies = dependencies.borrow_mut();
+                if !dependencies.contains(&dependency) {
+                    if dependencies.len() >= 64 {
+                        return Err(CalcError::new("relative dependency limit 64 exceeded"));
+                    }
+                    dependencies.push(dependency);
+                }
+            }
+            return context
+                .geometry
+                .sample(
+                    name,
+                    &target,
+                    context.self_node,
+                    context.viewport,
+                    context.point,
+                )
+                .map(RelativeValue::into_host);
+        }
         let result = match (name, args) {
             ("css.add" | "css.sub", [left, right]) => {
                 let (left_px, left_percent) = length(left)?;

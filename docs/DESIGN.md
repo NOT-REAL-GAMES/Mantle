@@ -58,8 +58,9 @@ All page pixels, including editable text, selection and caret, pass through the
 GPU renderer. AppKit retains native browser chrome and scrolling services. Swift
 owns a viewport-sized `CAMetalLayer`; Rust owns the renderer and its bounded
 resources through a trusted native ABI. Layout and VM execution stay on the CPU.
-The current text cache uses raster coverage and color glyphs; SDF/MSDF and
-gradient/image-filled text remain future work. The proposed MSDF prewarm covers
+Stable text uses raster coverage and color glyphs. Spatial variable-font weights
+use bounded GPU-filled outlines; see [SPATIAL_TEXT.md](SPATIAL_TEXT.md).
+SDF/MSDF and gradient/image-filled text remain future work. The proposed MSDF prewarm covers
 available characters in U+0000–U+07FF, excluding controls and missing glyphs,
 deduplicating glyphs and retaining on-demand fallback for other shaped runs.
 No raster-cache prewarm is implemented.

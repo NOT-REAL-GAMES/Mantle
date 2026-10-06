@@ -1,10 +1,11 @@
 //! A bounded, strict TypeScript-like front end for Rustscript's internal bytecode.
+mod defaults;
 mod lexer;
 mod lower;
 mod parser;
 
 use rustscript_vm::bytecode::{
-    HostSignature, Instruction, Op, Program, Span, Type, standard_hosts,
+    Constant, HostSignature, Instruction, Op, Program, Span, Type, standard_hosts,
 };
 use std::fmt;
 
@@ -69,6 +70,17 @@ pub fn compile_with_limits(
     hosts: Vec<HostSignature>,
     limits: CompileLimits,
 ) -> Result<Program, Diagnostic> {
+    compile_with_host_defaults(source, hosts, limits, &[])
+}
+
+/// Lower embedding-defined trailing scalar defaults into ordinary typed calls.
+/// Defaults add no VM capability and undergo the usual register/instruction checks.
+pub fn compile_with_host_defaults(
+    source: &str,
+    hosts: Vec<HostSignature>,
+    limits: CompileLimits,
+    defaults: &[(String, Vec<Constant>)],
+) -> Result<Program, Diagnostic> {
     if source.len() > limits.max_source_bytes {
         return Err(Diagnostic::new(
             Span {
@@ -84,7 +96,8 @@ pub fn compile_with_limits(
         ..limits
     };
     let tokens = lexer::lex(source, limits)?;
-    let ast = parser::parse(tokens, limits)?;
+    let mut ast = parser::parse(tokens, limits)?;
+    defaults::apply(&mut ast, &hosts, defaults, limits)?;
     lower::lower(ast, hosts, limits)
 }
 
@@ -101,6 +114,16 @@ pub fn compile_computed_with_limits(
     source: &str,
     hosts: Vec<HostSignature>,
     limits: CompileLimits,
+) -> Result<Program, Diagnostic> {
+    compile_computed_with_defaults(source, hosts, limits, &[])
+}
+
+/// Computed-body variant of `compile_with_host_defaults`.
+pub fn compile_computed_with_defaults(
+    source: &str,
+    hosts: Vec<HostSignature>,
+    limits: CompileLimits,
+    defaults: &[(String, Vec<Constant>)],
 ) -> Result<Program, Diagnostic> {
     let span = Span {
         start: 0,
@@ -136,6 +159,7 @@ pub fn compile_computed_with_limits(
     };
     let tokens = lexer::lex(source, limits)?;
     let mut ast = parser::parse(tokens, limits)?;
+    defaults::apply(&mut ast, &hosts, defaults, limits)?;
     if ast.functions.len() + 1 >= limits.max_functions
         || ast.functions.iter().any(|function| function.is_async)
     {

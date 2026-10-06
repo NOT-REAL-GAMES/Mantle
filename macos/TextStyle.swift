@@ -1,11 +1,97 @@
 import AppKit
 import CoreText
 
+struct PageFontVariation: Hashable {
+    let tag: String
+    let value: CGFloat
+}
+
+struct PageFontAxis {
+    let identifier: UInt32
+    let minimum: CGFloat
+    let maximum: CGFloat
+    let defaultValue: CGFloat
+}
+
+/// CoreText variation-axis discovery can enter the font manager and costs far
+/// more than copying a font with known axes. Both caches have a hard entry cap;
+/// their platform-owned font objects are reported separately from glyph bytes.
+private final class BoundedFontCache<Key: Hashable, Value> {
+    private let lock = NSLock()
+    private var entries: [Key: (value: Value, used: UInt64)] = [:]
+    private var clock: UInt64 = 0
+    private var misses = 0
+    var count: Int { lock.withLock { entries.count } }
+    var missCount: Int { lock.withLock { misses } }
+    func value(for key: Key) -> Value? {
+        lock.withLock {
+            guard var entry = entries[key] else { misses += 1; return nil }
+            clock &+= 1; entry.used = clock; entries[key] = entry
+            return entry.value
+        }
+    }
+    func insert(_ value: Value, for key: Key) {
+        lock.withLock {
+            if entries[key] == nil, entries.count >= 256,
+               let oldest = entries.min(by: { $0.value.used < $1.value.used }) { entries.removeValue(forKey: oldest.key) }
+            clock &+= 1; entries[key] = (value, clock)
+        }
+    }
+}
+
+private struct FontAxisCacheKey: Hashable {
+    private let font: CTFont
+    private let postScriptName: String
+    private let source: String?
+    private let fontHash: CFHashCode
+    init(_ font: CTFont) {
+        self.font = font
+        postScriptName = CTFontCopyPostScriptName(font) as String
+        source = (CTFontCopyAttribute(font, kCTFontURLAttribute) as? URL)?.absoluteString
+        fontHash = source == nil ? CFHash(font) : 0
+    }
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        if lhs.source != nil || rhs.source != nil { return lhs.source == rhs.source && lhs.postScriptName == rhs.postScriptName }
+        return CFEqual(lhs.font, rhs.font)
+    }
+    func hash(into hasher: inout Hasher) { hasher.combine(source); hasher.combine(postScriptName); hasher.combine(fontHash) }
+}
+
 /// One typography contract shared by layout measurement, GPU glyph placement,
 /// and nonpainting input responders. All dimensions are logical CSS pixels.
 struct PageTextStyle: Hashable {
+    private struct FontSelection: Hashable {
+        let size, weight: CGFloat
+        let families: [String]
+        let variations: [PageFontVariation]
+    }
+    private static let resolvedFonts = BoundedFontCache<FontSelection, NSFont>()
+    private static let variationAxes = BoundedFontCache<FontAxisCacheKey, [PageFontAxis]>()
+    static var fontCacheStatistics: [String: Int] {
+        ["resolvedFontCacheEntries": resolvedFonts.count, "variationAxisCacheEntries": variationAxes.count,
+         "resolvedFontCacheLimit": 256, "variationAxisCacheLimit": 256,
+         "variationAxisEnumerations": variationAxes.missCount]
+    }
+
+    /// Prewarm metadata for the default installed families only. No glyphs or
+    /// intermediate animation weights are generated; fallback faces join lazily.
+    static func preloadDefaultAxes() {
+        for family in ["system-ui", "serif", "monospace"] {
+            _ = PageTextStyle(size: 16, bold: false, families: [family]).font
+        }
+    }
+
+    static func preloadAxes(in line: CTLine) {
+        for run in CTLineGetGlyphRuns(line) as! [CTRun] {
+            let attributes = CTRunGetAttributes(run) as NSDictionary
+            if let font = attributes[kCTFontAttributeName] { _ = axes(of: font as! CTFont) }
+        }
+    }
     let size: CGFloat
     let bold: Bool
+    let weight: CGFloat
+    let variations: [PageFontVariation]
+    let spatialWeight: Bool
     let families: [String]
     let align: String
     let direction: String
@@ -13,9 +99,18 @@ struct PageTextStyle: Hashable {
     let lineHeight: CGFloat
 
     init(size: CGFloat, bold: Bool, families: [String] = [], align: String = "start",
-         direction: String = "ltr", lineHeight: CGFloat = -1) {
+         direction: String = "ltr", lineHeight: CGFloat = -1, weight: CGFloat? = nil,
+         variations: [PageFontVariation] = [], spatialWeight: Bool = false) {
         self.size = size.isFinite ? min(512, max(1, size)) : 16
-        self.bold = bold
+        let numericWeight = weight ?? (bold ? 700 : 400)
+        self.weight = numericWeight.isFinite ? min(1000, max(1, numericWeight)) : 400
+        self.bold = self.weight >= 600
+        self.spatialWeight = spatialWeight
+        var axes: [String: CGFloat] = [:]
+        for axis in variations.prefix(16) where Self.axisIdentifier(axis.tag) != nil && axis.value.isFinite && abs(axis.value) <= 100_000 {
+            axes[axis.tag] = axis.value
+        }
+        self.variations = axes.keys.sorted().map { PageFontVariation(tag: $0, value: axes[$0]!) }
         self.families = families.prefix(16).compactMap { family in
             let value = family.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !value.isEmpty, value.utf8.count <= 128,
@@ -28,22 +123,125 @@ struct PageTextStyle: Hashable {
     }
 
     var font: NSFont {
+        let key = FontSelection(size: size, weight: weight, families: families, variations: variations)
+        if let cached = Self.resolvedFonts.value(for: key) { return cached }
+        let resolved = resolveFont()
+        _ = Self.axes(of: resolved as CTFont)
+        Self.resolvedFonts.insert(resolved, for: key)
+        return resolved
+    }
+
+    private func resolveFont() -> NSFont {
+        let systemWeight = Self.systemWeight(weight)
+        let managerWeight = Int((Self.interpolate(weight, anchors: [(100,2),(200,3),(300,4),(400,5),(500,6),(600,8),(700,9),(800,11),(900,12)] )).rounded())
         for family in families {
             let resolved: NSFont?
             switch family.lowercased() {
             case "system-ui", "sans-serif":
-                resolved = NSFont.systemFont(ofSize: size, weight: bold ? .bold : .regular)
-            case "serif": resolved = NSFont(name: bold ? "Times-Bold" : "Times-Roman", size: size)
-            case "monospace": resolved = NSFont.monospacedSystemFont(ofSize: size, weight: bold ? .bold : .regular)
+                resolved = NSFont.systemFont(ofSize: size, weight: systemWeight)
+            case "serif":
+                resolved = Self.installedFont(family: "Times", size: size, managerWeight: managerWeight)
+                    ?? NSFont(name: bold ? "Times-Bold" : "Times-Roman", size: size)
+            case "monospace": resolved = NSFont.monospacedSystemFont(ofSize: size, weight: systemWeight)
             default:
-                // These queries resolve installed fonts only. No font URL,
-                // download request, or page-provided font data is accepted.
-                resolved = NSFontManager.shared.font(withFamily: family, traits: bold ? [.boldFontMask] : [], weight: bold ? 9 : 5, size: size)
+                // Installed fonts only: no font URL or download request.
+                resolved = Self.installedFont(family: family, size: size, managerWeight: managerWeight)
                     ?? NSFont(name: family, size: size).map { bold ? NSFontManager.shared.convert($0, toHaveTrait: .boldFontMask) : $0 }
             }
-            if let resolved { return resolved }
+            if let resolved { return Self.variedFont(resolved as CTFont, weight: weight, variations: variations) as NSFont }
         }
-        return NSFont.systemFont(ofSize: size, weight: bold ? .bold : .regular)
+        return Self.variedFont(NSFont.systemFont(ofSize: size, weight: systemWeight) as CTFont,
+                               weight: weight, variations: variations) as NSFont
+    }
+
+    /// CSS weight matching must not select a condensed or italic face solely
+    /// because it has a closer weight. Preserve normal width/slant first.
+    private static func installedFont(family: String, size: CGFloat, managerWeight: Int) -> NSFont? {
+        guard let members = NSFontManager.shared.availableMembers(ofFontFamily: family) else { return nil }
+        let candidates: [(String, Int)] = members.prefix(256).compactMap { member in
+            guard member.count >= 4, let name = member[0] as? String, let weight = member[2] as? NSNumber,
+                  let raw = member[3] as? NSNumber else { return nil }
+            let traits = NSFontTraitMask(rawValue: raw.uintValue)
+            let width = traits.intersection([.condensedFontMask,.expandedFontMask]).isEmpty ? 0 : 100
+            let slant = traits.contains(.italicFontMask) ? 1000 : 0
+            return (name,slant + width + abs(weight.intValue-managerWeight))
+        }
+        for candidate in candidates.sorted(by: { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 < $1.1 }) {
+            if let font = NSFont(name: candidate.0,size: size) { return font }
+        }
+        return nil
+    }
+
+    static let weightAxisID: UInt32 = 0x77676874
+
+    static func axisIdentifier(_ tag: String) -> UInt32? {
+        let bytes = Array(tag.utf8)
+        guard bytes.count == 4, bytes.allSatisfy({ (0x20...0x7e).contains($0) }) else { return nil }
+        return bytes.reduce(UInt32(0)) { ($0 << 8) | UInt32($1) }
+    }
+
+    static func axes(of font: CTFont) -> [PageFontAxis] {
+        let key = FontAxisCacheKey(font)
+        if let cached = variationAxes.value(for: key) { return cached }
+        let raw = CTFontCopyVariationAxes(font) as? [[CFString: Any]] ?? []
+        let axes: [PageFontAxis] = raw.prefix(64).compactMap { axis in
+            guard let identifier = axis[kCTFontVariationAxisIdentifierKey] as? NSNumber,
+                  let minimum = axis[kCTFontVariationAxisMinimumValueKey] as? NSNumber,
+                  let maximum = axis[kCTFontVariationAxisMaximumValueKey] as? NSNumber,
+                  let normal = axis[kCTFontVariationAxisDefaultValueKey] as? NSNumber else { return nil }
+            let low = CGFloat(minimum.doubleValue), high = CGFloat(maximum.doubleValue), initial = CGFloat(normal.doubleValue)
+            guard low.isFinite, high.isFinite, initial.isFinite, low <= high else { return nil }
+            return PageFontAxis(identifier: identifier.uint32Value, minimum: low, maximum: high, defaultValue: initial)
+        }
+        variationAxes.insert(axes, for: key)
+        return axes
+    }
+
+    /// CoreText exposes variation copying through the font descriptor, rather
+    /// than a CTFontCreateCopyWithVariations function. Preserve all resolved run
+    /// attributes and clamp only supported axes to their advertised range.
+    static func variedFont(_ font: CTFont, weight: CGFloat?, variations: [PageFontVariation] = [],
+                           knownAxes: [PageFontAxis]? = nil) -> CTFont {
+        let axes = knownAxes ?? Self.axes(of: font)
+        guard !axes.isEmpty else { return font }
+        var values = (CTFontCopyVariation(font) as? [NSNumber: NSNumber]) ?? [:]
+        if let weight, weight.isFinite, let axis = axes.first(where: { $0.identifier == weightAxisID }) {
+            let cssWeight = min(1000, max(1, weight))
+            // Legacy GX fonts such as Skia advertise a relative wght scale.
+            // Keep their default at CSS400 and map each side independently.
+            let mapped: CGFloat
+            if axis.maximum < 100 && axis.defaultValue < 10 {
+                mapped = cssWeight <= 400
+                    ? axis.minimum + (axis.defaultValue - axis.minimum) * (cssWeight - 1) / 399
+                    : axis.defaultValue + (axis.maximum - axis.defaultValue) * (cssWeight - 400) / 600
+            } else { mapped = cssWeight }
+            values[NSNumber(value: weightAxisID)] = NSNumber(value: Double(min(axis.maximum, max(axis.minimum, mapped))))
+        }
+        for variation in variations.prefix(16) {
+            guard variation.value.isFinite, let identifier = axisIdentifier(variation.tag),
+                  let axis = axes.first(where: { $0.identifier == identifier }) else { continue }
+            values[NSNumber(value: identifier)] = NSNumber(value: Double(min(axis.maximum, max(axis.minimum, variation.value))))
+        }
+        guard !values.isEmpty else { return font }
+        let attributes = [kCTFontVariationAttribute: values] as CFDictionary
+        let descriptor = CTFontDescriptorCreateCopyWithAttributes(CTFontCopyFontDescriptor(font), attributes)
+        let result = CTFontCreateCopyWithAttributes(font, CTFontGetSize(font), nil, descriptor)
+        // Spatial copies already carry known metadata and live only for a frame.
+        // Do not retain every intermediate weight in the shared face cache.
+        if knownAxes == nil { variationAxes.insert(axes, for: FontAxisCacheKey(result)) }
+        return result
+    }
+
+    private static func interpolate(_ value: CGFloat, anchors: [(CGFloat, CGFloat)]) -> CGFloat {
+        if value <= anchors[0].0 { return anchors[0].1 }
+        for index in 1..<anchors.count where value <= anchors[index].0 {
+            let left = anchors[index - 1], right = anchors[index]
+            return left.1 + (right.1 - left.1) * (value - left.0) / (right.0 - left.0)
+        }
+        return anchors.last!.1
+    }
+    static func systemWeight(_ value: CGFloat) -> NSFont.Weight {
+        NSFont.Weight(rawValue: interpolate(value, anchors: [(100,-0.8),(200,-0.6),(300,-0.4),(400,0),(500,0.23),(600,0.3),(700,0.4),(800,0.56),(900,0.62)]))
     }
 
     var resolvedAlignment: NSTextAlignment {
@@ -96,6 +294,7 @@ struct PageTextStyle: Hashable {
         var origins = [CGPoint](repeating: .zero, count: lines.count)
         CTFrameGetLineOrigins(frame, CFRange(location: 0, length: 0), &origins)
         return lines.enumerated().map { index, line in
+            Self.preloadAxes(in: line)
             var baseline = CGPoint(x: origins[index].x, y: frameHeight - origins[index].y)
             if lineHeight >= 0 {
                 var ascent = font.ascender
@@ -130,10 +329,36 @@ struct PageTextStyle: Hashable {
     static func runChecks() -> [[String: Any]] {
         var results: [[String: Any]] = []
         func check(_ name: String, _ passed: Bool) { results.append(["name": name, "passed": passed]) }
+        preloadDefaultAxes()
+        let beforePreloadReplay = fontCacheStatistics["variationAxisEnumerations"]
+        preloadDefaultAxes()
+        check("font_variation_default_metadata_preloaded", beforePreloadReplay == fontCacheStatistics["variationAxisEnumerations"])
+        let bounded = BoundedFontCache<Int, Int>()
+        for index in 0..<300 { bounded.insert(index, for: index) }
+        check("font_metadata_cache_is_bounded", bounded.count == 256 && bounded.value(for: 0) == nil && bounded.value(for: 299) == 299)
         let fallback = PageTextStyle(size: 18, bold: false, families: ["Mantle Font That Does Not Exist", "monospace"])
         check("css_font_family_installed_fallback", fallback.font.fontName == NSFont.monospacedSystemFont(ofSize: 18, weight: .regular).fontName)
         let named = PageTextStyle(size: 18, bold: true, families: ["Times New Roman", "sans-serif"])
         check("css_font_family_named_bold", named.font.familyName == "Times New Roman" && NSFontManager.shared.traits(of: named.font).contains(.boldFontMask))
+        let numericLight = PageTextStyle(size: 32, bold: false, families: ["system-ui"], weight: 150)
+        let numericHeavy = PageTextStyle(size: 32, bold: false, families: ["system-ui"], weight: 850)
+        let weightAxis = Self.axes(of: numericLight.font as CTFont).first { $0.identifier == weightAxisID }
+        let lightValues = CTFontCopyVariation(numericLight.font as CTFont) as? [NSNumber: NSNumber]
+        let heavyValues = CTFontCopyVariation(numericHeavy.font as CTFont) as? [NSNumber: NSNumber]
+        check("css_variable_weight_axis_discovered", weightAxis != nil)
+        check("css_numeric_weight_preserves_continuous_axis", lightValues?[NSNumber(value: weightAxisID)]?.doubleValue == 150
+            && heavyValues?[NSNumber(value: weightAxisID)]?.doubleValue == 850 && !CFEqual(numericLight.font, numericHeavy.font))
+        let explicit = PageTextStyle(size: 32, bold: false, families: ["system-ui"], weight: 200,
+            variations: [PageFontVariation(tag: "wght", value: 725), PageFontVariation(tag: "wdth", value: 9999), PageFontVariation(tag: "bad", value: 1)])
+        let explicitValues = CTFontCopyVariation(explicit.font as CTFont) as? [NSNumber: NSNumber]
+        let widthAxis = Self.axes(of: explicit.font as CTFont).first { $0.identifier == axisIdentifier("wdth") }
+        check("css_explicit_variation_axes_override_and_clamp", explicit.variations.count == 2
+            && explicitValues?[NSNumber(value: weightAxisID)]?.doubleValue == 725
+            && explicitValues?[NSNumber(value: axisIdentifier("wdth")!)]?.doubleValue == widthAxis.map { Double($0.maximum) })
+        let fixedLight = PageTextStyle(size: 24, bold: false, families: ["Helvetica Neue"], weight: 300)
+        let fixedHeavy = PageTextStyle(size: 24, bold: false, families: ["Helvetica Neue"], weight: 800)
+        check("css_nonvariable_nearest_face_weight", Self.axes(of: fixedLight.font as CTFont).isEmpty
+            && fixedLight.font.fontName != fixedHeavy.font.fontName && fixedLight.font.familyName == fixedHeavy.font.familyName)
         let text = "One two three four five six seven eight nine ten eleven twelve"
         let width: CGFloat = 160
         let size = CGSize(width: width, height: 300)

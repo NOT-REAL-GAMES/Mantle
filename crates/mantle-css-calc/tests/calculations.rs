@@ -266,3 +266,44 @@ fn context_validation_rejects_invalid_host_dimensions() {
             .is_err()
     );
 }
+
+#[test]
+fn seeded_random_is_deterministic_bounded_and_validates_integer_inputs() {
+    for (source, expected) in [
+        ("calc({ return css.random(0, 0, 0); })", 0.0),
+        ("calc({ return css.random(7, 0, 0); })", 0.5802556215785444),
+        ("calc({ return css.random(7, 0, 10); })", 0.4749846688937396),
+        ("calc({ return css.random(7, 1, 0); })", 0.652674765791744),
+        (
+            "calc({ return css.random(4294967295, 4294967295, 4294967295); })",
+            0.32513875886797905,
+        ),
+    ] {
+        assert_eq!(evaluate(source).unwrap(), CalcValue::Number(expected));
+        assert_eq!(evaluate(source).unwrap(), CalcValue::Number(expected));
+    }
+    for invalid in ["-1", "4294967296", "0.5", "1 / 0"] {
+        for args in [
+            format!("{invalid}, 0, 0"),
+            format!("0, {invalid}, 0"),
+            format!("0, 0, {invalid}"),
+        ] {
+            assert!(evaluate(&format!("calc({{ return css.random({args}); }})")).is_err());
+        }
+    }
+    let mut evaluator = CalcEvaluator::new();
+    for tick in 0..8 {
+        for stop in 0..=10 {
+            let program = evaluator
+                .compile(&format!(
+                    "calc({{ return css.random(7, {tick}, {stop}); }})"
+                ))
+                .unwrap();
+            assert!(!program.uses_geometry() && !program.uses_time());
+            let CalcValue::Number(value) = program.evaluate(CalcContext::default()).unwrap() else {
+                panic!("expected scalar");
+            };
+            assert!((0.0..1.0).contains(&value));
+        }
+    }
+}

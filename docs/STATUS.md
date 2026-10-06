@@ -3,7 +3,152 @@
 Date: 2026-10-06. Current continuation: macOS arm64. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
-## CSS essentials and programmable calc: implemented
+## Spatial variable text, relative geometry and 100 Hz stress
+
+Spatial `font-weight: calc({ ... })` now evaluates pure Rustscript at stable
+CoreText cluster positions. It varies real `wght` outlines without changing
+reference advances, line breaks, caret or IME geometry. Numeric uniform weights
+and explicit variation settings participate in normal shaping. Static fallback
+fonts retain their reference face, and color emoji retain their atlas. Vector
+outlines are filled by wgpu with nonzero winding and subpixel coverage; this is
+not an MSDF implementation. See [SPATIAL_TEXT.md](SPATIAL_TEXT.md).
+
+The core exposes normalized `vrel`/`drel`/`erel` records, pixel bounds, typed
+relative lengths, optional named viewport/element references and native/page
+query APIs. Layout evaluates admitted lengths against a frozen reference pass.
+The feedback rejector handles cycles and implicit coupling conservatively:
+self/ancestor/document-dependent sizing and unproven sibling relationships are
+rejected with diagnostics, preserving the preceding valid declaration.
+
+The eleven-stop weight fixture now changes every **10 ms / 100 Hz** using a
+seeded pure random helper. Live animation requests up to 100 paint opportunities
+per second, skips missed states, and pauses for inactive, hidden or clipped text.
+Display cadence is measured separately from the requested state frequency.
+Animation and scrolling reuse layout without advancing the document VM.
+
+The reported stale-layout chrome error was reproduced as a repaint racing a
+pending document layout. Repaint now waits for that layout and clears recoverable
+messages after a successful frame. Captures reject a pending frame instead of
+returning old pixels. Initial query-capable scripts establish geometry before
+starting their VM deadline; failed stylesheet rollback also schedules fresh
+layout. The previously reported interactive document VM timeout remains
+**deferred**, with its limits unchanged.
+
+### Optimization and bounds
+
+Default, selected and fallback fonts preload shared variation-axis metadata.
+The font/axis caches each retain at most 256 entries. Pure calculations share
+immutable verified code, while invocation state and budgets remain separate.
+Repeated weights reuse exact outlines; the LRU pins the current frame and caps
+packed GPU geometry, including its acceleration indices, at 4 MiB. CPU source
+copies are counted separately. Raster glyph textures and retained shaping keep
+their 16 MiB / 4 MiB caps. Shader edge bands reduce scans, and identical animation
+commands can skip a GPU submission without suppressing exposure/resource redraws.
+
+The isolated 26-glyph replay previously measured 92.65 / 87.51 ms median CPU
+preparation/submission at 1× / 2×. The final 120-frame, 100 Hz-clock replay measures
+**2.00 / 2.07 ms**, with p95 **6.21 / 5.64 ms**. Readback/GPU wait is separate:
+3.74 / 6.32 ms median. All 45 focused checks pass, including 10 ms boundaries,
+unchanged within-tick pixels, reference/caret stability, no axis enumeration
+during GPU frames, and actual eviction at the full 4 MiB cap. These are local
+microbenchmarks, not whole-browser presentation-rate guarantees. Evidence:
+`artifacts/text-cache-bench-100hz.json`, with the earlier comparison in
+`artifacts/gradient-bench-before.json`.
+
+### FPS setting
+
+Mantle → Settings… (`⌘,`) includes **Show FPS counter**, off by default and
+persisted in native preferences. Its noninteractive label stays in the bottom
+center of the window footer; diagnostics retain the remaining left-hand width.
+A bounded rolling-second meter counts successful GPU page submissions, excluding
+VM pumps, timer ticks and unchanged-frame skips. The label refreshes at 4 Hz only
+when enabled and falls to zero while idle. It does not request page layout or
+redraw. This is submitted FPS, not a physical display presentation measurement.
+
+### Current measurements
+
+The final release bundle is **6,860,639 bytes / 6.54 MiB**, below the
+64 MiB target (preceding milestone: 6.19 MiB). All eight recorded resource,
+startup and idle criteria pass in both measurement scopes. Each run uses ten
+fresh processes and separate 30-second blank/counter idle samples, after builds
+and tests have completed. The FPS overlay is disabled with a process-local
+preference override, which leaves the user's saved setting intact.
+
+| Measurement | Visible window, 1× | Offscreen Metal, 2× | Target |
+| --- | --- | --- | --- |
+| Median launch → first GPU submission | 246.4 ms | 216.6 ms | ≤500 ms |
+| Blank footprint, before → after idle | 31.63 → 26.89 MiB | 44.49 → 35.24 MiB | ≤64 MiB |
+| Counter footprint, before → after idle | 38.77 → 34.24 MiB | 46.08 → 39.25 MiB | ≤96 MiB |
+| Blank / counter idle CPU, one core | 0.192% / 0.171% | 0.157% / 0.199% | <0.5% |
+| Blank / counter submissions during idle | 1 → 1 / 3 → 3 | 2 → 2 / 3 → 3 | Unchanged |
+
+VM frame calls remain 1 → 1 for blank and 3 → 3 for counter in both scopes.
+The earlier visible idle submission miss is absent in this run; no sole cause
+is assigned. Counter-owned textures are 1,048,577 bytes visibly or 13,491,777
+bytes including the offscreen target. Buffers are 66,112 bytes. Driver/swapchain
+allocations are excluded from these counters, not from applicable process
+footprint, and unified-memory counts must not be added as independent allocations.
+
+The preceding medians were 471.4 ms visible / 207.3 ms offscreen. This is a local
+sample rather than a controlled regression study: current launch ranges are
+235.6–1634.2 ms and 190.7–1111.7 ms respectively, with OS caches not
+flushed. Submission timestamps do not establish physical presentation latency.
+Reports: `artifacts/spatial-visible-measurements/summary.json`
+(`2026-10-06T18:09:42.539Z`) and
+`artifacts/spatial-offscreen-measurements/summary.json`
+(`2026-10-06T18:11:15.718Z`).
+
+A supplementary 10-second **FPS-enabled offscreen** idle sample confirms the
+preference is enabled, GPU submissions stay 3 → 3, VM calls stay
+3 → 3, and CPU is 0.158% of one core. It is a shorter
+functional idle check, not a replacement for the 30-second baseline. Report:
+`artifacts/spatial-fps-enabled-offscreen/metrics.json`. A late additional visible
+FPS-enabled attempt could not obtain a first surface frame before its watchdog
+(occlusion/locked-session availability); that failed attempt is retained in
+`artifacts/spatial-fps-enabled-idle/self-test.json`. Earlier visible checks above
+passed. Sustained timed live stress throughput remains unmeasured in this late
+attempt. The earlier UI snapshot displayed 60 submitted FPS, while the effect
+clock requests 100 states per second and skips missed states.
+
+### Verification and reproduction
+
+- **178 Rust tests and four Node tests pass**, including 15 real Metal tests
+  for vector fill, bounds, clipping/order, banded-edge equivalence, reconstruction
+  and unchanged-frame submission. One opt-in timing benchmark remains ignored
+  by the ordinary suite and was run separately. Workspace formatting, Clippy
+  with warnings denied, WASM release build/WASM Clippy and the standalone native
+  probe pass. The standalone probe remains separate from the page runtime.
+- **147 integrated checks pass** in the command-line release app both visibly
+  and offscreen, and in the Xcode Debug app offscreen. Visible surface submission
+  and native window actions are verified. These cover spatial text, 1×/2× GPU
+  captures, 10 ms randomization, cache eviction, Unicode/combining/ligature/emoji
+  geometry, input/caret after scrolling, resize, pending-layout capture rejection,
+  feedback errors and FPS setting isolation. The native FPS panel and toggle were
+  also exercised through UI automation; the footer counter was visually centered.
+  Physical keyboard/IME/VoiceOver conformance remains pending.
+- Command-line release and **Xcode Debug/Release builds pass**; strict ad-hoc
+  signature verification of the command-line bundle passes. The Xcode builds used
+  the local signing configuration. Unrelated Xcode project/signing edits appeared
+  during the work and are preserved outside this source patch and commit.
+- Pinned dependencies and existing build directories were reused. Debug/test Rust
+  debug information and incremental compilation were disabled to conserve disk.
+  Reports are `artifacts/spatial-portable-checks.json`,
+  `spatial-visible/self-test.json`, `spatial-offscreen/self-test.json`,
+  `spatial-xcode-debug-ui/self-test.json` and `spatial-fps-ui-checks.json`.
+
+The reproducible source patch is `artifacts/spatial-text-relative.patch`, based
+on `bf3acae76639f97005273b8578252a3562f2688d`. Applying it to a clean archived base
+and comparing the resulting source bytes is checked separately. Source commit,
+patch, binary and report hashes are recorded in `artifacts/spatial-evidence.json`.
+No upstream dependency patch was required. Build products and recordings remain
+ignored by Git.
+
+MSDF/gradient-image color fills, full font substitution variation semantics,
+general website compatibility, browser-exposed WebGPU, JavaScript translation,
+physical iOS validation and worldwide distribution eligibility remain separate.
+
+
+## CSS essentials and programmable calc: preceding milestone
 
 The user's corrected priority is the **highest-use 2%**, a focused essentials
 pass rather than a numerical CSS compatibility claim. Added inherited

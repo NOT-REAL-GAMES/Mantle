@@ -2,8 +2,8 @@
 //! boundary, never a guest FFI. All calls for one handle must stay on one thread.
 use mantle_engine::{Document, StyledTextMeasurer, TextMeasurer, TextStyle};
 pub use mantle_renderer::*;
-use rustscript_compiler::compile_with_hosts;
-use rustscript_vm::bytecode::{HostSignature, Type, standard_hosts};
+use rustscript_compiler::{CompileLimits, compile_with_host_defaults};
+use rustscript_vm::bytecode::{Constant, HostSignature, Op, Program, Type, standard_hosts};
 use rustscript_vm::{CompletionId, Host, HostResult, HostValue, Limits, StandardHost, Step, Vm};
 use serde_json::{Value as Json, json};
 use std::cell::{Cell, RefCell};
@@ -17,6 +17,8 @@ use url::Url;
 const MAX_EVENTS: usize = 64;
 const MAX_TEXT: usize = 8192;
 const MAX_DIAGNOSTICS: usize = 64;
+mod spatial;
+pub use spatial::*;
 
 fn event_type() -> Type {
     Type::Record(vec![
@@ -68,12 +70,14 @@ fn browser_signatures() -> Vec<HostSignature> {
             is_async,
         });
     }
+    hosts.extend(spatial::signatures());
     hosts
 }
 
 struct DocumentHost {
     document: Rc<RefCell<Document>>,
     dirty: Rc<Cell<bool>>,
+    viewport: Rc<Cell<[f32; 4]>>,
     console: StandardHost,
     events: VecDeque<HostValue>,
     waiters: VecDeque<CompletionId>,
@@ -81,10 +85,15 @@ struct DocumentHost {
     ready: Vec<(CompletionId, Result<HostValue, String>)>,
 }
 impl DocumentHost {
-    fn new(document: Rc<RefCell<Document>>, dirty: Rc<Cell<bool>>) -> Self {
+    fn new(
+        document: Rc<RefCell<Document>>,
+        dirty: Rc<Cell<bool>>,
+        viewport: Rc<Cell<[f32; 4]>>,
+    ) -> Self {
         Self {
             document,
             dirty,
+            viewport,
             console: StandardHost::new(),
             events: VecDeque::new(),
             waiters: VecDeque::new(),
@@ -155,6 +164,17 @@ impl Host for DocumentHost {
         id: CompletionId,
     ) -> Result<HostResult, String> {
         let ready = |value| Ok(HostResult::Ready(value));
+        if matches!(signature.name.as_str(), "ui.vrel" | "ui.drel" | "ui.erel") {
+            if self.dirty.get() {
+                return Err("relative geometry is stale after a document change; request it after the next layout".into());
+            }
+            return ready(spatial::query_host(
+                &self.document.borrow(),
+                self.viewport.get(),
+                &signature.name,
+                args,
+            )?);
+        }
         match (signature.name.as_str(), args) {
             ("ui.find", [HostValue::String(name)]) => {
                 let node = self
@@ -243,11 +263,15 @@ struct Browser {
     document: Option<Rc<RefCell<Document>>>,
     host: Option<DocumentHost>,
     vm: Option<Vm>,
+    pending_program: Option<Program>,
+    script_installed: bool,
     dirty: Rc<Cell<bool>>,
     diagnostics: Vec<String>,
     dimensions: (f32, f32),
     state: &'static str,
     generation: u64,
+    viewport: Rc<Cell<[f32; 4]>>,
+    geometry_script: bool,
 }
 impl Browser {
     fn new() -> Self {
@@ -255,11 +279,15 @@ impl Browser {
             document: None,
             host: None,
             vm: None,
+            pending_program: None,
+            script_installed: false,
             dirty: Rc::new(Cell::new(false)),
             diagnostics: Vec::new(),
             dimensions: (0.0, 0.0),
             state: "finished",
             generation: 0,
+            viewport: Rc::new(Cell::new([0.0; 4])),
+            geometry_script: false,
         }
     }
     fn cancel(&mut self) {
@@ -267,7 +295,9 @@ impl Browser {
             vm.cancel(host);
         }
         self.vm = None;
+        self.pending_program = None;
         self.host = None;
+        self.geometry_script = false;
     }
     fn diagnostic(&mut self, message: impl Into<String>) {
         if self.diagnostics.len() < MAX_DIAGNOSTICS {
@@ -277,6 +307,7 @@ impl Browser {
     }
     fn open(&mut self, url: &str, html: &str) -> Result<Json, String> {
         self.cancel();
+        self.script_installed = false;
         self.document = None;
         self.diagnostics.clear();
         self.state = "finished";
@@ -291,54 +322,84 @@ impl Browser {
         let document = Document::parse(url, html)?;
         let resources = document.resources();
         let document = Rc::new(RefCell::new(document));
-        self.host = Some(DocumentHost::new(document.clone(), self.dirty.clone()));
+        self.viewport
+            .set([0.0, 0.0, self.dimensions.0, self.dimensions.1]);
+        self.host = Some(DocumentHost::new(
+            document.clone(),
+            self.dirty.clone(),
+            self.viewport.clone(),
+        ));
         self.document = Some(document);
         self.dirty.set(true);
         Ok(json!({"generation":self.generation,"resources":resources}))
     }
     fn style(&mut self, url: Option<&str>, css: &str) -> Result<(), String> {
         let document = self.document.as_ref().ok_or("no active document")?;
+        // Failed installation can rebuild the previous rule set while rolling
+        // back, which invalidates its geometry snapshot as well.
+        self.dirty.set(true);
         if let Some(url) = url {
             document.borrow_mut().add_stylesheet_for(url, css)?;
         } else {
             document.borrow_mut().add_stylesheet(css)?;
         }
-        self.dirty.set(true);
         Ok(())
     }
     fn script(&mut self, source: &str) -> Result<(), String> {
-        if self.vm.is_some() {
+        if self.script_installed {
             return Err("only one script entry is permitted per document".into());
         }
         if self.document.is_none() {
             return Err("no active document".into());
         }
-        let program = compile_with_hosts(source, browser_signatures()).map_err(|e| {
+        let program = compile_with_host_defaults(
+            source,
+            browser_signatures(),
+            CompileLimits::default(),
+            &[
+                ("ui.vrel".into(), vec![Constant::String(String::new())]),
+                ("ui.erel".into(), vec![Constant::String(String::new())]),
+            ],
+        )
+        .map_err(|e| {
             format!(
                 "Rustscript bytes {}..{}: {}",
                 e.span.start, e.span.end, e.message
             )
         })?;
-        self.vm = Some(
-            Vm::new_document(
-                &program,
-                Limits {
-                    fuel: 200_000,
-                    quantum: 1024,
-                    max_frames: 128,
-                    max_tasks: 128,
-                    max_heap_bytes: 8 * 1024 * 1024,
-                    max_registers: 20_000,
-                    max_wall_time: Duration::from_millis(250),
-                },
-            )
-            .map_err(|e| e.to_string())?,
-        );
+        self.geometry_script = program.functions.iter().flat_map(|f| &f.code).any(|instruction| {
+            matches!(instruction.op, Op::HostCall { host, .. } if matches!(program.hosts[host].name.as_str(), "ui.vrel" | "ui.erel" | "ui.drel"))
+        });
+        if self.geometry_script {
+            // The first geometry layout is native preparation, not guest work.
+            // Start the unchanged document execution clock only after it finishes.
+            self.pending_program = Some(program);
+        } else {
+            self.vm = Some(Self::new_page_vm(&program)?);
+        }
+        self.script_installed = true;
         self.state = "runnable";
         Ok(())
     }
+    fn new_page_vm(program: &Program) -> Result<Vm, String> {
+        Vm::new_document(
+            program,
+            Limits {
+                fuel: 200_000,
+                quantum: 1024,
+                max_frames: 128,
+                max_tasks: 128,
+                max_heap_bytes: 8 * 1024 * 1024,
+                max_registers: 20_000,
+                max_wall_time: Duration::from_millis(250),
+            },
+        )
+        .map_err(|error| error.to_string())
+    }
     fn event(&mut self, node: u64, kind: &str, value: &str, key: &str) -> Result<(), String> {
-        if self.vm.is_none() || matches!(self.state, "finished" | "error") {
+        if (self.vm.is_none() && self.pending_program.is_none())
+            || matches!(self.state, "finished" | "error")
+        {
             let document = self.document.as_ref().ok_or("no active document")?;
             if !document.borrow().element_exists(node) {
                 return Err("stale or foreign event target".into());
@@ -364,6 +425,7 @@ impl Browser {
     }
     fn abandon(&mut self) {
         self.cancel();
+        self.script_installed = false;
         self.document = None;
         self.state = "finished";
         self.dirty.set(true);
@@ -397,6 +459,38 @@ impl Browser {
         if self.dimensions != (width, height) {
             self.dirty.set(true);
             self.dimensions = (width, height);
+            let old = self.viewport.get();
+            self.viewport.set([old[0], old[1], width, height]);
+        }
+        // Geometry-reading page programs need a finalized snapshot before their
+        // first query. Mutations invalidate it; querying again before layout is
+        // explicitly rejected instead of recursively laying out inside the VM.
+        let mut scene = None;
+        if self.geometry_script
+            && self.dirty.get()
+            && let Some(document) = &self.document
+        {
+            let laid_out = document.borrow_mut().layout_styled(width, height, measure);
+            match laid_out {
+                Ok(laid_out) => scene = Some(laid_out),
+                Err(error) => {
+                    self.dirty.set(true);
+                    self.cancel();
+                    self.state = "error";
+                    return Err(error);
+                }
+            }
+            self.dirty.set(false);
+        }
+        if let Some(program) = self.pending_program.take() {
+            match Self::new_page_vm(&program) {
+                Ok(vm) => self.vm = Some(vm),
+                Err(error) => {
+                    self.cancel();
+                    self.state = "error";
+                    return Err(error);
+                }
+            }
         }
         if self.state != "finished"
             && self.state != "error"
@@ -421,25 +515,20 @@ impl Browser {
                 }
             }
         }
-        let scene = if self.dirty.replace(false) {
-            match &self.document {
-                Some(document) => {
-                    let laid_out = document.borrow_mut().layout_styled(width, height, measure);
-                    match laid_out {
-                        Ok(scene) => Some(scene),
-                        Err(error) => {
-                            self.dirty.set(true);
-                            self.cancel();
-                            self.state = "error";
-                            return Err(error);
-                        }
-                    }
+        if self.dirty.replace(false)
+            && let Some(document) = &self.document
+        {
+            let laid_out = document.borrow_mut().layout_styled(width, height, measure);
+            match laid_out {
+                Ok(laid_out) => scene = Some(laid_out),
+                Err(error) => {
+                    self.dirty.set(true);
+                    self.cancel();
+                    self.state = "error";
+                    return Err(error);
                 }
-                None => None,
             }
-        } else {
-            None
-        };
+        }
         let next_wake = self.host.as_ref().and_then(DocumentHost::next_wake_ms);
         Ok(
             json!({"scene":scene,"runtime_state":self.state,"next_wake_ms":next_wake,"diagnostics":self.diagnostics}),
@@ -463,6 +552,14 @@ pub struct MantleTextStyle {
     pub line_height: f32,
     pub text_align: i32,
     pub direction: i32,
+    pub font_weight: f32,
+    pub font_variations: *const MantleFontVariation,
+    pub font_variation_count: usize,
+}
+#[repr(C)]
+pub struct MantleFontVariation {
+    pub tag: u32,
+    pub value: f32,
 }
 type StyledMeasure =
     unsafe extern "C" fn(*const c_char, *const MantleTextStyle, f32, *mut f32, *mut f32);
@@ -680,6 +777,17 @@ pub unsafe extern "C" fn mantle_frame_styled(
                 .map(|family| CString::new(family.replace('\0', "�")).expect("zero bytes replaced"))
                 .collect();
             let pointers: Vec<_> = families.iter().map(|family| family.as_ptr()).collect();
+            let variations: Vec<_> = style
+                .font_variations
+                .iter()
+                .map(|axis| MantleFontVariation {
+                    tag: axis
+                        .tag
+                        .bytes()
+                        .fold(0u32, |tag, byte| (tag << 8) | u32::from(byte)),
+                    value: axis.value,
+                })
+                .collect();
             let native = MantleTextStyle {
                 font_size: style.font_size,
                 bold: i32::from(style.bold),
@@ -695,6 +803,9 @@ pub unsafe extern "C" fn mantle_frame_styled(
                     _ => 0,
                 },
                 direction: i32::from(style.direction == "rtl"),
+                font_weight: style.font_weight,
+                font_variations: variations.as_ptr(),
+                font_variation_count: variations.len(),
             };
             let (mut w, mut h) = (0.0, 0.0);
             // SAFETY: all owned inputs outlive the trusted synchronous callback.
@@ -1205,5 +1316,149 @@ mod tests {
             mantle_string_free(response);
             mantle_destroy(handle);
         }
+    }
+
+    #[test]
+    fn geometry_prelayout_failure_cancels_pending_program_and_is_terminal() {
+        let mut browser = Browser::new();
+        browser
+            .open("mantle://fixture/geometry-error", "<p id=box>Text</p>")
+            .unwrap();
+        browser
+            .script("let box=ui.find('box'); let value=ui.erel(box,0,0); console.log(value.width);")
+            .unwrap();
+        assert!(browser.pending_program.is_some() && browser.vm.is_none());
+        assert!(browser.script("console.log(1);").is_err());
+        let failure = browser
+            .frame(400.0, 200.0, &mut |_, _, _, _| (f32::NAN, 10.0))
+            .unwrap_err();
+        assert!(failure.contains("invalid dimensions"));
+        assert_eq!(browser.state, "error");
+        assert!(
+            browser.pending_program.is_none() && browser.vm.is_none() && browser.host.is_none()
+        );
+        assert!(browser.dirty.get());
+        assert!(browser.script("console.log(2);").is_err());
+        let result = browser
+            .frame(400.0, 200.0, &mut |_, _, _, _| (10.0, 10.0))
+            .unwrap();
+        assert_eq!(result["runtime_state"], "error");
+        assert!(result["scene"].is_object());
+    }
+
+    #[test]
+    fn initial_geometry_layout_does_not_consume_page_vm_wall_time() {
+        let mut browser = Browser::new();
+        browser
+            .open("mantle://fixture/slow-layout", "<p id=box>Text</p>")
+            .unwrap();
+        browser.script("let box=ui.find('box'); let value=ui.erel(box,0,0); ui.setText(box,text.number(value.width));").unwrap();
+        let mut slept = false;
+        let result = browser
+            .frame(400.0, 200.0, &mut |_, _, _, _| {
+                if !slept {
+                    slept = true;
+                    std::thread::sleep(Duration::from_millis(300));
+                }
+                (10.0, 10.0)
+            })
+            .unwrap();
+        assert!(slept);
+        assert_eq!(result["runtime_state"], "finished", "{result}");
+        assert!(browser.pending_program.is_none() && browser.vm.is_some());
+        assert!(!browser.dirty.get());
+        assert!(result["diagnostics"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn deferred_geometry_program_preserves_events_and_navigation_cancels_it() {
+        let mut browser = Browser::new();
+        browser
+            .open(
+                "mantle://fixture/deferred",
+                "<button id=box>Before</button>",
+            )
+            .unwrap();
+        browser.script("let box=ui.find('box'); let bounds=ui.erel(box,0,0); let event=await ui.nextEvent(); ui.setText(box,event.kind);").unwrap();
+        let node = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("box")
+            .unwrap();
+        browser.event(node, "click", "", "").unwrap();
+        assert_eq!(browser.host.as_ref().unwrap().events.len(), 1);
+        let result = browser
+            .frame(400.0, 200.0, &mut |_, _, _, _| (10.0, 10.0))
+            .unwrap();
+        assert_eq!(result["runtime_state"], "finished");
+        assert!(
+            result["scene"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|item| item["text"] == "click")
+        );
+        browser.open("mantle://fixture/old", "<p>Old</p>").unwrap();
+        browser.script("let value=ui.vrel(0,0);").unwrap();
+        assert!(browser.pending_program.is_some());
+        browser.abandon();
+        assert!(browser.pending_program.is_none() && browser.host.is_none());
+        browser.open("mantle://fixture/new", "<p>New</p>").unwrap();
+        browser.script("console.log(42);").unwrap();
+        assert!(browser.vm.is_some() && browser.pending_program.is_none());
+    }
+
+    #[test]
+    fn failed_stylesheet_rollback_refreshes_relative_geometry() {
+        let mut browser = Browser::new();
+        let html = format!(
+            "<style>{}</style><link rel=stylesheet href='extra.css'><p id=box style='width:200px;height:100px'>Stable</p>",
+            "p{color:red}".repeat(600)
+        );
+        browser.open("mantle://fixture/rollback", &html).unwrap();
+        let initial = frame(&mut browser);
+        assert!(initial["scene"].is_object());
+        assert!(!browser.dirty.get());
+        let node = browser
+            .document
+            .as_ref()
+            .unwrap()
+            .borrow()
+            .find("box")
+            .unwrap();
+        let query = |browser: &Browser| {
+            browser
+                .document
+                .as_ref()
+                .unwrap()
+                .borrow()
+                .relative_geometry("erel", "", node, [0.0, 0.0], browser.viewport.get())
+        };
+        assert_eq!(query(&browser).unwrap().width, 200.0);
+        // Each sheet independently fits the rule budget, but their combination
+        // exceeds it and exercises installation rollback and rule rebuilding.
+        let failure = browser
+            .style(
+                Some("mantle://fixture/extra.css"),
+                &"p{color:blue}".repeat(600),
+            )
+            .unwrap_err();
+        assert!(failure.contains("rule limit"), "{failure}");
+        assert!(browser.dirty.get());
+        assert!(query(&browser).is_err());
+        let refreshed = frame(&mut browser);
+        assert!(refreshed["scene"].is_object());
+        assert!(!browser.dirty.get());
+        assert_eq!(query(&browser).unwrap().width, 200.0);
+        assert!(
+            refreshed["scene"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|item| item["text"] == "Stable")
+                .all(|item| item["color"] == json!([1.0, 0.0, 0.0, 1.0]))
+        );
     }
 }

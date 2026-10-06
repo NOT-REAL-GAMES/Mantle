@@ -22,7 +22,7 @@ function run(name, url, idleSeconds) {
   const output = join(directory, name);
   mkdirSync(output, { recursive: true });
   const beforeLaunchUnixSeconds = Date.now() / 1000;
-  const result = spawnSync(binary, ['--metrics', '--url', url, ...(offscreen ? ['--offscreen'] : [])], {
+  const result = spawnSync(binary, ['--metrics', '--url', url, '-showFPSCounter', 'NO', ...(offscreen ? ['--offscreen'] : [])], {
     cwd: root, encoding: 'utf8', timeout: 60_000, maxBuffer: 1024 * 1024,
     env: { ...process.env, MANTLE_REPORT_DIR: output, MANTLE_METRICS_SECONDS: String(idleSeconds) },
   });
@@ -30,6 +30,7 @@ function run(name, url, idleSeconds) {
   if (result.error || result.status !== 0) throw new Error(`${name} failed: ${result.error?.message ?? result.status}`);
   const native = JSON.parse(readFileSync(join(output, 'metrics.json'), 'utf8'));
   const scene = JSON.parse(readFileSync(join(output, 'metrics-scene.json'), 'utf8'));
+  if (native.fpsCounterEnabled !== false) throw new Error('Baseline measurements require the FPS overlay to be disabled; rebuild the app.');
   if (scene.title.includes('Unable to load') || native.url !== url) throw new Error(`${name} did not load its document`);
   const launchToFirstPaintMs = 1000 * (native.firstPaintUnixSeconds - beforeLaunchUnixSeconds);
   const launchToReadyPaintMs = 1000 * (native.readyPaintUnixSeconds - beforeLaunchUnixSeconds);
@@ -49,7 +50,7 @@ const medianLaunchToReadyPaintMs = (readyValues[4] + readyValues[5]) / 2;
 const installedBytes = fileBytes(app);
 const report = {
   recordedAt: new Date().toISOString(), scope: offscreen ? 'Offscreen Metal at 2x; does not verify CAMetalLayer presentation or visible-window performance' : 'Visible macOS window, wgpu Metal surface', platform: process.platform, architecture: process.arch,
-  measurement: '10 fresh processes; parent wall timestamp immediately before spawn to native first GPU submission timestamp, includes dynamic loader; not a display-presentation timestamp; OS caches not cleared. App-private physical footprint, not RSS or peak. Idle CPU includes user+system time, percentage of one core over 30 seconds after native settling; zero-duration startup samples do not measure idle CPU.',
+  measurement: 'FPS counter disabled with a process-local defaults override; saved preferences unchanged. 10 fresh processes; parent wall timestamp immediately before spawn to native first GPU submission timestamp, includes dynamic loader; not a display-presentation timestamp; OS caches not cleared. App-private physical footprint, not RSS or peak. Idle CPU includes user+system time, percentage of one core over 30 seconds after native settling; zero-duration startup samples do not measure idle CPU.',
   binarySha256: createHash('sha256').update(readFileSync(binary)).digest('hex'), installedBytes,
   medianLaunchToFirstPaintMs, medianLaunchToReadyPaintMs, minimumLaunchToFirstPaintMs: values[0], maximumLaunchToFirstPaintMs: values.at(-1),
   startup, blank, demo,

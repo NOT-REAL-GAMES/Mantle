@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Mantle · Spatial type</title>
+<style>
+body { margin: 0; padding: 28px; background: #f1f5f4; color: #183c36; font-family: system-ui; }
+h1 { font-size: 34px; font-weight: 350; margin: 10px 0 22px; }
+p { margin: 12px 0; }
+.card { background: white; border: 1px solid #cadbd6; border-radius: 12px; padding: 20px; margin-bottom: 18px; }
+.label { font-size: 13px; font-weight: 650; color: #407a6c; }
+.spatial { font-size: 40px; line-height: 1.3; font-weight: 400; font-weight: calc({ let x = erel().x; if(x < 0) { x = 0; } if(x > 1) { x = 1; } return 150 + 750 * x; }); }
+.animated { font-size: 32px; font-weight: 400; font-weight: calc({ let t = css.time() % 4; if(t > 2) { t = 4 - t; } return 200 + 300 * t; }); }
+#reference { width: 240px; height: 24px; background: #abd7c8; }
+#relative { width: 20px; width: calc({ return css.erel(50, "x", "reference"); }); height: 24px; background: #478c78; }
+#viewport { width: calc({ return css.vrel(50, "x"); }); height: 24px; background: #35769b; }
+input { width: 600px; font-size: 24px; padding: 10px; border: 1px solid #78aa9a; border-radius: 6px; }
+.tail { height: 500px; }
+</style></head><body>
+<p class="label">MANTLE / VARIABLE OUTLINES</p>
+<h1>Type has a direction.</h1>
+<p><a href="mantle://fixture/weight-stress/index.html">Open the randomized 0.2-second weight-gradient stress test</a></p>
+<div class="card"><p class="label">ELEMENT RELATIVE · REFERENCE SHAPING</p>
+<p id="flow" class="spatial">Thin on the left. Bold on the right.</p>
+<p>Real font outlines vary; line breaks and editing geometry stay stable.</p></div>
+<div class="card"><p class="label">TIME · GPU EFFECTS WITHOUT PAGE VM FRAMES</p>
+<p id="pulse" class="animated">Weight moves. Layout rests.</p></div>
+<div class="card"><p class="label">RELATIVE LENGTHS · CSS PIXELS</p>
+<p>240px reference, half its width, and half the current viewport.</p>
+<div id="reference"></div><div id="relative"></div><div id="viewport"></div></div>
+<div class="card"><p class="label">SHAPING / EDITING</p>
+<p class="spatial">office · é · Reykjavík · مرحبا · 東京 · 👋🏽</p>
+<label for="edit">Editable spatial text</label>
+<input id="edit" class="spatial" value="office · é · hello" aria-label="Editable spatial text"></div>
+<div class="tail"><p>Scroll back to compare viewport and document coordinates.</p></div>
+</body></html>

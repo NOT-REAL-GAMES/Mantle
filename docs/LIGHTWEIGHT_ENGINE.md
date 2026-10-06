@@ -204,7 +204,7 @@ host calls, parsing, layout and OS frameworks cannot be preempted by VM fuel.
 The current process has no production browser sandbox. Do not use this
 prototype for untrusted browsing with sensitive credentials.
 
-## Current renderer: wgpu and raster glyph atlases
+## Current renderer: wgpu, raster atlases and spatial outlines
 
 `wgpu` with the Metal backend is the sole page painter. Rust processes ordered
 solid/rounded-border, PNG, coverage-glyph and color-glyph quads, batching adjacent
@@ -222,6 +222,13 @@ fractional-pixel phase. Scale changes reset raster/shaping caches; unused pages
 can be evicted, while pages used by the current frame remain pinned. Exhaustion
 is reported rather than silently drawing a different backend. The current
 raster cache performs no character prewarm.
+
+Spatial font weights preserve reference shaping and use cached variable-font
+outlines filled by the GPU. Variation-axis metadata is preloaded for default,
+selected and fallback fonts; the bounded outline cache retains exact weights
+and evicts old intermediate states. Relative geometry queries, typed relative
+lengths, feedback rejection and the 100 Hz randomized weight fixture are
+specified in [SPATIAL_TEXT.md](SPATIAL_TEXT.md).
 
 Glyph textures have a 16 MiB budget, with equally sized CPU atlas pixels.
 The renderer additionally retains copied upload bytes for device reconstruction,
