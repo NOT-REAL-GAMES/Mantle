@@ -16,6 +16,10 @@ const MAX_COVERAGE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_TEXTURES: usize = 4096;
 const MAX_SIDE: u32 = 8192;
 const MAX_FRAME_PIXELS: u64 = 16 * 1024 * 1024;
+// Metal uses latency + 1 drawables. On the physical ProMotion iPhone, two
+// drawables stall nextDrawable and halve 120 Hz callback delivery. Three allow
+// presentation and rendering to overlap; desktop policy remains unchanged.
+const SURFACE_FRAME_LATENCY: u32 = if cfg!(target_os = "ios") { 2 } else { 1 };
 const COMMAND_BYTES: u64 = 96;
 const MAX_OUTLINE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_OUTLINE_SEGMENTS: usize = 2048;
@@ -872,7 +876,7 @@ impl Renderer {
                     width: self.pixels.0,
                     height: self.pixels.1,
                     present_mode: wgpu::PresentMode::Fifo,
-                    desired_maximum_frame_latency: 1,
+                    desired_maximum_frame_latency: SURFACE_FRAME_LATENCY,
                     alpha_mode: wgpu::CompositeAlphaMode::Auto,
                     view_formats: vec![],
                 },
@@ -1192,7 +1196,7 @@ impl Renderer {
         } else {
             0
         };
-        serde_json::json!({"backend":"Metal","adapter":self.adapter.get_info().name,"adapter_inter_stage_variables":self.adapter.limits().max_inter_stage_shader_variables,"requested_inter_stage_variables":self.device.limits().max_inter_stage_shader_variables,"submissions":self.submissions,"unchanged_skips":self.unchanged_skips,"draw_calls":self.draw_calls,"texture_bytes":textures as u64+1+target,"buffer_bytes":self.storage_size+16+self.dummy_outline.gpu_bytes as u64+outlines as u64,"source_bytes":textures+1+outline_sources,"outline_buffer_bytes":outlines,"outline_source_bytes":outline_sources,"outline_index_bytes":outlines-outline_sources,"outline_count":self.outlines.len(),"outline_upload_bytes_since_frame":self.outline_upload_bytes,"command_bytes":self.commands.len()*std::mem::size_of::<MantleGpuCommand>(),"texture_count":self.resources.len(),"reconstruction_count":self.reconstructs,"width":self.pixels.0,"height":self.pixels.1,"capture_peak_transient_bytes":self.capture_peak_bytes,"swapchain_bytes_included":false}).to_string()
+        serde_json::json!({"backend":"Metal","adapter":self.adapter.get_info().name,"adapter_inter_stage_variables":self.adapter.limits().max_inter_stage_shader_variables,"requested_inter_stage_variables":self.device.limits().max_inter_stage_shader_variables,"submissions":self.submissions,"unchanged_skips":self.unchanged_skips,"draw_calls":self.draw_calls,"texture_bytes":textures as u64+1+target,"buffer_bytes":self.storage_size+16+self.dummy_outline.gpu_bytes as u64+outlines as u64,"source_bytes":textures+1+outline_sources,"outline_buffer_bytes":outlines,"outline_source_bytes":outline_sources,"outline_index_bytes":outlines-outline_sources,"outline_count":self.outlines.len(),"outline_upload_bytes_since_frame":self.outline_upload_bytes,"command_bytes":self.commands.len()*std::mem::size_of::<MantleGpuCommand>(),"texture_count":self.resources.len(),"reconstruction_count":self.reconstructs,"width":self.pixels.0,"height":self.pixels.1,"capture_peak_transient_bytes":self.capture_peak_bytes,"swapchain_bytes_included":false,"requested_surface_frame_latency":SURFACE_FRAME_LATENCY}).to_string()
     }
 }
 
