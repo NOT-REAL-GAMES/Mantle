@@ -1,0 +1,104 @@
+//! Differential-test driver: bounded JavaScript source in, normalized result out.
+use rustscript_js::{DiagnosticKind, SourceTrust, compile, compile_measured};
+use rustscript_vm::js::{
+    JsException, JsHost, JsLimits, JsProgram, JsRunResult, JsRuntime, JsValue,
+};
+use serde_json::{Value, json};
+use std::io::Read;
+#[derive(Default)]
+struct Host {
+    compiler_time: std::time::Duration,
+}
+impl JsHost for Host {
+    fn take_external_active_time(&mut self) -> std::time::Duration {
+        std::mem::take(&mut self.compiler_time)
+    }
+    fn call(
+        &mut self,
+        name: &str,
+        _this: &JsValue,
+        _args: &[JsValue],
+    ) -> Result<JsValue, JsException> {
+        Err(JsException::type_error(format!(
+            "unknown test host: {name}"
+        )))
+    }
+    fn compile(&mut self, source: &[u16], url: &str) -> Result<JsProgram, JsException> {
+        let text = String::from_utf16(source)
+            .map_err(|_| JsException::syntax_error("source contains a lone surrogate"))?;
+        let (program, active) = compile_measured(url, &text, SourceTrust::TrustedFixture);
+        self.compiler_time += active;
+        program.map_err(|e| {
+            if matches!(e.kind, DiagnosticKind::Resource | DiagnosticKind::Internal) {
+                JsException::resource(e.to_string())
+            } else {
+                JsException::syntax_error(e.to_string())
+            }
+        })
+    }
+}
+fn normalized(value: &JsValue) -> Value {
+    match value {
+        JsValue::Undefined => json!({"type":"undefined"}),
+        JsValue::Null => json!({"type":"null"}),
+        JsValue::Boolean(value) => json!({"type":"boolean","value":value}),
+        JsValue::String(units) => json!({"type":"string","units":units.as_ref()}),
+        JsValue::Number(value) => {
+            let special = if value.is_nan() {
+                Some("NaN")
+            } else if *value == f64::INFINITY {
+                Some("Infinity")
+            } else if *value == f64::NEG_INFINITY {
+                Some("-Infinity")
+            } else {
+                None
+            };
+            if let Some(special) = special {
+                json!({"type":"number","special":special})
+            } else {
+                json!({"type":"number","value":value,"negativeZero":*value==0.0&&value.is_sign_negative()})
+            }
+        }
+        _ => json!({"type":"object"}),
+    }
+}
+fn main() {
+    let mut source = String::new();
+    let input = std::env::args().nth(1).unwrap_or_else(|| "--stdin".into());
+    let read = if input == "--stdin" {
+        std::io::stdin().take(1_048_577).read_to_string(&mut source)
+    } else {
+        std::fs::File::open(&input)
+            .and_then(|file| file.take(1_048_577).read_to_string(&mut source))
+    };
+    if let Err(error) = read {
+        eprintln!("{error}");
+        std::process::exit(1);
+    }
+    let program = match compile(
+        "fixture:differential.js",
+        &source,
+        SourceTrust::TrustedFixture,
+    ) {
+        Ok(program) => program,
+        Err(error) => {
+            println!("{}", json!({"error":"compile","message":error.to_string()}));
+            std::process::exit(1);
+        }
+    };
+    let mut runtime = JsRuntime::new(JsLimits::default());
+    let mut host = Host::default();
+    let run = (|| {
+        runtime.install(program)?;
+        while runtime.run(&mut host)? != JsRunResult::Idle {}
+        Ok::<_, rustscript_vm::js::JsError>(())
+    })();
+    if let Err(error) = run {
+        println!(
+            "{}",
+            json!({"error":"runtime","message":runtime.describe_error(&error)})
+        );
+        std::process::exit(1);
+    }
+    println!("{}", normalized(&runtime.get_global("result")));
+}

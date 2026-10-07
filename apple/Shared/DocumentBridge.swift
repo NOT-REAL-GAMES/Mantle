@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import CoreGraphics
 import CoreText
 
@@ -9,6 +10,56 @@ let maximumCodeBytes = 262_144
 let maximumNavigationBytes = 8_388_608
 let maximumImagePixels: UInt64 = 4_000_000
 
+// Logical effect updates are independent of display presentation. Hosts sample
+// the latest elapsed tick once per paint opportunity; missed ticks are skipped.
+let spatialAnimationUpdatesPerSecond = 240.0
+let spatialAnimationTickInterval = 1.0 / spatialAnimationUpdatesPerSecond
+func spatialAnimationTime(_ elapsed: Double) -> Double {
+    let tick = floor(max(0, elapsed) * spatialAnimationUpdatesPerSecond)
+    let seconds = tick / spatialAnimationUpdatesPerSecond
+    // Division can round down by an ULP. Preserve the tick when CSS multiplies
+    // this time by the same rate to select its deterministic random state.
+    return seconds * spatialAnimationUpdatesPerSecond < tick ? seconds.nextUp : seconds
+}
+func spatialAnimationClockChecks() -> [[String: Any]] {
+    let interval = spatialAnimationTickInterval
+    let stable = (0..<2400).allSatisfy { tick in
+        let elapsed = (Double(tick) + 0.5) * interval
+        return floor(spatialAnimationTime(elapsed) * spatialAnimationUpdatesPerSecond) == Double(tick)
+    }
+    return [
+        ["name": "animation_clock_changes_at_240_hz", "passed": spatialAnimationTime(0) == 0
+            && spatialAnimationTime(interval * 0.999) == 0
+            && floor(spatialAnimationTime(interval) * spatialAnimationUpdatesPerSecond) == 1],
+        ["name": "animation_clock_samples_latest_tick_without_rounding_back", "passed": stable
+            && floor(spatialAnimationTime(1.5) * spatialAnimationUpdatesPerSecond) == 360],
+    ]
+}
+
+typealias FetchedResource = (Data, URL, String?)
+
+struct HTMLTextResult: Decodable {
+    let source, encoding, error: String?
+    let hadErrors: Bool?
+}
+func decodeHTML(_ data: Data, transportEncoding: String?, fixture: Bool = false) -> HTMLTextResult? {
+    data.withUnsafeBytes { bytes in
+        decoded(mantle_decode_html(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count,
+                                   transportEncoding ?? "", fixture ? "utf-8" : "windows-1252"))
+    }
+}
+func htmlDecodingChecks() -> [[String: Any]] {
+    let legacy = Data(Array("<meta charset=utf-8><p>Leita a".utf8) + [0xf0] + Array(" myndum</p>".utf8))
+    let response = decodeHTML(legacy, transportEncoding: "ISO-8859-1")
+    let bom = decodeHTML(Data([0xef, 0xbb, 0xbf] + Array("<p>東京</p>".utf8)), transportEncoding: "ISO-8859-1")
+    let nul = decodeHTML(Data("<p>a\0b</p>".utf8), transportEncoding: "utf-8")
+    return [
+        ["name": "html_http_charset_overrides_conflicting_meta", "passed": response?.source?.contains("Leita að myndum") == true && response?.encoding == "windows-1252"],
+        ["name": "html_bom_overrides_http_charset", "passed": bom?.source == "<p>東京</p>" && bom?.encoding == "UTF-8"],
+        ["name": "html_nul_replaced_before_c_string_boundary", "passed": nul?.source == "<p>a�b</p>"],
+    ]
+}
+
 func sourceText(_ data: Data) -> String? {
     guard let text = String(data: data, encoding: .utf8), !text.contains("\0") else { return nil }
     return text
@@ -18,6 +69,9 @@ struct PaintItem: Decodable {
     struct Variation: Decodable { let tag: String; let value: Double }
     let id: UInt64
     let kind: String
+    let checked, clickable: Bool
+    let inputType, placeholder: String?
+    let readOnly, disabled, required, multiple: Bool?
     let x, y, width, height: Double
     let text, href, src: String
     let color, background, borderColor: [Double]
@@ -45,20 +99,49 @@ struct PaintItem: Decodable {
         return CGRect(x: clip[0], y: clip[1], width: max(0, clip[2]), height: max(0, clip[3]))
     }
 }
+
+/// The HTML single-line value algorithm, also enforced by the Rust document.
+/// Invalid intermediate email/URL strings are editable; validity is separate.
+func sanitizedInputValue(_ value: String, type: String, multiple: Bool = false) -> String {
+    let line = value.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
+    let whitespace = CharacterSet(charactersIn: "\u{0009}\u{000A}\u{000C}\u{000D} ")
+    if type == "email" && multiple {
+        return line.components(separatedBy: ",").map { $0.trimmingCharacters(in: whitespace) }.joined(separator: ",")
+    }
+    return type == "email" || type == "url" ? line.trimmingCharacters(in: whitespace) : line
+}
 struct Scene: Decodable {
     let title, url: String
     let width, height, contentHeight: Double
     let items: [PaintItem]
     let diagnostics: [String]
+    let scriptBlocker: String?
     let calcStatistics: [String: Int]?
 }
-struct Resource: Decodable { let url, kind: String; let node: UInt64 }
+
+/// A later cosmetic warning must not hide why a page's script could not run.
+/// Keep the full diagnostic arrays intact for evidence and detailed inspection.
+func pageStatusDiagnostic(gpuError: String?, runtimeState: String, runtimeDiagnostics: [String],
+                          scriptBlocker: String?, documentDiagnostics: [String]) -> String? {
+    if let gpuError { return gpuError }
+    if runtimeState == "error" { return runtimeDiagnostics.last ?? "Page execution failed" }
+    return scriptBlocker ?? runtimeDiagnostics.last ?? documentDiagnostics.last
+}
+struct Resource: Decodable {
+    let url, kind: String
+    let node: UInt64
+    let request: UInt64?
+    var isJavaScript: Bool { kind == "javascript" || kind == "javascript-module" }
+    var realmOwned: Bool { isJavaScript || kind == "rustscript" || (request ?? 0) != 0 }
+}
 struct OpenResult: Decodable { let generation: UInt64?; let resources: [Resource]?; let error: String? }
 struct FrameResult: Decodable {
     let scene: Scene?
     let runtimeState: String
     let nextWakeMs: Double?
     let diagnostics: [String]
+    let resources: [Resource]?
+    let javascriptStatistics: [String: Double]?
 }
 struct SpatialResult: Decodable { let ok: Bool?; let pendingLayout: Bool?; let error: String?; let weights: [Double]?; let value: [String: Double]? }
 
@@ -92,6 +175,31 @@ let measureStyledText: @convention(c) (UnsafePointer<CChar>?, UnsafePointer<Mant
     outHeight?.pointee = Float(measured.height)
 }
 
+/// Module HTTP responses require a recognized JavaScript MIME essence.
+/// Parameters are allowed; no extension sniffing or HTML/plain-text fallback.
+func isJavaScriptMIME(_ contentType: String?) -> Bool {
+    guard let contentType else { return false }
+    let essence = contentType.prefix { $0 != ";" }
+        .trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n")).lowercased()
+    return ["application/ecmascript", "application/javascript", "application/x-ecmascript",
+            "application/x-javascript", "text/ecmascript", "text/javascript", "text/javascript1.0",
+            "text/javascript1.1", "text/javascript1.2", "text/javascript1.3", "text/javascript1.4",
+            "text/javascript1.5", "text/jscript", "text/livescript", "text/x-ecmascript",
+            "text/x-javascript"].contains(essence)
+}
+func javaScriptMIMEChecks() -> [[String: Any]] {
+    let accepted = ["text/javascript", "application/javascript; charset=utf-8", "  TEXT/JAVASCRIPT \t; charset=UTF-8",
+                    "application/ecmascript", "text/javascript1.5", "text/x-javascript"]
+    let rejected: [String?] = [nil, "", "text/plain", "text/html", "application/json", "application/octet-stream",
+                               "application/javascriptx", "text /javascript", "text/javascript, text/plain",
+                               "\u{00a0}text/javascript", "\u{000c}text/javascript"]
+    return [
+        ["name": "module_mime_accepts_javascript_essence_and_parameters", "passed": accepted.allSatisfy { isJavaScriptMIME($0) }],
+        ["name": "module_mime_rejects_absent_ambiguous_and_nonjavascript_types", "passed": rejected.allSatisfy { !isJavaScriptMIME($0) }],
+        ["name": "module_resource_is_realm_owned", "passed": Resource(url: "https://example.test/main.js", kind: "javascript-module", node: 1, request: nil).realmOwned]
+    ]
+}
+
 /// URLSession's default TLS validation remains authoritative. Data is bounded
 /// while streaming, and redirect destinations are checked before following them.
 final class ResourceFetch: NSObject, URLSessionDataDelegate {
@@ -99,20 +207,23 @@ final class ResourceFetch: NSObject, URLSessionDataDelegate {
     private var task: URLSessionDataTask?
     private var bytes = Data()
     private let limit: Int
+    private let requireJavaScriptMIME: Bool
     private let allowed: (URL) -> Bool
     private let consume: (Int) -> Bool
     private var finished = false
     private var redirects = 0
-    private let completion: (Result<(Data, URL), Error>) -> Void
+    private let completion: (Result<FetchedResource, Error>) -> Void
 
-    init(url: URL, limit: Int, allowed: @escaping (URL) -> Bool, consume: @escaping (Int) -> Bool, completion: @escaping (Result<(Data, URL), Error>) -> Void) {
+    init(url: URL, limit: Int, requireJavaScriptMIME: Bool = false, allowed: @escaping (URL) -> Bool, consume: @escaping (Int) -> Bool, completion: @escaping (Result<FetchedResource, Error>) -> Void) {
         self.limit = limit
+        self.requireJavaScriptMIME = requireJavaScriptMIME
         self.allowed = allowed
         self.consume = consume
         self.completion = completion
         super.init()
         let configuration = URLSessionConfiguration.ephemeral
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
+        configuration.httpAdditionalHeaders = ["User-Agent": "Mantle/0.1"]
         configuration.timeoutIntervalForRequest = 20
         configuration.timeoutIntervalForResource = 30
         session = URLSession(configuration: configuration, delegate: self, delegateQueue: .main)
@@ -120,13 +231,14 @@ final class ResourceFetch: NSObject, URLSessionDataDelegate {
         task?.resume()
     }
     func cancel() { task?.cancel(); finish(.failure(NSError(domain: "Mantle", code: 1, userInfo: [NSLocalizedDescriptionKey: "Navigation cancelled"]))) }
-    private func finish(_ result: Result<(Data, URL), Error>) {
+    private func finish(_ result: Result<FetchedResource, Error>) {
         guard !finished else { return }
         finished = true
         session.invalidateAndCancel()
         completion(result)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        guard !finished else { completionHandler(nil); return }
         redirects += 1
         guard redirects <= 5, let url = request.url, url.scheme?.lowercased() == "https", allowed(url) else {
             completionHandler(nil)
@@ -136,6 +248,7 @@ final class ResourceFetch: NSObject, URLSessionDataDelegate {
         completionHandler(request)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse, completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+        guard !finished else { completionHandler(.cancel); return }
         guard let url = response.url, allowed(url),
               let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode),
               response.expectedContentLength <= Int64(limit) else {
@@ -143,9 +256,15 @@ final class ResourceFetch: NSObject, URLSessionDataDelegate {
             finish(.failure(NSError(domain: "Mantle", code: 3, userInfo: [NSLocalizedDescriptionKey: "Resource response rejected (status, origin, or byte limit)"])))
             return
         }
+        if requireJavaScriptMIME && !isJavaScriptMIME(http.value(forHTTPHeaderField: "Content-Type")) {
+            completionHandler(.cancel)
+            finish(.failure(NSError(domain: "Mantle", code: 13, userInfo: [NSLocalizedDescriptionKey: "Module response requires a JavaScript MIME type"])))
+            return
+        }
         completionHandler(.allow)
     }
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        guard !finished else { return }
         guard consume(data.count) else {
             finish(.failure(NSError(domain: "Mantle", code: 8, userInfo: [NSLocalizedDescriptionKey: "Navigation resource budget exceeded"])))
             return
@@ -157,8 +276,9 @@ final class ResourceFetch: NSObject, URLSessionDataDelegate {
         bytes.append(data)
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        guard !finished else { return }
         if let error { finish(.failure(error)) }
-        else if let url = task.response?.url { finish(.success((bytes, url))) }
+        else if let url = task.response?.url { finish(.success((bytes, url, task.response?.textEncodingName))) }
         else { finish(.failure(NSError(domain: "Mantle", code: 5, userInfo: [NSLocalizedDescriptionKey: "Empty response"]))) }
     }
 }
@@ -182,4 +302,19 @@ struct SubmissionFPSMeter {
         guard let tick = tick(seconds) else { return 0 }
         return buckets.filter { $0.tick > tick - 100 && $0.tick <= tick }.reduce(0) { $0 + $1.count }
     }
+}
+
+// Data images use the same PNG admission path as fetched images. Decode only
+// bounded, explicit base64 payloads; other formats complete asynchronously as errors.
+func dataPNG(_ source: String) -> Data? {
+    let prefix = "data:image/png;base64,"
+    guard source.count <= maximumResourceBytes * 4 / 3 + 128,
+          source.lowercased().hasPrefix(prefix),
+          let data = Data(base64Encoded: String(source.dropFirst(prefix.count))),
+          data.count <= maximumResourceBytes else { return nil }
+    return data
+}
+
+func resourceDigest(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }

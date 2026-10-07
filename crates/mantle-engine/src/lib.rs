@@ -7,7 +7,12 @@ mod geometry;
 mod layout_tree;
 pub use calc::CalcStatistics;
 pub use geometry::{RelativeValue, SpatialStatistics};
+mod input;
+pub use input::InputValidity;
 mod dom;
+mod script;
+mod web_dom;
+pub use web_dom::{DomNode, ScriptResource};
 mod layout;
 pub use dom::Document;
 pub type TextMeasurer<'a> = dyn FnMut(&str, f32, bool, f32) -> (f32, f32) + 'a;
@@ -33,16 +38,52 @@ pub struct TextStyle {
     pub line_height: f32,
 }
 
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct CssStatistics {
+    pub nodes: usize,
+    pub rules: usize,
+    pub candidates: usize,
+    pub matching_checks: usize,
+    pub prefix_cache_hits: usize,
+    pub matching_work_units: usize,
+    pub prefix_cache_entries: usize,
+}
 #[derive(Clone, Debug, Serialize)]
 pub struct Resource {
     pub url: String,
     pub kind: String,
     pub node: u64,
+    /// Zero identifies an original parser resource; dynamic images use revisions.
+    #[serde(skip_serializing_if = "zero_request")]
+    pub request: u64,
+}
+fn zero_request(value: &u64) -> bool {
+    *value == 0
+}
+fn false_value(value: &bool) -> bool {
+    !*value
+}
+fn text_input_type(value: &str) -> bool {
+    value == "text"
 }
 #[derive(Clone, Debug, Serialize)]
 pub struct PaintItem {
     pub id: u64,
     pub kind: String,
+    pub checked: bool,
+    pub clickable: bool,
+    #[serde(skip_serializing_if = "text_input_type")]
+    pub input_type: String,
+    #[serde(skip_serializing_if = "false_value")]
+    pub read_only: bool,
+    #[serde(skip_serializing_if = "false_value")]
+    pub disabled: bool,
+    #[serde(skip_serializing_if = "false_value")]
+    pub required: bool,
+    #[serde(skip_serializing_if = "false_value")]
+    pub multiple: bool,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub placeholder: String,
     pub x: f32,
     pub y: f32,
     pub width: f32,
@@ -81,5 +122,10 @@ pub struct Scene {
     pub content_height: f32,
     pub items: Vec<PaintItem>,
     pub diagnostics: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script_blocker: Option<String>,
     pub calc_statistics: CalcStatistics,
 }
+
+mod error;
+pub use error::{EngineErrorKind, classify_error};

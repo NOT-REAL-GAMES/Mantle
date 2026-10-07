@@ -5,6 +5,16 @@ import CoreText
 /// All geometry below is in this flipped view's local point coordinates.
 final class GPUTextInput: NSView, NSTextInputClient {
     var nodeID: UInt64 = 0
+    var inputType = "text"
+    var multiple = false
+    var readOnly = false { didSet { if readOnly { cancelComposition() }; refreshCaretActivity() } }
+    var disabled = false {
+        didSet {
+            if disabled { cancelComposition(); if isFocused { window?.makeFirstResponder(nil) } }
+            setAccessibilityEnabled(!disabled)
+            refreshCaretActivity()
+        }
+    }
     var font: NSFont = .systemFont(ofSize: 16) { didSet { invalidateText() } }
     var style: PageTextStyle? {
         didSet {
@@ -56,8 +66,8 @@ final class GPUTextInput: NSView, NSTextInputClient {
     }
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
-    override var acceptsFirstResponder: Bool { true }
-    override var canBecomeKeyView: Bool { !isHiddenOrHasHiddenAncestor && bounds.width > 0 && bounds.height > 0 }
+    override var acceptsFirstResponder: Bool { !disabled }
+    override var canBecomeKeyView: Bool { !disabled && !isHiddenOrHasHiddenAncestor && bounds.width > 0 && bounds.height > 0 }
     override var undoManager: UndoManager? { edits }
     override var inputContext: NSTextInputContext? {
         if textInputContext == nil { textInputContext = NSTextInputContext(client: self) }
@@ -147,8 +157,7 @@ final class GPUTextInput: NSView, NSTextInputClient {
     static func valid(_ value: String) -> Bool { !value.contains("\0") && value.utf8.count <= 8192 }
     private static func insertion(_ value: Any) -> String {
         let string = (value as? NSAttributedString)?.string ?? (value as? String) ?? ""
-        return string.replacingOccurrences(of: "\r\n", with: " ").replacingOccurrences(of: "\n", with: " ")
-            .replacingOccurrences(of: "\r", with: " ").replacingOccurrences(of: "\t", with: " ")
+        return string.replacingOccurrences(of: "\r", with: "").replacingOccurrences(of: "\n", with: "")
     }
     private func bounded(_ range: NSRange) -> NSRange {
         let ns = text as NSString
@@ -198,15 +207,9 @@ final class GPUTextInput: NSView, NSTextInputClient {
         if !edits.isUndoing && !edits.isRedoing { edits.endUndoGrouping() }
     }
     private func restore(_ state: EditState) {
+        guard !disabled, !readOnly else { return }
         let old = EditState(text: committed, selection: selection)
-        guard notifyChange(state.text) else { onReject?(); return }
-        registerUndo(old)
-        compositionOriginal = nil
-        marked = NSRange(location: NSNotFound, length: 0)
-        text = state.text; committed = state.text
-        selection = bounded(state.selection); anchor = selection.location
-        invalidateText()
-        NSAccessibility.post(element: self, notification: .valueChanged)
+        _ = accept(state.text, selection: state.selection, before: old)
     }
     private func notifyChange(_ value: String) -> Bool {
         dispatchingChange = true
@@ -214,6 +217,8 @@ final class GPUTextInput: NSView, NSTextInputClient {
         return onChange?(value) != false
     }
     @discardableResult private func accept(_ candidate: String, selection newSelection: NSRange, before: EditState) -> Bool {
+        let candidate = sanitizedInputValue(candidate, type: inputType, multiple: multiple)
+        guard !disabled, !readOnly else { return false }
         guard Self.valid(candidate), notifyChange(candidate) else { onReject?(); return false }
         if before.text != candidate { registerUndo(before) }
         text = candidate; committed = candidate
@@ -225,6 +230,7 @@ final class GPUTextInput: NSView, NSTextInputClient {
         return true
     }
     private func replace(_ replacement: String, range: NSRange) {
+        guard !disabled, !readOnly else { return }
         let range = bounded(range)
         let before = compositionOriginal ?? EditState(text: committed, selection: selection)
         let candidate = (text as NSString).replacingCharacters(in: range, with: replacement)
@@ -248,6 +254,7 @@ final class GPUTextInput: NSView, NSTextInputClient {
         replace(Self.insertion(string), range: target)
     }
     func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        guard !disabled, !readOnly else { return }
         let inserted = Self.insertion(string)
         let target = bounded(replacementRange.location != NSNotFound ? replacementRange : (hasMarkedText() ? marked : selection))
         let candidate = (text as NSString).replacingCharacters(in: target, with: inserted)
@@ -316,7 +323,7 @@ final class GPUTextInput: NSView, NSTextInputClient {
     override func selectAll(_ sender: Any?) { changeSelection(NSRange(location: 0, length: text.utf16.count)) }
     @objc func copy(_ sender: Any?) { copySelection(to: .general) }
     @objc func cut(_ sender: Any?) {
-        guard selection.length > 0 else { return }
+        guard !disabled, !readOnly, selection.length > 0 else { return }
         copySelection(to: .general)
         replace("", range: selection)
     }
@@ -423,6 +430,7 @@ final class GPUTextInput: NSView, NSTextInputClient {
     override func moveToEndOfDocumentAndModifySelection(_ sender: Any?) { moveToEndOfLineAndModifySelection(sender) }
 
     override func mouseDown(with event: NSEvent) {
+        guard !disabled else { return }
         window?.makeFirstResponder(self)
         unmarkText()
         let clicked = index(at: convert(event.locationInWindow, from: nil))
@@ -444,6 +452,7 @@ final class GPUTextInput: NSView, NSTextInputClient {
     }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .iBeam) }
     override func becomeFirstResponder() -> Bool {
+        guard !disabled else { return false }
         scrollToVisible(bounds)
         resetCaret(); onInvalidate?()
         // AppKit sets window.firstResponder after this method returns.
@@ -472,7 +481,7 @@ final class GPUTextInput: NSView, NSTextInputClient {
     private func resetCaret() { caretVisible = true; blink?.invalidate(); blink = nil; refreshCaretActivity() }
     /// Call after clipping/visibility changes; no timer exists for an idle page.
     func refreshCaretActivity() {
-        let active = isFocused && selection.length == 0 && window?.isKeyWindow == true && window?.isMiniaturized == false
+        let active = !disabled && !readOnly && isFocused && selection.length == 0 && window?.isKeyWindow == true && window?.isMiniaturized == false
             && !isHiddenOrHasHiddenAncestor && !visibleRect.intersection(textClipRect).isEmpty
             && window?.occlusionState.contains(.visible) == true
         if !active {
@@ -591,7 +600,22 @@ final class GPUTextInput: NSView, NSTextInputClient {
         input.onChange = { changes.append($0); return true }
         input.selectAll(nil)
         input.insertText("a\nb\tc", replacementRange: unspecified)
-        check("gpu_input_single_line_paste", input.stringValue == "a b c")
+        check("gpu_input_single_line_paste", input.stringValue == "ab\tc")
+        input.inputType = "email"; input.multiple = true; input.selectAll(nil)
+        input.insertText("  a@b.test , c@d.test  ", replacementRange: unspecified)
+        check("gpu_input_email_list_sanitized", input.stringValue == "a@b.test,c@d.test" && changes.last == input.stringValue)
+        input.inputType = "text"; input.updateValue(" old "); input.selectAll(nil)
+        input.insertText("new", replacementRange: unspecified); input.inputType = "email"; input.undo(nil)
+        check("gpu_input_undo_after_type_change_sanitized", input.stringValue == "old" && changes.last == "old")
+        input.redo(nil)
+        check("gpu_input_redo_after_type_change", input.stringValue == "new")
+        input.updateValue("a@b.test,c@d.test")
+        input.readOnly = true; input.selectAll(nil); input.insertText("blocked", replacementRange: unspecified)
+        input.setMarkedText("blocked", selectedRange: NSRange(location: 0, length: 0), replacementRange: unspecified)
+        check("gpu_input_readonly_selectable_not_editable", input.accessibilitySelectedText() == "a@b.test,c@d.test" && !input.hasMarkedText())
+        input.readOnly = false; input.disabled = true; input.insertText("blocked", replacementRange: unspecified)
+        check("gpu_input_disabled_not_focusable_or_editable", !input.acceptsFirstResponder && !input.canBecomeKeyView && input.stringValue == "a@b.test,c@d.test")
+        input.disabled = false; input.inputType = "text"; input.multiple = false
         input.updateValue(String(repeating: "W", count: 40)); input.moveToEndOfLine(nil)
         check("gpu_input_horizontal_scroll", input.horizontalOffset > 0 && input.caretRect.minX <= input.textClipRect.maxX)
         input.setFrameSize(NSSize(width: 80, height: 32))
@@ -611,16 +635,39 @@ final class GPUTextInput: NSView, NSTextInputClient {
         input.removeFromSuperview(); window.close()
         input.shutdown()
         check("gpu_input_idle_has_no_timer", input.blink == nil)
+        let checkbox = GPUActionControl(frame: NSRect(x: 0, y: 0, width: 20, height: 20))
+        checkbox.isCheckbox = true
+        checkbox.setAccessibilityRole(.checkBox)
+        checkbox.onActivate = { [weak checkbox] in checkbox?.checked.toggle() }
+        let down = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
+        let up = NSEvent.keyEvent(with: .keyUp, location: .zero, modifierFlags: [], timestamp: 0,
+            windowNumber: 0, context: nil, characters: " ", charactersIgnoringModifiers: " ", isARepeat: false, keyCode: 49)!
+        checkbox.keyDown(with: down)
+        check("gpu_checkbox_space_waits_for_release", checkbox.isPressed && !checkbox.checked)
+        checkbox.keyUp(with: up)
+        check("gpu_checkbox_space_and_accessibility_value", checkbox.checked && !checkbox.isPressed
+            && (checkbox.accessibilityValue() as? NSNumber)?.boolValue == true)
+        _ = checkbox.accessibilityPerformPress()
+        check("gpu_checkbox_accessibility_activation", !checkbox.checked)
         return results
     }
 }
 
 /// Nonpainting button/link responder. The owner submits its visuals to wgpu.
 final class GPUActionControl: NSView {
+    var disabled = false { didSet { setAccessibilityEnabled(!disabled); if disabled { isPressed = false } } }
     var nodeID: UInt64 = 0
     var title = ""
     var font: NSFont = .systemFont(ofSize: 16)
+    var isCheckbox = false
+    var checked = false {
+        didSet {
+            if checked != oldValue { NSAccessibility.post(element: self, notification: .valueChanged) }
+        }
+    }
     var onActivate: (() -> Void)?
+    var onActivateAt: ((CGPoint) -> Void)?
     var onInvalidate: (() -> Void)?
     private(set) var isPressed = false
     private var trackingClick = false
@@ -632,18 +679,22 @@ final class GPUActionControl: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
     override var isFlipped: Bool { true }
     override var isOpaque: Bool { false }
-    override var acceptsFirstResponder: Bool { true }
-    override var canBecomeKeyView: Bool { !isHiddenOrHasHiddenAncestor && bounds.width > 0 && bounds.height > 0 }
+    override var acceptsFirstResponder: Bool { !disabled }
+    override var canBecomeKeyView: Bool { !disabled && !isHiddenOrHasHiddenAncestor && bounds.width > 0 && bounds.height > 0 }
     override func draw(_ dirtyRect: NSRect) {}
-    override func mouseDown(with event: NSEvent) { window?.makeFirstResponder(self); trackingClick = true; isPressed = true; onInvalidate?() }
+    override func mouseDown(with event: NSEvent) { guard !disabled else { return }; window?.makeFirstResponder(self); trackingClick = true; isPressed = true; onInvalidate?() }
     override func mouseDragged(with event: NSEvent) { isPressed = bounds.contains(convert(event.locationInWindow, from: nil)); onInvalidate?() }
     override func mouseUp(with event: NSEvent) {
-        let activate = trackingClick && bounds.contains(convert(event.locationInWindow, from: nil))
+        let activate = !disabled && trackingClick && bounds.contains(convert(event.locationInWindow, from: nil))
         trackingClick = false; isPressed = false; onInvalidate?()
-        if activate { onActivate?() }
+        if activate {
+            if let onActivateAt { onActivateAt(convert(event.locationInWindow, from: nil)) }
+            else { onActivate?() }
+        }
     }
-    func performClick(_ sender: Any?) { onActivate?() }
+    func performClick(_ sender: Any?) { if !disabled { onActivate?() } }
     override func keyDown(with event: NSEvent) {
+        guard !disabled else { return }
         if event.charactersIgnoringModifiers == " " { isPressed = true; onInvalidate?() }
         else if event.keyCode == 36 || event.keyCode == 76 { onActivate?() }
         else if event.keyCode == 48 {
@@ -652,11 +703,13 @@ final class GPUActionControl: NSView {
         } else { super.keyDown(with: event) }
     }
     override func keyUp(with event: NSEvent) {
+        guard !disabled else { return }
         if event.charactersIgnoringModifiers == " " && isPressed { isPressed = false; onInvalidate?(); onActivate?() }
         else { super.keyUp(with: event) }
     }
-    override func becomeFirstResponder() -> Bool { scrollToVisible(bounds); onInvalidate?(); return true }
+    override func becomeFirstResponder() -> Bool { guard !disabled else { return false }; scrollToVisible(bounds); onInvalidate?(); return true }
     override func resignFirstResponder() -> Bool { isPressed = false; onInvalidate?(); return true }
-    override func accessibilityPerformPress() -> Bool { onActivate?(); return true }
+    override func accessibilityPerformPress() -> Bool { guard !disabled else { return false }; onActivate?(); return true }
+    override func accessibilityValue() -> Any? { isCheckbox ? NSNumber(value: checked) : nil }
     override func resetCursorRects() { addCursorRect(bounds, cursor: .pointingHand) }
 }

@@ -1,7 +1,603 @@
 # Mantle implementation status
 
-Date: 2026-10-06. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
+Date: 2026-10-07. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
+
+## Current checkpoint: JavaScript components, checklist layout and iPhone scrolling
+
+The main live HTML5test page completes at **12/588** on macOS and the physical
+iPhone, with all eight categories, row expansion, the missing-feature filter,
+scrolling, reload and navigation. Unsupported features retain the website's own
+failed results. This is a prototype checklist result, not standards conformance.
+No URL-specific branch or resource-limit increase was introduced.
+
+The reported macOS **Debug** timeout was reproduced at `base.js:773:18`.
+Sampling attributed about 64% of JavaScript time to garbage collection. Caching
+immutable bytecode's exact owned-byte total and replacing temporary mark-set
+membership with heap-local mark bits removes repeated tracing bookkeeping.
+Mark storage is explicitly charged on allocation and after collection; roots,
+collection policy and quotas remain intact. The first hash-set attempt still
+exceeded two seconds and was replaced, rather than reported as a fix. Final
+Debug passes **15/15** live checklist checks with a maximum job of **1,689,544 µs**
+and **8,539,503 units**, within the unchanged 2-second/10-million-unit limits.
+Release maxima are **318,562 µs on Mac / 249,845 µs on iPhone**. Accounted peak
+heap is about **8.33 MB**, including roughly **62 KB** of retained mark metadata,
+under the existing 16 MiB profile. New statistics expose GC CPU, visited entries
+and mark bytes separately. Evidence includes
+`artifacts/checklist-fixes-macos-debug-marked-html5test` and
+`artifacts/checklist-final-macos-html5test`.
+
+Block/conditional function declarations now implement block-entry lexical
+initialization and the supported sloppy-script Annex B outer-binding behavior.
+Strict scripts/modules retain lexical scope, with eligibility, hoisting, abrupt
+exit, eval and collection regressions. **48 new Node cases** cover semantics and
+early errors. The unchanged live `reporting.js` compiles through the bounded
+untrusted frontend into **73 functions / 7,005 instructions**; its SHA-256 is
+`0eaf695ea5ab0cc62dbe816ed55197469f3c4b0af058e73357338caa6cdd4ff7`.
+**The comparison page remains blocked by `CSS cascade complexity limit exceeded`**
+after generating content. Its original declaration error is resolved. The
+diagnostic harness now distinguishes an unfinished document from failure to
+submit any GPU frame, and preserves the status and activity state at timeout.
+Evidence: `artifacts/block-functions-audit`,
+`artifacts/checklist-final-reporting-profile.json`, and
+`artifacts/checklist-final-macos-compare/readiness-timeout.json`. Compare services
+remain outside the main checklist acceptance milestone; no CSS quota was raised.
+
+CSS now supports atomic `inline-block` wrapping, shrink-to-fit widths, boundary
+whitespace, alignment and independent inner layout, plus Taffy's float/clear
+algorithm. The logo and navigation are horizontal in inspected GPU captures.
+Flex children retain blockified dimensions/margins; hit-test IDs and geometry
+remain document-owned. Twelve engine regressions and a new `inline-layout`
+fixture cover these paths. Full inline fragmentation, accurate font baselines
+and line-by-line text exclusion around floats remain explicitly diagnosed gaps.
+Older typography/calculation fixtures now specify their intended block links,
+labels and inputs instead of relying on the previous all-block fallback.
+
+The iPhone's Metal surface is a fixed viewport sibling beneath the transparent
+native scroller, eliminating the old drawable's scroll/counter-scroll jump.
+A common-mode display link coalesces offsets and stays alive throughout dragging
+and deceleration; clean ticks do no GPU or VM work. Final callbacks drain the
+last offset and stop it. Device tests verify fixed geometry, inset handling,
+coalescing, link reuse at sparse offsets, and idle shutdown. The user separately
+confirmed both the original jitter and subsequent momentum stutter are resolved.
+The page text responder also uses a nonpainting layer; forced display and the
+actual page hierarchy allocate no native text painter/backing content.
+
+The physical device reports **120 Hz maximum**, and the shipped plist enables
+high-refresh display links. The FPS overlay counts successful page GPU
+submissions in a rolling second; isolated tests return 60, 90, 120 and 240 for
+those rates. It is not a measurement of physical presentation. The user's Safari
+TestUFO screenshot independently reports 120 FPS / 120 Hz. Mantle's original
+60 FPS reading was accurate: sampled Rust submissions and meter notifications
+match exactly, with zero page VM frames during the animation.
+
+The bottleneck was narrowed to Metal drawable availability. A controlled
+physical Release comparison on the same “Weight moves. Layout rests.” viewport
+records **60.00 submissions/s / 60.01 callbacks/s with two drawables**, versus
+**99.97 submissions/s / 119.97 callbacks/s with three**. Mean `nextDrawable()`
+wall time falls from **9.91 ms to 0.61 ms**, and whole-render wall time from
+**15.57 ms to 3.32 ms**. All **106 A/B checks pass**, including exact submission
+accounting, drawable acquisitions, stable viewport/count, no VM advancement and
+restoration of the original setting. Low Power Mode is off and thermal state
+nominal for both samples. The user also observed the counter rise to about 100.
+Evidence: `artifacts/ios-drawable-ab-release/self-test.json`.
+
+The renderer now requests **surface frame latency 2 on iOS**, which the pinned
+Metal backend maps to **three reusable drawables**; desktop remains at latency 1.
+The production three-drawable configuration passes **102 Debug physical checks**,
+including reported frame latency 2 and an actual count of 3 before/after sampling.
+That Debug run measures 107.89 callbacks/s and 95.21 submissions/s. The Release
+production run was awaiting its report when the user made the iPhone unavailable;
+it was stopped, and its physical result is pending. The controlled Release A/B
+results above remain separate evidence. During that comparison the effect clock
+was still 100 Hz, explaining 63 unchanged skips across 378 three-drawable
+callbacks and the roughly 100 FPS counter; there is no artificial counter cap.
+This measured viewport adds an estimated **11,842,200 bytes (11.29 MiB)** of
+BGRA8 drawable pixel storage versus two, excluding alignment/metadata. This is
+system-managed presentation memory, separately reported from renderer-owned
+textures/buffers and installed application bytes. Exact presentation latency,
+physical displayed-frame pacing and sustained power/footprint remain unmeasured;
+three drawables permit more overlap and can increase queued-frame latency.
+The optional `--drawable-ab` runner reproduces the comparison and rejects stale
+ordinary reports; default diagnostics sample the production configuration.
+
+At the user's subsequent request, the random weight fixture and Apple animation
+clock now target **240 states per second (1/240 s, about 4.17 ms)**. Eleven seeded
+weight stops still interpolate across unchanged reference geometry. Each actual
+paint samples the current state; missed states are skipped without a backlog,
+extra page-VM jobs or a change to resource limits. The iPhone remains paced by
+its display link; 240 logical states/s does not promise 240 presented frames/s.
+GPU boundary captures, bounded replay and engine tests pass at the new interval.
+The Mac's 120-state fixture replay measures preparation/submission median
+**2.29 ms**, p95 **5.41 ms**, maximum **5.51 ms**; this deterministic replay does
+not establish 240 FPS presentation. GPU captures at 1×/2× preserve geometry,
+change at tick boundaries and respect cache limits.
+The iOS self-test also samples the actual random-weight paragraph separately
+from the smooth pulse. **Physical 240 Hz stress validation is pending because
+the user took the iPhone away; no further device run or simulator is started.**
+
+The earlier component work is included: ordinary classes/inheritance/super,
+Object entries/values/assign, UTF-16 padding/replacement helpers, and live
+JavaScript-created inline stylesheets. The `components` fixture builds cards
+from an initially empty body, and its button adds/restyles content. Eight audited
+constant parser getters avoid redundant guards while retaining all numeric
+quotas and 470 guarded entry points. **openDAW still does not run**: its unchanged
+bundle now parses, then rejects unsupported rest-parameter functions at bytes
+54,746..55,158 before executing instructions. Imports, async/Promises, collections,
+fetch and other browser APIs remain further work. See
+[JAVASCRIPT.md](JAVASCRIPT.md) and
+[JAVASCRIPT_GENERATED_CONTENT.md](JAVASCRIPT_GENERATED_CONTENT.md).
+
+Final portable verification passes **429 Rust tests**, formatting, warnings-denied
+workspace Clippy, **313 Node tests**, WASM build/target Clippy and the native
+diagnostic probe. The command-line app and Xcode macOS/iOS **Debug and Release**
+builds pass serially with one compiler job. Mac passes **190 fixture checks**
+and **15 live checklist checks**, with 1×/2× GPU captures. Earlier physical
+iPhone builds pass **102 fixture checks in each configuration** and **15 Release
+live checklist checks**, including GPU readback. These precede the 240 Hz clock
+change; current physical gates are distinguished above. No simulator was started.
+Current portable, serial native and offscreen runtime reports use
+`artifacts/weight-240-*`; the previous checklist/device evidence uses
+`artifacts/checklist-final-*`, `artifacts/ios-cadence-final-*` and
+`artifacts/ios-drawable-*`. The final iOS builds are compiled but not installed or
+physically exercised at 240 Hz while the device is unavailable. Physical IME/VoiceOver,
+precise displayed-frame pacing, page-WASM/WALA and worldwide iOS distribution
+remain separate gates. The three pre-existing user Xcode edits are preserved.
+
+Pinned and live Release headless corpus runners also complete at **12/588**,
+with successful dependencies and eight categories. Maximum jobs are
+**299,265 / 311,497 µs**, respectively, and peak accounted heap is **8,332,230
+bytes**. Reports, scenes and dependency hashes remain in
+`artifacts/js-html5test/{pinned,live}`; these runners do not establish GPU output.
+
+Full uncompressed bundles are **9,552,154 bytes (9.11 MiB)** for CLI Mac,
+**12,037,257 bytes (11.48 MiB)** for Xcode Mac Release and **11,894,160 bytes
+(11.34 MiB)** for iPhone Release, all below **64 MiB**. The fresh 2× offscreen
+baseline passes all eight existing targets. Median launch-to-first-submission is
+**215.92 ms**, versus 229.12 ms at the preceding checkpoint and the earlier
+198.61 ms baseline; range **195.47–295.97 ms**. The prior run's 1,058.56 ms outlier
+remains in its preserved report. Settled blank/counter footprints are
+**35.13 / 40.41 MiB**, with 30-second idle CPU **0.051% / 0.118%** of one core.
+VM frames stay **1→1 / 3→3**, GPU submissions **2→2 / 3→3**. GPU resource bytes are
+recorded separately. Evidence: `artifacts/weight-240-package-sizes.json` and
+`artifacts/weight-240-offscreen-measurements/summary.json`. These offscreen Mac
+measurements do not establish sustained iPhone power, footprint or presentation.
+
+The cumulative source patch and clean-index reapplication proof are preserved at
+`artifacts/javascript-foundation-source.patch` and
+`artifacts/javascript-foundation-reproduction.json`, excluding the three user
+Xcode edits. Native builds, captures, device identifiers and engine checkouts
+remain outside Git. The broader JavaScript-generated website work is ongoing.
+
+## JavaScript-generated content: first module checkpoint (earlier)
+
+An initially empty document now becomes readable content through an external
+JavaScript module compiled into the existing Rustscript VM. The new
+`generated-content` fixture creates a heading, three cards and a button; activating
+the native nonpainting button runs its retained module closure and adds a fourth
+card. Inspected 1× and 2× GPU readbacks show the generated page and updated count.
+No website-specific runtime or layout branches were added.
+
+The frontend now supports `let`/`const`, temporal dead zones, block and loop
+scopes, per-iteration closures, and arrows with lexical `this`/`arguments`.
+Dependency-free inline/external modules use strict, isolated environments, run
+after parser-blocking classics and before DOMContentLoaded, and evaluate each
+external URL once per document. Apple HTTP loaders enforce JavaScript module
+MIME types and same-origin URLs/redirects; `nomodule` fallbacks remain inert.
+Imports, exports, import maps, async module graphs and top-level await are explicit
+blockers. Full function reflection and DOM conformance are not claimed.
+
+General document additions include bounded `querySelector`/`querySelectorAll`,
+`matches`/`closest`, static node lists, live `classList`, element traversal and
+variadic insertion/replacement. Bulk insertion scans each old parent once and
+splices once; class-token arguments and selector work remain bounded. Failed
+global declaration preflight leaves no partial bindings; unsupported
+`using`/`await using` declarations fail explicitly. A valid script response that
+cannot fit source/native quotas now terminates the realm, preserves statistics
+and reveals static HTML. Stale/unknown/duplicate responses cannot destroy the
+current realm. VM and compiler limits were not raised.
+
+Portable verification passes **375 Rust tests**, formatting, warnings-denied
+workspace Clippy, **163 Node tests**, WASM build/target Clippy and the native
+diagnostic probe. The command-line app and Xcode macOS/iOS **Debug and Release
+builds pass**, serially with one compiler job and existing caches. Evidence:
+`artifacts/generated-verification.json` and its logs. All three pre-existing
+user Xcode project/scheme edits are unchanged.
+
+macOS passes **179 fixture checks** and **15 live HTML5test checks** through
+offscreen Metal. The unchanged live scripts finish at **11/588** with required
+dependencies, all eight categories, row expansion, filtering, reload/navigation
+and GPU captures. The upstream module probe tests isolated variables, not
+import/export graphs. Its unchanged 106-byte `assets/modules.js` is now included
+in the hashed corpus at the same pinned upstream revision. Evidence:
+`artifacts/generated-runtime-verification.json` and
+`artifacts/generated-macos-{fixtures,html5test,opendaw}`.
+
+The pinned and live Release corpus runners also finish at **11/588**, with eight
+categories, successful required dependencies and no remaining callbacks/timers.
+The headless runner now delivers module resources through the same native script
+response bridge and counts module-fetch failures as dependency failures. Both
+runs peak at **8,539,505 units/job** and **8,265,364 bytes** of accounted VM heap;
+maximum job CPU is **374.29 ms pinned / 350.48 ms live**. Reports and dependency
+hashes are in `artifacts/js-html5test/{pinned,live}`; the earlier 7-point reports
+are preserved in `artifacts/before-generated-html5test`. The final portable suite
+passes again after this corpus/runner update. Existing synchronous-operation,
+compiler-time and heap-accounting limitations remain as described below.
+
+**openDAW remains blocked.** The unchanged live landing bundle now reaches the
+bounded module frontend and reports **JavaScript parser work limit exceeded**
+before any instructions execute. The page remains empty; process exit zero only
+means the diagnostic/capture harness completed. Classes, async/Promise support,
+collections, DOM prototype reflection, fetch, adopted stylesheets and transition
+events also remain dependencies. The audited source hashes and staged work are
+in [JAVASCRIPT_GENERATED_CONTENT.md](JAVASCRIPT_GENERATED_CONTENT.md). The next
+step is measuring parser work before optimizing its guards; no quota was raised
+to admit this bundle.
+
+The new iOS module/DOM fixture checks compile but **physical iPhone execution
+remains pending while the user is AFK**. No simulator was started. Offscreen Mac
+checks establish GPU readback and programmatic actions, not visible presentation
+or physical gestures. Browser-runtime, page-WASM/WALA and worldwide-distribution
+gates remain separate.
+
+Full uncompressed bundles are **9,274,233 bytes (8.84 MiB)** for the CLI Mac app,
+**11,740,488 bytes (11.20 MiB)** for Xcode Mac Release and **11,510,619 bytes
+(10.98 MiB)** for iPhone Release, all below **64 MiB**. The fresh 2× offscreen
+baseline passes all eight existing targets: ten-process median launch to first
+GPU submission is **198.61 ms** (range **192.21–272.24 ms**), versus the prior
+205.02 ms median. Settled blank/counter footprints are **35.08/40.72 MiB**;
+30-second idle CPU is **0.046%/0.042%** of one core. VM frames stay **1→1 / 3→3**,
+and GPU submissions **2→2 / 3→3**. GPU allocations are recorded separately.
+Evidence: `artifacts/generated-package-sizes.json` and
+`artifacts/generated-macos-offscreen-measurements/summary.json`. Visible-window
+performance and physical-device measurements remain pending.
+
+The cumulative reproducible source patch and clean-index reapplication proof
+are refreshed at `artifacts/javascript-foundation-source.patch` and
+`artifacts/javascript-foundation-reproduction.json`. They exclude the three
+unchanged user Xcode edits. Native artifacts, recordings and identifiers remain
+outside Git. The generated fixture is a completed checkpoint; running the full
+openDAW landing page remains ongoing work.
+
+## Script blockers and cosmetic diagnostics (earlier milestone)
+
+The macOS and iOS status bars now prioritize GPU failures, failed runtime jobs,
+unsupported module/import-map blockers, then ordinary diagnostics. The engine
+retains a separate bounded `script_blocker` alongside its ordinary warning list,
+so later stylesheet warnings and the 100-warning cap cannot hide the missing
+module runtime. Navigation clears the blocker; cached GPU redraws preserve it
+without advancing the VM. Existing static content and supported scripts continue.
+
+Script resource discovery and execution now share one type classifier. JSON-LD,
+JSON and other non-JavaScript data blocks remain inert without downloads or
+failed-script warnings. Classic JavaScript MIME aliases use the existing bounded
+frontend. Unsupported speculation rules remain an ordinary prefetch warning.
+Empty module/import-map/speculation placeholders produce no blocker or warning.
+The full diagnostics remain available; vendor scrollbar selectors are still
+ignored without invalidating the rest of the stylesheet.
+
+This fixes the misleading openDAW status message, not its blank page. The audited
+landing page has an empty body and depends on an ES module to create its content.
+Module execution, additional document APIs and fetch remain future work; there
+is no openDAW-specific runtime or layout branch.
+
+Verification passes **328 Rust tests**, formatting, warnings-denied workspace
+Clippy, **121 Node tests**, the WASM build/target Clippy and native diagnostic
+probe. Seven engine regressions and three native tests cover script classification,
+warning saturation, static content, runtime errors and navigation. The CLI macOS
+build and Xcode macOS/iOS **Debug and Release builds pass**, serially with one
+compiler job. Evidence: `artifacts/diagnostics-verification.json` and its logs.
+
+macOS passes **172 fixture checks** and **15 live HTML5test checks** through
+offscreen Metal; HTML5test remains **7/588**. GPU readback confirms static fixture
+content remains visible. The fixture checks status priority, cached redraw and
+navigation reset. The live openDAW retry reports **"JavaScript modules are not
+supported; module scripts were not executed"**, with the scrollbar warning
+retained in diagnostics and the module-generated body still absent. Evidence:
+`artifacts/diagnostics-runtime-verification.json` and
+`artifacts/diagnostics-macos-{fixtures,html5test,opendaw}`.
+
+The five new iOS fixture checks compile but **physical iPhone execution remains
+pending while the user is AFK**. No simulator was started. This run does not
+establish visible macOS presentation or physical input; the previous locked-session
+blocker remains separate. Current bundles are **9,118,648 bytes (8.70 MiB)** for
+macOS and **11,315,986 bytes (10.79 MiB)** for iPhone Release, both below **64 MiB**.
+The prior startup/idle baseline is retained; it was not remeasured for this
+diagnostic-only change. The cumulative source patch and clean-index reapplication
+proof are refreshed at `artifacts/javascript-foundation-source.patch` and
+`artifacts/javascript-foundation-reproduction.json`, excluding the existing user
+Xcode edits. Browser-runtime and worldwide-distribution gates remain separate.
+
+## Modern text-like inputs
+
+Implemented `search`, `tel`, `url` and `email` alongside text and checkboxes.
+The document owns sanitized current values separately from default-value
+attributes, including clean/dirty value state and type changes. Email/URL
+type mismatch, required values, multiple email lists and custom validation
+messages are available through live JavaScript validity wrappers. Telephone
+values have no imposed universal format. Read-only and disabled states are
+enforced by the native responders and Rust event boundary; disabled fieldsets
+honor their first-legend exception. Placeholders are painted through wgpu.
+
+Input values are capped at 8,192 UTF-8 bytes; custom validity messages at 4,096.
+Both count toward retained document memory. Existing VM/resource limits remain
+unchanged. Password/date/number/range/color/file controls, form submission,
+pattern/length constraints, JavaScript selection APIs and synchronous invalid
+event dispatch remain unsupported. `checkValidity` and `reportValidity` remain
+absent; unsupported pattern/length validation fails explicitly. This is partial
+constraint validation, not a complete HTML forms implementation. Behavior follows
+the [HTML input states](https://html.spec.whatwg.org/multipage/input.html).
+
+The unchanged pinned and live HTML5test scripts now both complete at **7/588**,
+with all eight categories and required dependencies loaded. The previous **0/588**
+did not mean text/checkbox detection failed: upstream assigns no points to those
+baseline element checks. Captured previous reports are preserved in
+`artifacts/before-inputs-html5test`; current reports remain in
+`artifacts/js-html5test/{pinned,live}/report.json`. Actual email/URL validation
+checks also pass, although upstream assigns no additional points to them.
+
+Portable verification passes **318 Rust tests**, formatting, warnings-denied
+workspace Clippy, **121 Node tests**, the WASM build/target Clippy and native
+diagnostic probe. Twelve engine regressions and six native JavaScript tests cover
+the input model and unchanged upstream checks; an additional native event test
+covers editability and sanitized Rustscript event values.
+Evidence: `artifacts/inputs-portable.log` and `artifacts/inputs-verification.json`.
+
+The final CLI macOS build and Xcode macOS/iOS **Debug and Release builds pass**,
+serially with one compiler job and existing caches. The final signed iOS builds
+include the reviewed hardware-key action and accessibility clipping corrections.
+Evidence: `artifacts/inputs-apple-builds.json` and
+`artifacts/inputs-ios-final-builds.json`.
+
+macOS passes **168 fixture checks** and **15 live checklist checks** through
+offscreen Metal, including real translated input callbacks, validity changes,
+read-only/disabled state, sanitized undo after a type change, and 1×/2× GPU
+captures. The new input fixture and score capture were inspected. Visible
+presentation was attempted but no surface frame arrived; its explicit failure
+is retained in `artifacts/inputs-macos-visible-fixtures/self-test.json`.
+Offscreen evidence is in `artifacts/inputs-macos-offscreen-{fixtures,html5test}`;
+it does not establish visible presentation or physical input gestures.
+
+New iPhone nonpainting `UITextInput` responders provide type-specific keyboard
+traits and GPU text/selection/marked text/caret, composition, clipboard, undo and
+horizontal scrolling. **27 responder checks and nine fixture checks are added
+but have not run on the phone.** Physical iPhone verification is **pending**:
+the user is AFK and explicitly said iOS cannot be tested now. No simulator was
+started. Real software keyboard, IME, VoiceOver and touch behavior remain to be
+verified; selection handles/loupe and traversal across all page controls remain
+limitations. A signed build alone does not validate mobile input.
+
+At this input milestone, bundles were **9,099,224 bytes (8.68 MiB)** on macOS and **11,309,686 bytes
+(10.79 MiB)** for iPhone Release, both below the **64 MiB target**. The updated
+unchanged-checklist run peaks at 8,538,519 units/job and 8,134,871 bytes accounted
+VM heap; maximum job active CPU is 380.53 ms pinned / 396.74 ms live in Release.
+The existing synchronous-operation/yield and accounting limitations remain; no
+runtime limits were raised for these inputs.
+
+The fresh 2× offscreen baseline passes all eight existing targets: median
+launch-to-submission **205.02 ms** across ten processes (range 200.02–1,161.60 ms),
+versus 228.45 ms in the preceding offscreen run. After settled 30-second idle
+samples, blank/counter footprint is **34.94/40.20 MiB**, and CPU is
+**0.047%/0.071%** of one core. VM frames remain 1→1 / 3→3 and GPU submissions
+2→2 / 3→3. These are valid offscreen samples, not visible-window performance
+measurements; GPU texture/buffer counters are recorded separately in
+`artifacts/inputs-macos-offscreen-measurements/summary.json`.
+
+The cumulative reproducible source patch is refreshed at
+`artifacts/javascript-foundation-source.patch`, with its hash, base revision and
+clean temporary-index reapplication proof in
+`artifacts/javascript-foundation-reproduction.json`. The input milestone contained 72 source files;
+the three existing user Xcode project/scheme edits remain intact and excluded.
+Builds, recordings and device identifiers remain outside Git. The earlier
+browser-runtime/resource, physical-device and worldwide-distribution gates remain
+separate from this input milestone.
+
+## JavaScript translation and HTML5test continuation
+
+Oxc 0.153.0 lowers classic JavaScript into verified compatibility instructions in
+**the existing Rustscript VM**. Authored Rustscript retains its strict type system
+and original limits. `tools/prepare-js-parser.py` reconstructs the patched parser
+and allocator from hash-verified crate archives. Independent reconstruction
+matched all 99 source files; patch SHA-256 is
+`34a596711d058ce8c78da174925beea24b6108981e77b066049833f88426c43e`.
+The MIT HTML5test corpus is pinned unchanged at
+`4b6f655486fd909c5d70e785656b3f142249ed20`, with license and hashes retained.
+See [JAVASCRIPT.md](JAVASCRIPT.md) for supported semantics and bounds.
+
+### Actual checklist results
+
+The initial pinned corpus and live HTTPS runs completed through translated
+JavaScript, including the real WhichBrowser dependency. They produced **0/588**,
+all eight categories, 5,643 DOM nodes and 3,093 display items, with no pending
+requests, callbacks or timers and a waiting runtime. Required CSS and script
+requests succeed; dependency hashes and original diagnostics remain in
+`artifacts/before-inputs-html5test/{pinned,live}/report.json`. A low score is not a failed
+translation, and there is no minimum-score acceptance threshold.
+
+The zero score was investigated: JSON and most scored browser APIs are absent.
+Unchanged upstream calculator scripts give the same results as Node for three
+synthetic controls: no passing flags → 0/588, JSON alone → 2/588, and all 451
+scored keys → 588/588. Those controls verify score calculation only; they are
+not browser feature claims. Unsupported APIs remain absent rather than receiving
+site-specific stubs or allowances.
+
+The Mac build including finally passes **156 native fixture checks** and all
+**15 live HTML5test checks**, including actual category sections, row expansion
+and collapse, checkbox state, missing rows, fresh-realm reload/navigation and
+1×/2× GPU readback. Scrolling does not advance VM frames. Since this run has no
+supported result rows, actual hiding of a supported row is checked separately
+with the translated JavaScript fixture. The generic positioned-containing-block
+fix keeps category score badges in their headers; captures were inspected.
+Evidence: `artifacts/js-macos-final-fixtures/self-test.json` and
+`artifacts/js-macos-final-html5test/self-test.json`. These are native
+programmatic actions, not physical mouse/finger gesture validation.
+
+### Release calibration and limits
+
+The original 200,000-unit profile exhausted its budget during upstream result
+processing; the failed run remains preserved. Calibration then removed repeated
+DOM arena scans, reduced unnecessary UTF-16 copies, metered linear substring
+search, indexed CSS candidates, and amortized native retained-memory reconciliation.
+No authored Rustscript limits or CSS matching cap changed.
+
+The single global JavaScript profile is **10,000,000 units/job, 2 seconds active
+CPU/job and 16 MiB accounted VM heap**. The absolute configurable heap ceiling
+remains 32 MiB. There are no URL-specific budgets or automatic expansion. The
+final Release calibration's maximum job uses **8,526,738 units**, with
+**8,135,259 bytes** maximum peak VM heap across the two runs. Pinned/live
+maximum-job CPU was 353.90/379.25 ms; total VM CPU is retained in the report. Native retained upper bound was
+538,231 bytes,
+DOM text/attributes 66,971 bytes, and CSS work 1,336,878 units under its unchanged
+2,000,000 cap. Evidence: `artifacts/js-final-calibration-summary.json`.
+Active thread CPU excludes native descheduling; native yields preserve job budgets.
+
+**Resource-bound acceptance is incomplete.** Yield checks occur between VM
+instructions. A synchronous regex, DOM operation or dynamic compilation can
+exceed 4 ms before returning; these operations still need resumable continuations.
+Regex scratch is separately capped but outside reported VM heap, and some builtin
+results are checked after allocation. Initial classic-script compilation CPU is
+not included in VM execution totals. These remain blockers to claiming the full
+arbitrary-live-script resource contract, even though this checklist completes.
+
+### Google encoding and finally continuation
+
+The user's Google failure was reproduced: HTTP declares ISO-8859-1 and the body
+contains Icelandic `ð` as byte F0, despite a conflicting UTF-8 meta declaration.
+The shared native decoder now observes BOM, HTTP charset, early meta and fallback
+precedence using pinned encoding_rs 0.8.35. Legacy encoding labels follow Encoding
+Standard aliases; decoded UTF-8 is bounded to 2 MiB. Malformed sequences and NUL
+become replacement characters. Bundled fixtures default to UTF-8; unlabeled network
+HTML defaults to Windows-1252. Ten Rust/FFI regressions and three Apple harness
+checks cover precedence, Icelandic text, BOMs, malformed data and expansion limits.
+External script and stylesheet decoding remain a separate limitation.
+
+On script admission/execution failure, the native host now preserves parsed static
+HTML, cancels the failed realm and its callbacks, reveals the remaining document,
+and retains the explicit runtime error. Static CSS/PNG loading continues. The
+live Google GPU capture renders the page instead of the UTF-8 error screen.
+Its next observed blocker was `try/finally` at the original script source location.
+Finally translation now covers normal/throw/return/break/continue completions,
+nested cleanup and eval completion values. Pending values survive GC; terminal
+resource exhaustion and cancellation bypass guest cleanup. All 11 captured
+Google inline scripts now compile, with per-script hashes recorded in
+`artifacts/google-finally-compilation.json`; 87 JavaScript differential and
+explicit-error tests pass. The native retry executes script code and retains visible HTML, then fails in
+Google's exception-reporting helper. An isolated diagnostic identifies a generic
+global binding bug: Object.defineProperty(globalThis, name, ...) creates a property
+that bare identifier lookup cannot find. Global object-backed name resolution is now corrected, with 29 additional
+Node differential cases for descriptors, accessors, inheritance, deletion and
+lexical shadowing. The isolated diagnostic now reaches missing `Uint8Array`
+support at script 1 line 67:1113. The final live run still reports a masking
+TypeError in Google's exception handler at line 76:11; static HTML remains
+visible. Google search/form compatibility is not established. Diagnostic
+source changes were used only in the isolated audit, never the live acceptance run.
+
+### Final verification and separate gates
+
+**299 Rust tests**, formatting, workspace/all-target Clippy with warnings denied,
+**121 Node tests**, the WASM diagnostic build and native probe pass. The probe
+runs in standalone wasmi and does not prove the separate page-WASM native bridge.
+The command-line macOS build and **macOS/iOS Xcode Debug and Release builds** pass,
+using existing caches and one compiler job. Evidence:
+`artifacts/js-final-portable.log`, `artifacts/js-macos-cli-build.log`,
+`artifacts/js-macos-xcode-{debug,release}.log` and
+`artifacts/js-ios-final-{debug,release}/build.log`.
+
+The final Mac app passes **156 native fixture checks** and **15 live HTML5test
+checks**. Both final iPhone configurations pass **35/35 native fixture checks**
+and **15/15 live HTML5test checks** on the physical iPhone 15 Pro Max, iOS 27.0,
+Apple A17 Pro. GPU score/category captures were inspected. The result is 0/588
+with all eight categories, expansion, filtering, reload and navigation checked.
+Final device maximum-job CPU was 1,764.18 ms in Debug and 319.33 ms in Release,
+with the same 8,526,738-unit peak job and about 8.14 MB peak accounted VM heap.
+The signed Release app was relaunched normally at HTML5test after the checks.
+
+The first final Debug launch was blocked because the phone locked. The failed
+attempt remains in `artifacts/js-ios-final-debug/runner.json`; after the user
+unlocked it, fresh matching run IDs passed. Final device evidence is under
+`artifacts/js-ios-final-{debug,release}-unlocked/` and the corresponding
+`-unlocked-html5test/` directories. Programmatic native dispatch is verified;
+physical finger gestures remain unverified. The site's own console message
+`BLOCKED: interaction.editing is on the blacklist for this browser!` is retained;
+it is not a VM termination. No simulator was started.
+
+### Size, startup and idle behavior
+
+The final Mac bundle is **9,045,367 bytes / 8.63 MiB** and the signed iPhone
+Release bundle is **11,082,189 bytes / 10.57 MiB**. Both pass the **64 MiB** target.
+The previous visible Mac baseline was 6.54 MiB with a 266.06 ms median startup.
+The completed visible run before the final measurement-only change had a
+ten-process median of **395.62 ms**, below the 500 ms
+median target but slower than that baseline. Samples range from 365.31 to
+1,170.72 ms; the separate counter idle run had a 2,187.9 ms launch. These slow
+outliers remain in the reports rather than being excluded. Measurements include
+the dynamic loader and end at GPU submission, not physical presentation.
+OS caches were not cleared, and this is not a controlled causal attribution.
+
+After all builds finished, separate 30-second idle runs with the FPS overlay
+disabled measured blank footprint **31.53 → 26.56 MiB** and counter footprint
+**38.83 → 33.88 MiB**. Idle CPU was **0.108% / 0.058%** of one core. VM frame calls
+stayed 1/3 and GPU submissions stayed 1/3 throughout the respective samples.
+The prior visible baseline was blank 31.31 → 26.53 MiB, counter 39.06 → 34.06 MiB,
+and idle CPU 0.054% / 0.043%. All eight established size/startup/blank/counter
+memory/idle targets pass. Evidence:
+`artifacts/js-macos-before-idle-settlement/summary.json`.
+
+An extra HTML5test measurement exposed an instrumentation problem: the old
+sampler started while script resources were still arriving. That invalid mixed
+loading/idle sample is retained in `artifacts/js-html5test-unsettled-sample/`.
+Positive-duration measurements now wait for empty resource work, a nonrunnable VM,
+zero JS timers/callbacks and stable frame counts for 0.5 seconds, with a 30-second
+settlement deadline. Timeout produces explicitly invalid evidence. Work resuming
+during a sample is retained in the counters rather than discarded.
+
+The final visible retry could not obtain any GPU frame, consistent with a locked,
+sleeping or occluded Mac display. Those failed attempts remain in
+`artifacts/js-macos-final-visible-unavailable/` and
+`artifacts/js-html5test-final-visible-unavailable/`; they do not replace the
+successful earlier visible UI checks. A post-fix visible measurement remains
+pending display availability.
+
+The final **offscreen 2× HTML5test** sample settled after 2.10 seconds, then used
+**0.073% CPU** across 30 seconds with VM frames **382 → 382** and GPU submissions
+**11 → 11**. Footprint was **112.80 → 67.44 MiB**: the starting sample exceeds the
+96 MiB demo comparison target, even though the later footprint is below it.
+This offscreen workload does not establish visible-window memory/performance.
+GPU-owned texture bytes were **13,491,777**, buffers **33,344**; the offscreen
+render target is included. Compare that separately from VM heap and process
+footprint. Evidence: `artifacts/js-final-html5test-offscreen-idle/metrics.json`.
+The visible HTML5test self-test used 109.92 MiB, including captures and repeated
+navigation, and is not an idle sample. Sustained phone footprint/idle/energy is
+still unmeasured.
+
+The final offscreen blank/counter baseline also passes all eight targets, with a
+**228.45 ms** ten-process median (previous offscreen baseline: 196.12 ms; range
+203.93–1,235.35 ms). Blank footprint is **35.84 → 34.86 MiB**, counter footprint
+**40.55 → 40.02 MiB**, and idle CPU **0.052% / 0.042%**. VM calls remain 1/3 and
+GPU submissions remain 2/3 over the respective 30-second intervals. Both native
+samples report valid settlement and no activity during sampling. Evidence:
+`artifacts/js-final-macos-offscreen-measurements/summary.json`. Offscreen and
+visible numbers are separate measurements, not interchangeable performance claims.
+
+### Remaining blockers and reproducibility
+
+Strict 4 ms builtin/DOM/compiler yielding and complete preallocation accounting
+remain incomplete, as described above. Google is still blocked by unsupported
+typed arrays; the displayed exception can mask the original error. Full event
+cancellation/dispatch semantics, mobile text editing, resumable HTML parsing and
+`document.write`, modern JavaScript, non-PNG images, broader browser APIs,
+physical gestures and VoiceOver are not established by these checks. Browser
+runtime, Apple builds, physical device execution, WALA/page-WASM native imports
+and worldwide iOS distribution remain separate gates. Worldwide shipping is
+unresolved despite successful developer-device builds.
+
+Source changes are preserved in `artifacts/javascript-foundation-source.patch`,
+with base commit, SHA-256, excluded user files and clean-index reapplication
+evidence in `artifacts/javascript-foundation-reproduction.json`. The parser
+patch, pinned MIT corpus/license/hashes and source remain in the working
+repository. Native artifacts, fetched bodies, device identifiers and signing data
+remain ignored. The user's three Xcode project/scheme edits are preserved and
+excluded from the source patch.
 
 ## Unified Apple targets and physical iPhone verification
 

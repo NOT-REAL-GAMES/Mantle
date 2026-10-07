@@ -9,9 +9,11 @@ license.workspace = true
 crate-type = ["staticlib", "rlib"]
 
 [dependencies]
+encoding_rs = "=0.8.35"
 mantle-engine = { path = "../mantle-engine" }
 mantle-renderer = { path = "../mantle-renderer" }
 rustscript-compiler = { path = "../rustscript-compiler" }
 rustscript-vm = { path = "../rustscript-vm" }
+rustscript-js = { path = "../rustscript-js" }
 serde_json = "1"
 url = "2"

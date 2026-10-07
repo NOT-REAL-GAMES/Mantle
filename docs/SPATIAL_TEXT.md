@@ -131,9 +131,10 @@ Text statistics expose cache sizes and actual axis enumeration counts.
 }
 ```
 
-The shell schedules at most 100 paint opportunities per second while an animated
-element is visible in the active window, pausing when inactive, occluded or
-offscreen. Animation/scrolling reuse the scene without advancing the page VM
+The effect clock selects states at 240 Hz. iOS painting follows display-link
+callbacks at the available screen cadence; macOS requests at most 240 paint
+opportunities per second. Both pause when the animated element is inactive,
+occluded or offscreen. Animation/scrolling reuse the scene without advancing the page VM
 or layout. Test captures can supply a deterministic clock. Standard CSS
 keyframes and transitions are not implemented.
 Identical animation commands may skip GPU submission; exposure and resource
@@ -161,25 +162,25 @@ separate work.
 ## Randomized gradient stress test
 
 `mantle://fixture/weight-stress/index.html` defines 11 stops at 0%, 10%, …, 100%.
-Every 0.01 seconds (100 Hz) it assigns each stop a new weight from 100 to 900, then linearly
+Every 1/240 second (about 4.17 ms) it assigns each stop a new weight from 100 to 900, then linearly
 interpolates neighboring stops at each shaped cluster's reference position.
 These are weight stops, independent of future text color gradients.
 
 `css.random(seed, tick, stop)` is a deterministic pure pseudorandom helper,
 returning a number in [0, 1). Its three inputs are integers from 0 through
 4,294,967,295. The fixture uses seed 7 and a tick computed by truncating
-`css.time() * 100`. All glyphs therefore agree on a stop's value throughout the
+`css.time() * 240`. All glyphs therefore agree on a stop's value throughout the
 same interval, with no mutable random generator or per-glyph flicker.
 The fixture source contains the complete gradient expression. GPU readbacks
 check stability within an interval and changed pixels at the next boundary.
 
-The active clock selects the current 10 ms state on demand. Slow frames skip
+The active clock selects the current 1/240-second state on demand. Slow frames skip
 intermediate states; they do not queue a backlog or run the document VM. Timer
-cadence is a requested ceiling, not a promise of 100 presented frames per second.
+cadence is a requested ceiling, not a promise of 240 presented frames per second.
 Display refresh, drawable availability and GPU work constrain live presentation.
 
 The optional FPS counter is under Mantle → Settings… (`⌘,`). It reports successful
-GPU page submissions in a rolling second, independently of the 100 Hz effect
+GPU page submissions in a rolling second, independently of the 240 Hz effect
 clock, and refreshes its native footer label without invalidating the page.
 The measurement runner temporarily disables it with a process-local preference
 override, preserving the saved setting for normal launches.

@@ -82,6 +82,24 @@ artifacts copied this run; failures return a nonzero exit code. Older PNGs in th
 output directory may remain, so use that manifest when reviewing results.
 Mantle stays installed for inspection.
 
+For the optional drawable-pool comparison, run:
+
+```sh
+node scripts/check-ios.mjs --device YOUR-IPHONE-UDID-OR-COREDEVICE-UUID --configuration Release --drawable-ab --output artifacts/ios-drawable-ab
+```
+
+This diagnostic samples the same visible animated spatial paragraph for three
+seconds with two drawables and then three, warming up for 300 ms before each.
+It restores the original count afterward and leaves production buffering and
+refresh-rate hints unchanged. The report includes callback intervals, drawable
+acquisition time, GPU submissions, counter agreement, and an approximate extra
+BGRA8 drawable payload (width × height × 4 bytes), separate from owned-resource
+statistics. The effect clock is 240 Hz; each display callback samples the current
+state without queuing missed updates. These timings do not measure physical
+presentation. `--drawable-ab` and `--html5test` are mutually exclusive because
+they exercise separate fixtures. The optional comparison has a 45-second app
+harness deadline; the runner retains its 120-second report timeout.
+
 These tests establish native self-test execution and GPU readback on the selected
 phone. Physical touch, keyboard/IME parity, visible presentation and sustained
 performance still require separate checks. Passing a device self-test does not
@@ -109,10 +127,36 @@ native touch scrolling, GPU page painting and spatial variable-font effects.
 The gear-shaped Settings button toggles a saved FPS counter at the bottom center;
 it counts GPU submissions, which may differ from displayed frames.
 
+The viewport-sized Metal surface is fixed beneath the transparent native scroll
+view. Only responder/accessibility geometry moves with the full-height document;
+GPU commands receive the current scroll offset. A common-mode display link
+coalesces updates and remains alive throughout dragging and deceleration. Clean
+ticks do no painting or VM work, and the final offset is drained before the link
+stops. Statistics distinguish link starts/stops, clean ticks and GPU submissions.
+The screen's maximum refresh rate is requested as a preference, not a guaranteed
+presentation rate. Zero submissions after scrolling stops is expected.
+The iOS Metal surface uses three reusable drawables (wgpu frame latency 2),
+allowing rendering to overlap presentation. The physical two-versus-three
+comparison removed a 60 FPS drawable-acquisition bottleneck; the spatial effect
+clock now runs at 240 Hz, with each display callback sampling the current state.
+This adds one viewport-sized drawable to presentation memory, not to the installed app or glyph cache.
+
+The physical fixture self-test includes a bounded three-second sample on the
+animated spatial paragraph and the randomized weight-stress paragraph. It correlates display-link callbacks and target
+periods, renderer submission counters, meter notifications and visible FPS
+labels, alongside render-path wall time and power/thermal state. Timing is
+enabled only during this diagnostic; no refresh-rate policy is changed. These
+measurements do not establish the panel's physical presentation rate. See
+`ios_spatial_frame_cadence` in the self-test report and [STATUS.md](STATUS.md)
+for actual measured results.
+
 Start with `mantle://fixture/counter/index.html`, then try `scroll`, `spatial` and
-`weight-stress` in place of `counter`. Page text inputs are displayed, but mobile
-text editing, software-keyboard/IME integration, selection and clipboard parity
-remain pending. The address field is native browser chrome and can be edited.
+`weight-stress` or `inputs` in place of `counter`. Text-like page inputs have a
+nonpainting `UITextInput` responder; CoreText geometry and wgpu draw their text,
+selection, composition and caret. Keyboard traits follow email, telephone, URL
+and search types. This new editor still requires physical keyboard/IME,
+selection and accessibility checks on the phone; build success alone does not
+establish parity. The address field remains native browser chrome.
 
 This is a feasibility prototype. Simulator checks, signed device launch,
 physical interaction/performance and worldwide App Store distribution are

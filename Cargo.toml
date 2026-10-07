@@ -1,6 +1,11 @@
 [workspace]
-members = ["crates/rustscript-sdk", "crates/bridge-probe", "crates/rustscript-core", "crates/native-probe", "crates/rustscript-vm", "crates/rustscript-compiler", "crates/rustscript-cli", "crates/mantle-engine", "crates/mantle-native", "crates/mantle-renderer", "crates/mantle-css-calc"]
+members = ["crates/rustscript-sdk", "crates/bridge-probe", "crates/rustscript-core", "crates/native-probe", "crates/rustscript-vm", "crates/rustscript-compiler", "crates/rustscript-js", "crates/rustscript-cli", "crates/mantle-engine", "crates/mantle-native", "crates/mantle-renderer", "crates/mantle-css-calc"]
 resolver = "3"
+exclude = ["vendor/oxc-parser", "vendor/oxc-allocator"]
+
+[patch.crates-io]
+oxc_parser = { path = "vendor/oxc-parser" }
+oxc_allocator = { path = "vendor/oxc-allocator" }
 
 [workspace.package]
 edition = "2024"

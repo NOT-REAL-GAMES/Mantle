@@ -1,10 +1,17 @@
+use crate::error::{
+    CSS_CASCADE_WORK, CSS_CLASS_WORK, CSS_DECLARATIONS, CSS_MATCHING_WORK, CSS_MEDIA_DEPTH,
+    CSS_RULES, CSS_SELECTOR_BYTES, CSS_SELECTOR_PARTS, CSS_SHEET_BYTES,
+};
 use crate::{
     calc::{CalcPass, is_calc},
     dom::Node,
 };
 use cssparser::{Parser, Token, parse_important};
 use mantle_css_calc::CalcValue;
-use std::{collections::HashSet, rc::Rc};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+};
 use taffy::{
     geometry::Point,
     prelude::*,
@@ -19,6 +26,7 @@ pub(crate) struct Rule {
     // Selector lists share one declaration block instead of expanding its text
     // once for every comma-separated selector.
     declarations: Rc<[Declaration]>,
+    media: WidthMedia,
 }
 pub(crate) struct Declaration {
     name: String,
@@ -30,10 +38,61 @@ struct Compound {
     tag: Option<String>,
     ids: Vec<String>,
     classes: Vec<String>,
+    checked: bool,
+    relation: Relation,
+}
+#[derive(Clone, Copy, Default)]
+enum Relation {
+    #[default]
+    Descendant,
+    Child,
+    Adjacent,
+    Sibling,
+}
+#[derive(Clone, Copy)]
+struct WidthMedia {
+    min: f32,
+    max: f32,
+}
+impl Default for WidthMedia {
+    fn default() -> Self {
+        Self {
+            min: 0.0,
+            max: f32::MAX,
+        }
+    }
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum TableRole {
+    #[default]
+    None,
+    Table,
+    Group,
+    Row,
+    Cell,
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum OuterDisplay {
+    #[default]
+    Block,
+    Inline,
+    InlineBlock,
+}
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum VerticalAlign {
+    #[default]
+    Baseline,
+    Top,
+    Bottom,
 }
 #[derive(Clone)]
 pub(crate) struct Computed {
     pub layout: Style,
+    pub visible: bool,
+    pub table_role: TableRole,
+    pub outer_display: OuterDisplay,
+    pub vertical_align: VerticalAlign,
+    pub position_static: bool,
     pub color: [f32; 4],
     pub background: [f32; 4],
     pub border_color: [f32; 4],
@@ -107,6 +166,11 @@ impl Default for Computed {
                 box_sizing: BoxSizing::ContentBox,
                 ..Default::default()
             },
+            visible: true,
+            table_role: TableRole::None,
+            outer_display: OuterDisplay::Block,
+            vertical_align: VerticalAlign::Baseline,
+            position_static: true,
             color: [0.08, 0.09, 0.12, 1.0],
             background: [0.0; 4],
             border_color: [0.0, 0.0, 0.0, 1.0],
@@ -136,11 +200,24 @@ pub(crate) fn parse_stylesheet(
     diagnostics: &mut Vec<String>,
 ) -> Result<Vec<Rule>, String> {
     if source.len() > 256 * 1024 {
-        return Err("stylesheet exceeds 256 KiB limit".into());
+        return Err(CSS_SHEET_BYTES.into());
     }
     let source = crate::css_source::mask_calc_line_comments(source);
-    let mut parser = Parser::new(&source);
     let mut rules = vec![];
+    parse_rules(&source, diagnostics, WidthMedia::default(), 0, &mut rules)?;
+    Ok(rules)
+}
+fn parse_rules(
+    source: &str,
+    diagnostics: &mut Vec<String>,
+    media: WidthMedia,
+    depth: usize,
+    rules: &mut Vec<Rule>,
+) -> Result<(), String> {
+    if depth > 8 {
+        return Err(CSS_MEDIA_DEPTH.into());
+    }
+    let mut parser = Parser::new(source);
     while !parser.is_exhausted() {
         let start = parser.position();
         let mut found = false;
@@ -156,7 +233,17 @@ pub(crate) fn parse_stylesheet(
                             Ok(body.slice_from(start).to_string())
                         });
                     let body = body.map_err(|_| "malformed CSS rule")?;
-                    if selector.starts_with('@') {
+                    if let Some(query) = selector.strip_prefix("@media") {
+                        if let Some(condition) = width_media(query) {
+                            let media = WidthMedia {
+                                min: media.min.max(condition.min),
+                                max: media.max.min(condition.max),
+                            };
+                            parse_rules(&body, diagnostics, media, depth + 1, rules)?;
+                        } else {
+                            note(diagnostics, format!("unsupported CSS media query: {query}"));
+                        }
+                    } else if selector.starts_with('@') {
                         note(
                             diagnostics,
                             format!(
@@ -169,13 +256,14 @@ pub(crate) fn parse_stylesheet(
                             parse_declarations(&body, diagnostics)?.into();
                         for selector in selector.split(',') {
                             if rules.len() >= 1024 {
-                                return Err("stylesheet rule limit 1024 exceeded".into());
+                                return Err(CSS_RULES.into());
                             }
                             match parse_selector(selector.trim()) {
                                 Ok((selector, specificity)) => rules.push(Rule {
                                     selector,
                                     specificity,
                                     declarations: declarations.clone(),
+                                    media,
                                 }),
                                 Err(e) => note(diagnostics, e),
                             }
@@ -198,7 +286,63 @@ pub(crate) fn parse_stylesheet(
             break;
         }
     }
-    Ok(rules)
+    Ok(())
+}
+pub(crate) fn supports_width_media(source: &str) -> bool {
+    width_media(source).is_some()
+}
+fn width_media(source: &str) -> Option<WidthMedia> {
+    let lower = source.trim().to_ascii_lowercase();
+    let source = lower.strip_prefix("only ").unwrap_or(&lower);
+    let mut parser = Parser::new(source);
+    let mut media = WidthMedia::default();
+    let mut conditions = 0;
+    if parser
+        .try_parse(|p| p.expect_ident_matching("screen"))
+        .is_ok()
+        || parser.try_parse(|p| p.expect_ident_matching("all")).is_ok()
+    {
+        if parser.is_exhausted() {
+            return Some(media);
+        }
+        parser.expect_ident_matching("and").ok()?;
+    }
+    loop {
+        if !matches!(parser.next().ok()?, Token::ParenthesisBlock) {
+            return None;
+        }
+        let value: Result<(String, f32), cssparser::ParseError<()>> =
+            parser.parse_nested_block(|p| {
+                let name = p.expect_ident_cloned()?.to_string();
+                p.expect_colon()?;
+                let value = match p.next()? {
+                    Token::Dimension { value, unit, .. } if unit.eq_ignore_ascii_case("px") => {
+                        *value
+                    }
+                    Token::Number { value, .. } if *value == 0.0 => 0.0,
+                    _ => return Err(cssparser::ParseError::custom(())),
+                };
+                p.expect_exhausted()?;
+                Ok((name, value))
+            });
+        let (name, value) = value.ok()?;
+        if !value.is_finite() || !(0.0..=100_000.0).contains(&value) {
+            return None;
+        }
+        match name.as_str() {
+            "min-width" => media.min = media.min.max(value),
+            "max-width" => media.max = media.max.min(value),
+            _ => return None,
+        }
+        conditions += 1;
+        if conditions > 8 {
+            return None;
+        }
+        if parser.is_exhausted() {
+            return Some(media);
+        }
+        parser.expect_ident_matching("and").ok()?;
+    }
 }
 pub(crate) fn parse_declarations(
     source: &str,
@@ -276,7 +420,7 @@ pub(crate) fn parse_declarations(
             );
         }
         if result.len() > 128 {
-            return Err("CSS declarations per rule exceed 128".into());
+            return Err(CSS_DECLARATIONS.into());
         }
     }
     Ok(result)
@@ -365,7 +509,7 @@ fn cascade(
     {
         *budget = budget
             .checked_sub(1 + declaration.name.len() + declaration.value.len())
-            .ok_or("CSS cascade complexity limit exceeded")?;
+            .ok_or(CSS_CASCADE_WORK)?;
         // Invalid declarations are atomic, including shorthands and values that
         // exceed resource bounds after relative-unit resolution.
         let mut candidate = style.clone();
@@ -397,33 +541,58 @@ fn cascade(
 }
 fn parse_selector(source: &str) -> Result<(Vec<Compound>, Specificity), String> {
     if source.len() > 1024 {
-        return Err("CSS selector exceeds 1024 bytes".into());
+        return Err(CSS_SELECTOR_BYTES.into());
     }
     let mut parser = Parser::new(source);
     let mut parts = vec![];
     let mut part = Compound::default();
     let mut used = false;
+    let mut requires_operand = false;
+    let mut relation = Relation::Descendant;
     let mut specificity = (0, 0, 0);
     while let Ok(token) = parser.next_including_whitespace().cloned() {
-        match token {
-            Token::WhiteSpace(_) => {
-                if used {
-                    parts.push(std::mem::take(&mut part));
-                    used = false;
-                }
+        if matches!(token, Token::Comment(_)) {
+            continue;
+        }
+        if matches!(token, Token::WhiteSpace(_)) {
+            if used {
+                parts.push(std::mem::take(&mut part));
+                used = false;
+                relation = Relation::Descendant;
             }
-            Token::Ident(name) if part.tag.is_none() => {
+            continue;
+        }
+        if let Token::Delim(delimiter @ ('>' | '+' | '~')) = token {
+            if requires_operand {
+                return Err(format!("invalid CSS selector: {source}"));
+            }
+            if used {
+                parts.push(std::mem::take(&mut part));
+                used = false;
+            }
+            if parts.is_empty() {
+                return Err(format!("invalid CSS selector: {source}"));
+            }
+            relation = match delimiter {
+                '>' => Relation::Child,
+                '+' => Relation::Adjacent,
+                _ => Relation::Sibling,
+            };
+            requires_operand = true;
+            continue;
+        }
+        if !used {
+            part.relation = relation;
+        }
+        match token {
+            Token::Ident(name) if !used => {
                 part.tag = Some(name.to_ascii_lowercase());
                 specificity.2 += 1;
-                used = true;
             }
-            Token::Delim('*') if part.tag.is_none() => {
-                used = true;
-            }
+            Token::Delim('*') if !used => {}
             Token::IDHash(id) => {
                 part.ids.push(id.to_string());
                 specificity.0 += 1;
-                used = true;
             }
             Token::Delim('.') => {
                 part.classes.push(
@@ -433,13 +602,24 @@ fn parse_selector(source: &str) -> Result<(Vec<Compound>, Specificity), String> 
                         .to_string(),
                 );
                 specificity.1 += 1;
-                used = true;
+            }
+            Token::Colon => {
+                parser
+                    .expect_ident_matching("checked")
+                    .map_err(|_| format!("unsupported CSS selector: {source}"))?;
+                part.checked = true;
+                specificity.1 += 1;
             }
             _ => return Err(format!("unsupported CSS selector: {source}")),
         }
+        used = true;
+        requires_operand = false;
         if parts.len() > 8 || specificity.0 + specificity.1 + specificity.2 > 32 {
-            return Err("CSS selector complexity limit exceeded".into());
+            return Err(CSS_SELECTOR_PARTS.into());
         }
+    }
+    if requires_operand {
+        return Err(format!("invalid CSS selector: {source}"));
     }
     if used {
         parts.push(part);
@@ -450,7 +630,10 @@ fn parse_selector(source: &str) -> Result<(Vec<Compound>, Specificity), String> 
     Ok((parts, specificity))
 }
 fn compound_matches(compound: &Compound, node: &Node, classes: &HashSet<&str>) -> bool {
-    compound.tag.as_ref().is_none_or(|tag| tag == &node.tag)
+    node.alive
+        && !node.parser_pending
+        && !node.tag.starts_with('#')
+        && compound.tag.as_ref().is_none_or(|tag| tag == &node.tag)
         && compound
             .ids
             .iter()
@@ -459,73 +642,182 @@ fn compound_matches(compound: &Compound, node: &Node, classes: &HashSet<&str>) -
             .classes
             .iter()
             .all(|class| classes.contains(class.as_str()))
+        && (!compound.checked
+            || (node.tag == "input"
+                && node.attrs.get("type").is_some_and(|v| {
+                    matches!(v.to_ascii_lowercase().as_str(), "checkbox" | "radio")
+                })
+                && node.is_checked()))
 }
+type PrefixCache = HashMap<(usize, usize, usize), bool>;
 fn matches(
     rule: &Rule,
+    order: usize,
     nodes: &[Node],
     classes: &[HashSet<&str>],
+    previous: &[Option<usize>],
     index: usize,
-    budget: &mut usize,
+    work: (&mut usize, &mut PrefixCache, &mut crate::CssStatistics),
 ) -> Result<bool, String> {
-    let mut index = Some(index);
-    for (part, compound) in rule.selector.iter().rev().enumerate() {
-        let mut matched = false;
-        while let Some(current) = index {
-            *budget = budget
-                .checked_sub(
-                    1 + compound.tag.as_ref().map_or(0, String::len)
-                        + compound.ids.iter().map(String::len).sum::<usize>()
-                        + compound.classes.iter().map(String::len).sum::<usize>(),
-                )
-                .ok_or("CSS matching complexity limit exceeded")?;
-            let node = &nodes[current];
-            index = node.parent;
-            if compound_matches(compound, node, &classes[current]) {
-                matched = true;
-                break;
+    let (budget, cache, statistics) = work;
+    struct Matcher<'a, 'b> {
+        nodes: &'a [Node],
+        classes: &'a [HashSet<&'b str>],
+        previous: &'a [Option<usize>],
+        order: usize,
+        full_length: usize,
+        budget: &'a mut usize,
+        cache: &'a mut PrefixCache,
+        statistics: &'a mut crate::CssStatistics,
+    }
+    impl Matcher<'_, '_> {
+        fn part(&mut self, parts: &[Compound], index: usize) -> Result<bool, String> {
+            let key = (self.order, parts.len(), index);
+            let prefix = parts.len() < self.full_length;
+            if prefix && let Some(result) = self.cache.get(&key) {
+                self.statistics.prefix_cache_hits += 1;
+                self.statistics.matching_work_units += 1;
+                *self.budget = self.budget.checked_sub(1).ok_or(CSS_MATCHING_WORK)?;
+                return Ok(*result);
             }
-            if part == 0 {
-                return Ok(false);
+            let compound = parts.last().expect("nonempty selector");
+            let cost = 1
+                + compound.tag.as_ref().map_or(0, String::len)
+                + compound.ids.iter().map(String::len).sum::<usize>()
+                + compound.classes.iter().map(String::len).sum::<usize>();
+            self.statistics.matching_checks += 1;
+            self.statistics.matching_work_units += cost;
+            *self.budget = self.budget.checked_sub(cost).ok_or(CSS_MATCHING_WORK)?;
+            let result = if !compound_matches(compound, &self.nodes[index], &self.classes[index]) {
+                false
+            } else if parts.len() == 1 {
+                true
+            } else {
+                let sibling = matches!(compound.relation, Relation::Adjacent | Relation::Sibling);
+                let mut candidate = if sibling {
+                    self.previous[index]
+                } else {
+                    self.nodes[index].parent
+                };
+                let mut matched = false;
+                while let Some(index) = candidate {
+                    if self.part(&parts[..parts.len() - 1], index)? {
+                        matched = true;
+                        break;
+                    }
+                    if matches!(compound.relation, Relation::Child | Relation::Adjacent) {
+                        break;
+                    }
+                    candidate = if sibling {
+                        self.previous[index]
+                    } else {
+                        self.nodes[index].parent
+                    };
+                }
+                matched
+            };
+            if prefix && self.cache.len() < 32_768 {
+                self.cache.insert(key, result);
+                self.statistics.prefix_cache_entries = self.cache.len();
             }
-        }
-        if !matched {
-            return Ok(false);
+            Ok(result)
         }
     }
-    Ok(true)
+    Matcher {
+        nodes,
+        classes,
+        previous,
+        order,
+        full_length: rule.selector.len(),
+        budget,
+        cache,
+        statistics,
+    }
+    .part(&rule.selector, index)
 }
 pub(crate) fn compute(
     nodes: &[Node],
     rules: &[Rule],
-    width: f32,
-    height: f32,
+    viewport: [f32; 2],
     calc: &CalcPass<'_>,
     generation: u64,
     diagnostics: &mut Vec<String>,
+    statistics: &mut crate::CssStatistics,
 ) -> Result<Vec<Computed>, String> {
+    let [width, height] = viewport;
     calc.begin_cascade();
-    let mut styles: Vec<Computed> = vec![];
+    *statistics = crate::CssStatistics {
+        nodes: nodes.len(),
+        rules: rules.len(),
+        ..crate::CssStatistics::default()
+    };
+    let mut prefix_cache = PrefixCache::new();
+    let mut styles = vec![Computed::default(); nodes.len()];
     let mut budget = 2_000_000usize;
     // Hash each class token only once per layout, borrowing the DOM attribute.
     // A long class attribute must not be rescanned once per selector/rule.
     let mut classes = Vec::with_capacity(nodes.len());
     for node in nodes {
-        let value = if node.alive {
+        let value = if node.alive && !node.parser_pending {
             node.attrs.get("class").map(String::as_str).unwrap_or("")
         } else {
             ""
         };
-        budget = budget
-            .checked_sub(value.len())
-            .ok_or("CSS class indexing complexity limit exceeded")?;
+        budget = budget.checked_sub(value.len()).ok_or(CSS_CLASS_WORK)?;
         classes.push(value.split_ascii_whitespace().collect::<HashSet<_>>());
     }
+    let mut previous = vec![None; nodes.len()];
+    for node in nodes {
+        let mut last = None;
+        for &child in &node.children {
+            if nodes[child].alive
+                && !nodes[child].parser_pending
+                && !nodes[child].tag.starts_with('#')
+            {
+                previous[child] = last;
+                last = Some(child);
+            }
+        }
+    }
     let initial = Computed::default();
+    // Index by one rightmost requirement. Large checklists contain thousands
+    // of rows; unrelated selectors must not spend the bounded matching budget.
+    let mut by_id: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut by_class: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut by_tag: HashMap<&str, Vec<usize>> = HashMap::new();
+    let mut universal = vec![];
+    for (order, rule) in rules.iter().enumerate() {
+        let last = rule.selector.last().expect("nonempty selector");
+        if let Some(id) = last.ids.first() {
+            by_id.entry(id).or_default().push(order);
+        } else if let Some(class) = last.classes.first() {
+            by_class.entry(class).or_default().push(order);
+        } else if let Some(tag) = &last.tag {
+            by_tag.entry(tag).or_default().push(order);
+        } else {
+            universal.push(order);
+        }
+    }
     let mut root_font = 16.0;
-    for (index, node) in nodes.iter().enumerate() {
+    let mut pending: Vec<_> = nodes
+        .iter()
+        .enumerate()
+        .rev()
+        .filter(|(_, node)| node.parent.is_none())
+        .map(|(index, _)| (index, 0))
+        .collect();
+    let mut visited = vec![false; nodes.len()];
+    while let Some((index, depth)) = pending.pop() {
+        if depth > 128 || visited[index] {
+            return Err("invalid DOM cascade traversal".into());
+        }
+        visited[index] = true;
+        let node = &nodes[index];
+        pending.extend(node.children.iter().rev().map(|&child| (child, depth + 1)));
         let parent = node.parent.map_or(&initial, |parent| &styles[parent]);
         let mut style = Computed::default();
         if let Some(parent) = node.parent {
+            style.visible = styles[parent].visible;
             style.font_size = styles[parent].font_size;
             style.bold = styles[parent].bold;
             style.font_weight = styles[parent].font_weight;
@@ -541,10 +833,38 @@ pub(crate) fn compute(
             style.font_family.clone_from(&styles[parent].font_family);
             style.line_height = styles[parent].line_height;
         }
+        if matches!(
+            node.tag.as_str(),
+            "#text"
+                | "span"
+                | "strong"
+                | "b"
+                | "em"
+                | "i"
+                | "small"
+                | "a"
+                | "label"
+                | "code"
+                | "abbr"
+                | "sub"
+                | "sup"
+                | "u"
+                | "s"
+                | "br"
+        ) {
+            style.outer_display = OuterDisplay::Inline;
+        }
+        if matches!(node.tag.as_str(), "img" | "button" | "input") {
+            style.outer_display = OuterDisplay::InlineBlock;
+        }
         match node.tag.as_str() {
-            "head" | "title" | "style" | "script" | "link" | "meta" | "template" => {
+            "head" | "title" | "style" | "script" | "link" | "meta" | "template" | "noscript" => {
                 style.layout.display = Display::None
             }
+            "table" => style.table_role = TableRole::Table,
+            "thead" | "tbody" | "tfoot" => style.table_role = TableRole::Group,
+            "tr" => style.table_role = TableRole::Row,
+            "td" | "th" => style.table_role = TableRole::Cell,
             "body" => style.layout.margin = Rect::length(8.0),
             "p" => {
                 style.layout.margin.top = length(12.0);
@@ -590,14 +910,50 @@ pub(crate) fn compute(
                 style.radius = 4.0;
                 style.layout.size.width = length(240.0);
                 style.layout.size.height = length(32.0);
+                if node
+                    .attrs
+                    .get("type")
+                    .is_some_and(|kind| kind.eq_ignore_ascii_case("checkbox"))
+                {
+                    style.layout.size = Size {
+                        width: length(18.0),
+                        height: length(18.0),
+                    };
+                    style.radius = 3.0;
+                }
             }
             "a" => style.color = [0.08, 0.3, 0.85, 1.0],
             _ => {}
         }
-        if !node.tag.starts_with('#') && node.alive {
+        if !node.tag.starts_with('#') && node.alive && !node.parser_pending {
             let mut matching = vec![];
-            for (order, rule) in rules.iter().enumerate() {
-                if matches(rule, nodes, &classes, index, &mut budget)? {
+            let mut candidates = universal.clone();
+            if let Some(entries) = by_tag.get(node.tag.as_str()) {
+                candidates.extend(entries);
+            }
+            if let Some(entries) = node.attrs.get("id").and_then(|id| by_id.get(id.as_str())) {
+                candidates.extend(entries);
+            }
+            for class in &classes[index] {
+                if let Some(entries) = by_class.get(class) {
+                    candidates.extend(entries);
+                }
+            }
+            for order in candidates {
+                statistics.candidates += 1;
+                let rule = &rules[order];
+                if width >= rule.media.min
+                    && width <= rule.media.max
+                    && matches(
+                        rule,
+                        order,
+                        nodes,
+                        &classes,
+                        &previous,
+                        index,
+                        (&mut budget, &mut prefix_cache, statistics),
+                    )?
+                {
                     matching.push((rule.specificity, order, rule));
                 }
             }
@@ -656,12 +1012,23 @@ pub(crate) fn compute(
                     )?;
                 }
             }
+            if style.layout.float.is_floated()
+                || style.layout.position == Position::Absolute
+                || parent.layout.display == Display::Flex
+            {
+                // Flex items are blockified even when their tag or authored
+                // display is inline. Their sizes and vertical margins apply.
+                style.outer_display = OuterDisplay::Block;
+            }
             if node.attrs.contains_key("hidden") {
                 style.layout.display = Display::None;
             }
         }
         if node.tag == "html" {
             root_font = style.font_size;
+        }
+        if style.position_static {
+            style.layout.inset = Rect::auto();
         }
         // Unitless line heights inherit as a multiplier; guard the final used
         // value after the descendant's font-size has been computed.
@@ -672,7 +1039,7 @@ pub(crate) fn compute(
             );
             style.line_height = LineHeight::Normal;
         }
-        styles.push(style);
+        styles[index] = style;
     }
     Ok(styles)
 }
@@ -958,6 +1325,7 @@ fn apply(
             "font-variation-settings" => {
                 style.font_variations.clone_from(&inherited.font_variations)
             }
+            "visibility" => style.visible = inherited.visible,
             "text-align" => style.text_align.clone_from(&inherited.text_align),
             "direction" => style.direction.clone_from(&inherited.direction),
             "font-family" => style.font_family.clone_from(&inherited.font_family),
@@ -967,13 +1335,78 @@ fn apply(
         return true;
     }
     match name {
-        "display" => {
-            style.layout.display = match value {
-                "block" => Display::Block,
-                "flex" => Display::Flex,
-                "none" => Display::None,
+        "position" => {
+            let (position, is_static) = match value {
+                "static" => (Position::Relative, true),
+                "relative" => (Position::Relative, false),
+                "absolute" => (Position::Absolute, false),
+                _ => return false,
+            };
+            style.layout.position = position;
+            style.position_static = is_static;
+        }
+        "top" => style.layout.inset.top = val!(spacing(value, context)),
+        "right" => style.layout.inset.right = val!(spacing(value, context)),
+        "bottom" => style.layout.inset.bottom = val!(spacing(value, context)),
+        "left" => style.layout.inset.left = val!(spacing(value, context)),
+        "border-spacing"
+            if components(value)
+                .iter()
+                .all(|v| px(v, context) == Some(0.0))
+                && matches!(components(value).len(), 1 | 2) => {}
+        "border-collapse" if value == "separate" => {}
+        "visibility" => {
+            style.visible = match value {
+                "visible" => true,
+                "hidden" => false,
                 _ => return false,
             }
+        }
+        "display" => {
+            let (display, role) = match value {
+                "block" | "inline" | "inline-block" => (Display::Block, TableRole::None),
+                "flex" => (Display::Flex, TableRole::None),
+                "none" => (Display::None, TableRole::None),
+                "table" => (Display::Block, TableRole::Table),
+                "table-row-group" | "table-header-group" | "table-footer-group" => {
+                    (Display::Block, TableRole::Group)
+                }
+                "table-row" => (Display::Block, TableRole::Row),
+                "table-cell" => (Display::Block, TableRole::Cell),
+                _ => return false,
+            };
+            style.layout.display = display;
+            style.table_role = role;
+            style.outer_display = match value {
+                "inline" => OuterDisplay::Inline,
+                "inline-block" => OuterDisplay::InlineBlock,
+                _ => OuterDisplay::Block,
+            };
+        }
+        "float" => {
+            style.layout.float = match value {
+                "none" => taffy::Float::None,
+                "left" => taffy::Float::Left,
+                "right" => taffy::Float::Right,
+                _ => return false,
+            };
+        }
+        "clear" => {
+            style.layout.clear = match value {
+                "none" => taffy::Clear::None,
+                "left" => taffy::Clear::Left,
+                "right" => taffy::Clear::Right,
+                "both" => taffy::Clear::Both,
+                _ => return false,
+            };
+        }
+        "vertical-align" => {
+            style.vertical_align = match value {
+                "baseline" => VerticalAlign::Baseline,
+                "top" => VerticalAlign::Top,
+                "bottom" => VerticalAlign::Bottom,
+                _ => return false,
+            };
         }
         "width" => style.layout.size.width = val!(dimension(value, context)),
         "height" => style.layout.size.height = val!(dimension(value, context)),

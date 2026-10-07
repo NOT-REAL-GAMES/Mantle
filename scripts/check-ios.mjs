@@ -11,7 +11,7 @@ const bundleID = 'games.not-real.mantle.prototype.ios';
 const maximumLogBytes = 2 * 1024 * 1024;
 const maximumReportBytes = 4 * 1024 * 1024;
 const reportTimeoutMs = 120_000;
-const usage = `Usage: node scripts/check-ios.mjs --device UDID_OR_UUID [--configuration Debug|Release] [--skip-build] [--output PATH]
+const usage = `Usage: node scripts/check-ios.mjs --device UDID_OR_UUID [--configuration Debug|Release] [--skip-build] [--html5test|--drawable-ab] [--output PATH]
        node scripts/check-ios.mjs --simulator UUID [same options]
 
 Prefer a connected, unlocked iPhone with Developer Mode and local Xcode signing configured.
@@ -19,6 +19,8 @@ Simulator checks require an explicitly selected, already booted simulator.
 The runner never creates, boots, downloads or deletes simulators and never falls back to one.
 Builds run serially and reuse artifacts/xcode. Reports default to artifacts/ios-device-checks
 or artifacts/ios-simulator-checks. Physical-device builds use the project's signing team.
+--drawable-ab compares two and three CAMetalLayer drawables on the spatial fixture,
+then restores the original count. It is mutually exclusive with --html5test.
 `;
 
 export function parseArguments(args) {
@@ -30,6 +32,8 @@ export function parseArguments(args) {
     if (seen.has(flag)) throw new Error(`Duplicate option: ${flag}`);
     seen.add(flag);
     if (flag === '--skip-build') { options.skipBuild = true; continue; }
+    if (flag === '--html5test') { options.html5test = true; continue; }
+    if (flag === '--drawable-ab') { options.drawableAB = true; continue; }
     if (!['--device', '--simulator', '--configuration', '--output'].includes(flag)) throw new Error(`Unknown option: ${flag}`);
     const value = args[++index];
     if (!value || value.startsWith('--')) throw new Error(`Provide a value for ${flag}.`);
@@ -44,11 +48,17 @@ export function parseArguments(args) {
   if (options.device && !uuid.test(options.device) && !udid.test(options.device)) throw new Error('Supply the physical device UDID or CoreDevice UUID from xcrun devicectl list devices.');
   if (options.simulator && !uuid.test(options.simulator)) throw new Error('Supply the UUID of an already booted iOS simulator.');
   if (!['Debug', 'Release'].includes(options.configuration)) throw new Error('--configuration must be Debug or Release.');
+  if (options.html5test && options.drawableAB) throw new Error('--html5test and --drawable-ab use separate fixtures; choose one.');
   options.output ??= path.join(root, options.device ? 'artifacts/ios-device-checks' : 'artifacts/ios-simulator-checks');
   return options;
 }
 
-export function validateReport(report, { simulator, runID }) {
+export function selfTestArguments(options, runID) {
+  return ['--self-test', '--self-test-run-id', runID,
+    ...(options.html5test ? ['--html5test'] : []), ...(options.drawableAB ? ['--drawable-ab'] : [])];
+}
+
+export function validateReport(report, { simulator, runID, drawableAB = false }) {
   if (report?.platform !== 'iOS' || report.simulator !== simulator || report.runID !== runID || !Array.isArray(report.tests) || report.tests.length === 0) {
     throw new Error('The report must be a nonempty iOS self-test report matching this destination and run ID. Rebuild the Mantle-iOS scheme.');
   }
@@ -56,6 +66,14 @@ export function validateReport(report, { simulator, runID }) {
   if (report.passed !== true || failed.length > 0) {
     const names = failed.map(test => String(test?.name ?? 'unnamed check')).slice(0, 20).join(', ');
     throw new Error(`iOS self-tests failed (${failed.length}/${report.tests.length})${names ? `: ${names}` : ': overall passed flag is false'}.`);
+  }
+  if (drawableAB) {
+    const names = new Set(report.tests.map(test => test.name));
+    const required = [2, 3].flatMap(count => {
+      const prefix = `ios_spatial_frame_cadence_${count}_drawables`;
+      return [prefix, `${prefix}_counter_matches_renderer`, `${prefix}_observes_each_drawable`];
+    }).concat('ios_spatial_drawable_ab_restores_configuration');
+    if (required.some(name => !names.has(name))) throw new Error('The report is missing drawable A/B measurements or restoration checks. Rebuild Mantle-iOS with --drawable-ab support.');
   }
   return report.tests.length;
 }
@@ -131,7 +149,8 @@ async function copyFromDevice(options, source, destination, logName, allowFailur
 }
 
 async function freshReport(options, reportPath, runID) {
-  const deadline = Date.now() + reportTimeoutMs;
+  const timeoutMs = options.html5test ? 150_000 : reportTimeoutMs;
+  const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (options.device) {
       await rm(reportPath, { force: true });
@@ -146,7 +165,7 @@ async function freshReport(options, reportPath, runID) {
     }
     await delay(options.device ? 2000 : 500);
   }
-  throw new Error(`No report matching this run ID arrived within 120 seconds. Inspect Mantle on the selected ${options.device ? 'iPhone' : 'simulator'} and the launch/report-copy logs; the app remains installed for inspection.`);
+  throw new Error(`No report matching this run ID arrived within ${timeoutMs / 1000} seconds. Inspect Mantle on the selected ${options.device ? 'iPhone' : 'simulator'} and the launch/report-copy logs; the app remains installed for inspection.`);
 }
 
 async function copyArtifacts(source, output, report) {
@@ -201,7 +220,7 @@ export async function main(args = process.argv.slice(2)) {
   const temporary = path.join(options.output, `.device-transfer-${runID}`);
   const summaryPath = path.join(options.output, 'runner.json');
   const summary = { startedAt: new Date().toISOString(), runID, device: options.device, simulator: options.simulator,
-    configuration: options.configuration, skippedBuild: options.skipBuild, passed: false };
+    configuration: options.configuration, skippedBuild: options.skipBuild, html5test: Boolean(options.html5test), drawableAB: Boolean(options.drawableAB), passed: false };
   await writeFile(summaryPath, JSON.stringify(summary, null, 2) + '\n');
   try {
     console.log(`Checking selected ${options.device ? 'physical iPhone' : 'booted iOS simulator'}…`);
@@ -223,9 +242,9 @@ export async function main(args = process.argv.slice(2)) {
       await command('xcrun', ['devicectl', 'device', 'install', 'app', '--device', options.device, app], options.output, 'install.log');
       source = temporary;
       await mkdir(source, { recursive: true });
-      console.log('Launching physical-device self-tests; waiting up to 120 seconds for a matching run ID…');
+      console.log(`Launching physical-device self-tests; waiting up to ${options.html5test ? 150 : 120} seconds for a matching run ID…`);
       await command('xcrun', ['devicectl', 'device', 'process', 'launch', '--device', options.device, '--terminate-existing',
-        bundleID, '--self-test', '--self-test-run-id', runID], options.output, 'launch.log');
+        bundleID, ...selfTestArguments(options, runID)], options.output, 'launch.log');
     } else {
       console.log('Installing the app on the explicitly selected simulator…');
       await command('xcrun', ['simctl', 'install', options.simulator, app], options.output, 'install.log');
@@ -234,7 +253,7 @@ export async function main(args = process.argv.slice(2)) {
       source = path.join(container, 'Documents/Artifacts');
       console.log('Launching simulator self-tests; waiting up to 120 seconds for a matching run ID…');
       await command('xcrun', ['simctl', 'launch', '--terminate-running-process', options.simulator, bundleID,
-        '--self-test', '--self-test-run-id', runID], options.output, 'launch.log');
+        ...selfTestArguments(options, runID)], options.output, 'launch.log');
     }
     const report = await freshReport(options, path.join(source, 'self-test.json'), runID);
     // Only fetch PNGs that this fresh report says were successfully written.
@@ -252,7 +271,7 @@ export async function main(args = process.argv.slice(2)) {
       }
     }
     summary.artifacts = await copyArtifacts(source, options.output, report);
-    summary.tests = validateReport(report, { simulator: Boolean(options.simulator), runID });
+    summary.tests = validateReport(report, { simulator: Boolean(options.simulator), runID, drawableAB: options.drawableAB });
     summary.passed = true;
     console.log(`Passed ${summary.tests} iOS ${options.device ? 'physical-device' : 'simulator'} checks. GPU captures and report: ${options.output}`);
   } catch (error) {

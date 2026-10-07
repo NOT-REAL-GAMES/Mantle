@@ -336,9 +336,9 @@ fn malformed_variation_axes_and_effect_types_keep_previous_valid_style() {
 }
 
 #[test]
-fn eleven_seeded_weight_stops_change_only_at_one_hundred_hz_without_layout() {
+fn eleven_seeded_weight_stops_change_only_at_240_hz_without_layout() {
     let source = r#"<style>body{margin:0}p{margin:0;width:1000px;height:40px;font-weight:calc({
-        let tick = css.time()*100; tick -= tick%1;
+        let tick = css.time()*240; tick -= tick%1;
         let p = erel().x; if(p<0){p=0;} if(p>1){p=1;} p*=10;
         let lo = p-p%1; let hi=lo+1; if(hi>10){hi=10;}
         let a=100+800*css.random(7,tick,lo);
@@ -360,14 +360,18 @@ fn eleven_seeded_weight_stops_change_only_at_one_hundred_hz_without_layout() {
     let at_zero = document
         .sample_font_weights(node, &points, viewport)
         .unwrap();
-    document.begin_spatial_frame_at(0.0099).unwrap();
+    document
+        .begin_spatial_frame_at(1.0 / 240.0 - 0.000001)
+        .unwrap();
     assert_eq!(
         document
             .sample_font_weights(node, &points, viewport)
             .unwrap(),
         at_zero
     );
-    document.begin_spatial_frame_at(0.01).unwrap();
+    document
+        .begin_spatial_frame_at(1.0 / 240.0 + 0.000001)
+        .unwrap();
     let next = document
         .sample_font_weights(node, &points, viewport)
         .unwrap();

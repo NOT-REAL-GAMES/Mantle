@@ -15,6 +15,7 @@ function command(program, args) {
   const result = spawnSync(program, args, { cwd: root, stdio: 'inherit', env: buildEnvironment });
   if (result.error || result.status !== 0) throw new Error(`${program} failed: ${result.error ?? result.status}`);
 }
+command('python3', ['tools/prepare-js-parser.py']);
 command('rustup', ['run', toolchain, 'cargo', 'build', '--locked', '--release', '-p', 'mantle-native']);
 await mkdir(path.join(contents, 'MacOS'), { recursive: true });
 await mkdir(path.join(contents, 'Resources'), { recursive: true });

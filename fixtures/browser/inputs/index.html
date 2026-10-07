@@ -1,0 +1,11 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Mantle · Modern inputs</title>
+<link rel="stylesheet" href="../counter/style.css">
+<style>main { max-width:760px; margin:0 auto } section { padding:16px; margin-bottom:12px } input { width:100%; max-width:560px; height:40px } label { display:block; margin-bottom:6px } p { margin:8px 0 } input[disabled] { background:#e8e8e8; color:#666 }</style>
+</head><body><main><p>MANTLE / MODERN INPUTS</p><h1>Contact and search.</h1>
+<section><label for="email">Email address (required)</label><input id="email" type="email" required placeholder="you@example.com"><p id="email-status">Email: empty | invalid</p></section>
+<section><label for="tel">Telephone number</label><input id="tel" type="tel" value="+354 555 0123"><p id="tel-status">Telephone: +354 555 0123</p></section>
+<section><label for="url">Website</label><input id="url" type="url" placeholder="https://example.com"><p id="url-status">Website: empty | valid</p></section>
+<section><label for="search">Search</label><input id="search" type="search" placeholder="Search this collection"><p id="search-status">Search: empty</p></section>
+<section><label for="recipients">Multiple email addresses</label><input id="recipients" type="email" multiple value="a@example.com, b@example.com"><p id="recipients-status">Recipients: valid</p></section>
+<section><label for="readonly">Read-only value</label><input id="readonly" type="text" readonly value="Select and copy me"><label for="disabled">Disabled value</label><input id="disabled" type="tel" disabled value="Not editable"></section>
+<script src="main.js"></script></main></body></html>

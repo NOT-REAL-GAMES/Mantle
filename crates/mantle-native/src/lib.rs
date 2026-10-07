@@ -17,8 +17,15 @@ use url::Url;
 const MAX_EVENTS: usize = 64;
 const MAX_TEXT: usize = 8192;
 const MAX_DIAGNOSTICS: usize = 64;
+mod javascript;
+#[cfg(test)]
+mod javascript_tests;
+#[cfg(test)]
+mod module_tests;
 mod spatial;
 pub use spatial::*;
+mod text_decode;
+pub use text_decode::*;
 
 fn event_type() -> Type {
     Type::Record(vec![
@@ -118,14 +125,22 @@ impl DocumentHost {
             return Err("input event queue limit exceeded".into());
         }
         if kind == "input" || kind == "change" {
+            if !self.document.borrow().web_input_user_editable(node)? {
+                return Err("input is disabled or read-only".into());
+            }
             self.document.borrow_mut().set_value(node, value)?;
             self.dirty.set(true);
         }
+        let value = if matches!(kind, "input" | "change") {
+            self.document.borrow().web_input_value(node)?
+        } else {
+            value.to_owned()
+        };
         let event = HostValue::Record(vec![
             ("key".into(), HostValue::String(key.into())),
             ("kind".into(), HostValue::String(kind.into())),
             ("target".into(), HostValue::Number(node as f64)),
-            ("value".into(), HostValue::String(value.into())),
+            ("value".into(), HostValue::String(value)),
         ]);
         if let Some(id) = self.waiters.pop_front() {
             self.ready.push((id, Ok(event)));
@@ -272,6 +287,8 @@ struct Browser {
     generation: u64,
     viewport: Rc<Cell<[f32; 4]>>,
     geometry_script: bool,
+    javascript: Option<javascript::Javascript>,
+    last_javascript_statistics: Json,
 }
 impl Browser {
     fn new() -> Self {
@@ -288,9 +305,14 @@ impl Browser {
             generation: 0,
             viewport: Rc::new(Cell::new([0.0; 4])),
             geometry_script: false,
+            javascript: None,
+            last_javascript_statistics: Json::Null,
         }
     }
     fn cancel(&mut self) {
+        if let Some(js) = &self.javascript {
+            self.last_javascript_statistics = js.statistics();
+        }
         if let (Some(vm), Some(host)) = (&mut self.vm, &mut self.host) {
             vm.cancel(host);
         }
@@ -298,6 +320,7 @@ impl Browser {
         self.pending_program = None;
         self.host = None;
         self.geometry_script = false;
+        self.javascript = None;
     }
     fn diagnostic(&mut self, message: impl Into<String>) {
         if self.diagnostics.len() < MAX_DIAGNOSTICS {
@@ -305,9 +328,25 @@ impl Browser {
                 .push(message.into().chars().take(1024).collect());
         }
     }
+    fn fail_javascript(&mut self, error: String) {
+        self.cancel();
+        self.state = "error";
+        self.diagnostic(error);
+        // A failed script must not keep the HTML parser's visible frontier
+        // closed. Reveal static markup while preserving the explicit failure.
+        let finished = self
+            .document
+            .as_ref()
+            .map(|document| document.borrow_mut().finish_parser());
+        if let Some(Err(error)) = finished {
+            self.diagnostic(error);
+        }
+        self.dirty.set(true);
+    }
     fn open(&mut self, url: &str, html: &str) -> Result<Json, String> {
         self.cancel();
         self.script_installed = false;
+        self.last_javascript_statistics = Json::Null;
         self.document = None;
         self.diagnostics.clear();
         self.state = "finished";
@@ -320,8 +359,9 @@ impl Browser {
             return Err("only HTTPS and bundled fixture documents are supported".into());
         }
         let document = Document::parse(url, html)?;
-        let resources = document.resources();
+        let mut resources = document.resources();
         let document = Rc::new(RefCell::new(document));
+        self.document = Some(document.clone());
         self.viewport
             .set([0.0, 0.0, self.dimensions.0, self.dimensions.1]);
         self.host = Some(DocumentHost::new(
@@ -329,6 +369,33 @@ impl Browser {
             self.dirty.clone(),
             self.viewport.clone(),
         ));
+        if !document.borrow().web_scripts().is_empty() {
+            let trust = if parsed.scheme() == "mantle" {
+                rustscript_js::SourceTrust::TrustedFixture
+            } else {
+                rustscript_js::SourceTrust::UntrustedDocument
+            };
+            match javascript::Javascript::new(
+                document.clone(),
+                self.dirty.clone(),
+                self.viewport.clone(),
+                trust,
+            ) {
+                Ok(javascript) => {
+                    self.javascript = Some(javascript);
+                    self.state = "runnable";
+                }
+                Err(error) => {
+                    self.fail_javascript(error);
+                    resources.retain(|resource| {
+                        !matches!(
+                            resource.kind.as_str(),
+                            "javascript" | "javascript-module" | "rustscript"
+                        )
+                    });
+                }
+            }
+        }
         self.document = Some(document);
         self.dirty.set(true);
         Ok(json!({"generation":self.generation,"resources":resources}))
@@ -346,6 +413,9 @@ impl Browser {
         Ok(())
     }
     fn script(&mut self, source: &str) -> Result<(), String> {
+        if self.state == "error" {
+            return Err("document execution has failed; navigate to start a new runtime".into());
+        }
         if self.script_installed {
             return Err("only one script entry is permitted per document".into());
         }
@@ -394,6 +464,62 @@ impl Browser {
         .map_err(|error| error.to_string())
     }
     fn event(&mut self, node: u64, kind: &str, value: &str, key: &str) -> Result<(), String> {
+        if !["click", "input", "keydown", "change"].contains(&kind)
+            || value.len() > MAX_TEXT
+            || key.len() > 64
+            || value.contains('\0')
+            || key.contains('\0')
+        {
+            return Err("invalid native event".into());
+        }
+        let document = self.document.as_ref().ok_or("no active document")?;
+        if !document.borrow().element_exists(node) {
+            return Err("stale or foreign event target".into());
+        }
+        if matches!(kind, "input" | "change") && !document.borrow().web_input_user_editable(node)? {
+            return Err("input is disabled or read-only".into());
+        }
+        let mut target = node;
+        if kind == "click" {
+            let snapshot = document.borrow().web_node(node)?;
+            if snapshot.tag == "label" {
+                if let Some(id) = snapshot
+                    .attributes
+                    .get("for")
+                    .and_then(|id| document.borrow().find(id))
+                {
+                    target = id;
+                } else if let Some(id) = document.borrow().web_elements(node, "input")?.first() {
+                    target = *id;
+                }
+            }
+            let snapshot = document.borrow().web_node(target)?;
+            if matches!(snapshot.tag.as_str(), "input" | "button")
+                && document.borrow().web_input_disabled(target)?
+            {
+                return Ok(());
+            }
+            if snapshot.tag == "input"
+                && snapshot
+                    .attributes
+                    .get("type")
+                    .is_some_and(|t| t.eq_ignore_ascii_case("checkbox"))
+            {
+                document
+                    .borrow_mut()
+                    .web_set_checked(target, !snapshot.checked)?;
+                self.dirty.set(true);
+            }
+        }
+        if let Some(js) = &mut self.javascript {
+            if matches!(kind, "input" | "change") {
+                document.borrow_mut().set_value(node, value)?;
+                self.dirty.set(true);
+            }
+            js.event(target, kind, key)?;
+            self.state = "runnable";
+            return Ok(());
+        }
         if (self.vm.is_none() && self.pending_program.is_none())
             || matches!(self.state, "finished" | "error")
         {
@@ -423,6 +549,7 @@ impl Browser {
     fn abandon(&mut self) {
         self.cancel();
         self.script_installed = false;
+        self.last_javascript_statistics = Json::Null;
         self.document = None;
         self.state = "finished";
         self.dirty.set(true);
@@ -489,6 +616,31 @@ impl Browser {
                 }
             }
         }
+        if let Some(js) = &mut self.javascript {
+            let failure = match js.pump(measure) {
+                Ok(state) => {
+                    self.state = state;
+                    None
+                }
+                Err(error) => Some(error),
+            };
+            self.last_javascript_statistics = self
+                .javascript
+                .as_ref()
+                .map(|js| js.statistics())
+                .unwrap_or(Json::Null);
+            let messages = self
+                .javascript
+                .as_mut()
+                .map(|js| js.diagnostics())
+                .unwrap_or_default();
+            for message in messages {
+                self.diagnostic(message);
+            }
+            if let Some(error) = failure {
+                self.fail_javascript(error);
+            }
+        }
         if self.state != "finished"
             && self.state != "error"
             && let (Some(vm), Some(host)) = (&mut self.vm, &mut self.host)
@@ -512,7 +664,8 @@ impl Browser {
                 }
             }
         }
-        if self.dirty.replace(false)
+        if (self.state != "runnable" || self.javascript.is_none())
+            && self.dirty.replace(false)
             && let Some(document) = &self.document
         {
             let laid_out = document.borrow_mut().layout_styled(width, height, measure);
@@ -526,9 +679,18 @@ impl Browser {
                 }
             }
         }
-        let next_wake = self.host.as_ref().and_then(DocumentHost::next_wake_ms);
+        let next_wake = self
+            .javascript
+            .as_ref()
+            .and_then(|js| js.next_wake())
+            .or_else(|| self.host.as_ref().and_then(DocumentHost::next_wake_ms));
+        let resources = self
+            .javascript
+            .as_mut()
+            .map(|js| js.take_resources())
+            .unwrap_or_default();
         Ok(
-            json!({"scene":scene,"runtime_state":self.state,"next_wake_ms":next_wake,"diagnostics":self.diagnostics}),
+            json!({"scene":scene,"runtime_state":self.state,"next_wake_ms":next_wake,"diagnostics":self.diagnostics,"resources":resources,"javascript_statistics":self.last_javascript_statistics}),
         )
     }
 }
@@ -679,6 +841,141 @@ pub unsafe extern "C" fn mantle_set_script(handle: *mut c_void, source: *const c
     result(browser, outcome)
 }
 /// # Safety
+/// Handle and NUL-terminated strings are live and exclusive for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_script_response(
+    handle: *mut c_void,
+    generation: u64,
+    node: u64,
+    source: *const c_char,
+    error: *const c_char,
+) -> i32 {
+    let Some(browser) = (unsafe { browser(handle) }) else {
+        return 0;
+    };
+    let mut current_pending_response = false;
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        if browser.generation != generation {
+            return Err("stale script response".into());
+        }
+        browser
+            .javascript
+            .as_ref()
+            .ok_or("document has no JavaScript realm")?
+            .validate_response_node(node)?;
+        current_pending_response = true;
+        let response = if error.is_null() {
+            let source = unsafe { input(source) }?;
+            if source.len() > 256 * 1024 {
+                return Err("JavaScript resource exceeds 256 KiB".into());
+            }
+            Ok(source.to_owned())
+        } else {
+            Err(unsafe { input(error) }?.chars().take(1024).collect())
+        };
+        browser
+            .javascript
+            .as_mut()
+            .ok_or("document has no JavaScript realm")?
+            .provide(node, response)?;
+        browser.state = "runnable";
+        Ok(())
+    }))
+    .unwrap_or_else(|_| Err("native script response failed".into()));
+    // Once identity is validated, an admission failure is terminal: the
+    // pending script cannot otherwise receive a completion and would wait forever.
+    // Stale, unknown and duplicate deliveries must not destroy the current realm.
+    match outcome {
+        Err(error) if current_pending_response => {
+            browser.fail_javascript(error);
+            0
+        }
+        outcome => result(browser, outcome),
+    }
+}
+/// # Safety
+/// Handle and optional NUL-terminated error must be live for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_image_response(
+    handle: *mut c_void,
+    generation: u64,
+    node: u64,
+    request: u64,
+    width: u32,
+    height: u32,
+    error: *const c_char,
+) -> i32 {
+    let Some(browser) = (unsafe { browser(handle) }) else {
+        return 0;
+    };
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        if browser.generation != generation {
+            return Err("stale image response".into());
+        }
+        let error = if error.is_null() {
+            None
+        } else {
+            Some(unsafe { input(error) }?.to_owned())
+        };
+        if error.as_ref().is_some_and(|s| s.len() > 4096) {
+            return Err("image error exceeds 4096 bytes".into());
+        }
+        if error.is_none()
+            && (width == 0 || height == 0 || u64::from(width) * u64::from(height) > 4_000_000)
+        {
+            return Err("image dimensions exceed admission limit".into());
+        }
+        if let Some(js) = &mut browser.javascript {
+            js.provide_image(node, request, width, height, error)?;
+            browser.state = "runnable";
+        } else if request == 0 {
+            let (width, height) = if error.is_none() {
+                (width, height)
+            } else {
+                (0, 0)
+            };
+            browser
+                .document
+                .as_ref()
+                .ok_or("no active document")?
+                .borrow_mut()
+                .web_image_size(node, width, height)?;
+            browser.dirty.set(true);
+        } else {
+            return Err("document has no JavaScript image request".into());
+        }
+        Ok(())
+    }))
+    .unwrap_or_else(|_| Err("native image response failed".into()));
+    result(browser, outcome)
+}
+/// # Safety
+/// Handle must be live and exclusively owned for this call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn mantle_environment(
+    handle: *mut c_void,
+    width: f64,
+    height: f64,
+    scale: f64,
+) -> i32 {
+    let Some(browser) = (unsafe { browser(handle) }) else {
+        return 0;
+    };
+    if !width.is_finite()
+        || !height.is_finite()
+        || !scale.is_finite()
+        || !(1.0..=65536.0).contains(&width)
+        || !(1.0..=65536.0).contains(&height)
+        || !(0.25..=8.0).contains(&scale)
+    {
+        return 0;
+    }
+    if let Some(js) = &mut browser.javascript {
+        js.set_metrics([width, height, scale]);
+    }
+    1
+}
+/// # Safety
 /// Handle and all strings must be live and exclusive; node must come from the current scene.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mantle_event(
@@ -742,13 +1039,15 @@ pub unsafe extern "C" fn mantle_frame(
         Ok(Err(error)) => {
             browser.diagnostic(&error);
             string(
-                json!({"error":error,"runtime_state":"error","next_wake_ms":null,"diagnostics":browser.diagnostics}),
+                json!({"error":error,"runtime_state":"error","next_wake_ms":null,"diagnostics":browser.diagnostics,"javascript_statistics":browser.last_javascript_statistics}),
             )
         }
         Err(_) => {
             browser.cancel();
             browser.state = "error";
-            string(json!({"error":"native frame processing failed","runtime_state":"error"}))
+            string(
+                json!({"error":"native frame processing failed","runtime_state":"error","diagnostics":["Native frame processing failed"],"javascript_statistics":browser.last_javascript_statistics}),
+            )
         }
     }
 }
@@ -826,13 +1125,15 @@ pub unsafe extern "C" fn mantle_frame_styled(
         Ok(Err(error)) => {
             browser.diagnostic(&error);
             string(
-                json!({"error":error,"runtime_state":"error","next_wake_ms":null,"diagnostics":browser.diagnostics}),
+                json!({"error":error,"runtime_state":"error","next_wake_ms":null,"diagnostics":browser.diagnostics,"javascript_statistics":browser.last_javascript_statistics}),
             )
         }
         Err(_) => {
             browser.cancel();
             browser.state = "error";
-            string(json!({"error":"native styled frame processing failed","runtime_state":"error"}))
+            string(
+                json!({"error":"native styled frame processing failed","runtime_state":"error","diagnostics":["Native styled frame processing failed"],"javascript_statistics":browser.last_javascript_statistics}),
+            )
         }
     }
 }
@@ -1116,6 +1417,33 @@ mod tests {
         }
         assert!(host.push_event(node, "input", "Rejected", "").is_err());
         assert_eq!(host.document.borrow().get_value(node).unwrap(), "World");
+    }
+    #[test]
+    fn native_input_enforces_editability_and_typed_events_use_sanitized_value() {
+        let mut browser = Browser::new();
+        browser.open("https://example.test/", "<input id=email type=email><input id=readonly readonly value=original><input id=disabled type=tel disabled value=original><label id=label for=check>Toggle</label><input id=check type=checkbox disabled>").unwrap();
+        let document = browser.document.as_ref().unwrap().clone();
+        let email = document.borrow().find("email").unwrap();
+        for id in ["readonly", "disabled"] {
+            let node = document.borrow().find(id).unwrap();
+            assert!(browser.event(node, "input", "changed", "").is_err());
+            assert_eq!(document.borrow().get_value(node).unwrap(), "original");
+        }
+        let label = document.borrow().find("label").unwrap();
+        let check = document.borrow().find("check").unwrap();
+        browser.event(label, "click", "", "").unwrap();
+        assert!(!document.borrow().web_node(check).unwrap().checked);
+        let host = browser.host.as_mut().unwrap();
+        host.push_event(email, "input", "  a@b.\ncom  ", "")
+            .unwrap();
+        let HostValue::Record(event) = host.events.pop_back().unwrap() else {
+            panic!("event record")
+        };
+        assert_eq!(
+            event.iter().find(|(key, _)| key == "value").unwrap().1,
+            HostValue::String("a@b.com".into())
+        );
+        assert_eq!(document.borrow().get_value(email).unwrap(), "a@b.com");
     }
     #[test]
     fn nul_ui_text_is_rejected_without_mutating_input() {

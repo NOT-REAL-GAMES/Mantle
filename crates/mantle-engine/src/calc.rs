@@ -227,7 +227,13 @@ impl<'a> CalcPass<'a> {
                 return false;
             };
             let style = &styles[target].layout;
-            if styles[parent].layout.display != Display::Block || style.display != Display::Block {
+            if styles[parent].layout.display != Display::Block
+                || style.display != Display::Block
+                || styles[source].layout.float.is_floated()
+                || styles[target].layout.float.is_floated()
+                || styles[source].outer_display != crate::css::OuterDisplay::Block
+                || styles[target].outer_display != crate::css::OuterDisplay::Block
+            {
                 return false;
             }
             let (size, min, max) = if axis == "x" {

@@ -50,6 +50,7 @@ case "${CONFIGURATION:-Debug}" in
     *) echo "error: Unsupported configuration ${CONFIGURATION}." >&2; exit 1 ;;
 esac
 cd "$repository_root"
+python3 tools/prepare-js-parser.py
 rustup run "$toolchain" cargo "${arguments[@]}"
 # Only this generated fixture directory inside Xcode's app bundle is replaced.
 : "${TARGET_BUILD_DIR:?Xcode target output is required}"

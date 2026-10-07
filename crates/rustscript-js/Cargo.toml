@@ -1,0 +1,18 @@
+[package]
+name = "rustscript-js"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rustscript-vm = { path = "../rustscript-vm" }
+oxc_allocator = "=0.153.0"
+oxc_ast = "=0.153.0"
+oxc_ast_visit = "=0.153.0"
+oxc_parser = { version = "=0.153.0", default-features = false }
+oxc_semantic = "=0.153.0"
+oxc_span = "=0.153.0"
+
+[dev-dependencies]
+serde_json = "1"

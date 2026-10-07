@@ -7,6 +7,7 @@ import QuartzCore
 import AppKit
 #else
 import UIKit
+import Metal
 #endif
 
 struct GPUFailure: LocalizedError {
@@ -133,10 +134,27 @@ final class GPUView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is unsupported") }
 }
 #else
+/// Optional diagnostics observe the actual CAMetalLayer acquisition reached by
+/// wgpu. Forward exactly once and leave drawable/presentation policy unchanged.
+private final class IOSMetalLayer: CAMetalLayer {
+    var onDrawableAcquisition: ((Double, Bool) -> Void)?
+    override func nextDrawable() -> (any CAMetalDrawable)? {
+        guard let observe = onDrawableAcquisition else { return super.nextDrawable() }
+        let started = CACurrentMediaTime()
+        let drawable = super.nextDrawable()
+        observe(CACurrentMediaTime() - started, drawable != nil)
+        return drawable
+    }
+}
+
 final class GPUView: UIView {
     var onInvalidate: (() -> Void)?
-    override class var layerClass: AnyClass { CAMetalLayer.self }
+    override class var layerClass: AnyClass { IOSMetalLayer.self }
     var metalLayer: CAMetalLayer { layer as! CAMetalLayer }
+    var onDrawableAcquisition: ((Double, Bool) -> Void)? {
+        get { (layer as! IOSMetalLayer).onDrawableAcquisition }
+        set { (layer as! IOSMetalLayer).onDrawableAcquisition = newValue }
+    }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? { nil }
     override func layoutSubviews() { super.layoutSubviews(); onInvalidate?() }
     override func didMoveToWindow() {

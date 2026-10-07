@@ -1,0 +1,23 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Mantle · Inline layout</title>
+<style>
+body {margin:0;padding:24px;background:#f0f6f4;color:#193d35;font-size:16px}
+h1 {font-size:28px}
+.run {width:300px;background:white;border:1px solid #ccdfd9;padding:8px}
+.tile {display:inline-block;width:80px;height:40px;margin:4px;padding:8px;background:#d9e9e4;border:1px solid #a4c6ba}
+nav {width:300px;background:white}
+nav a {float:left;width:90px;margin:4px;padding:8px;background:#d9e9e4}
+.after {clear:both}
+button {display:inline-block;background:#196953;color:white;padding:10px;margin:4px}
+</style></head><body>
+<h1>Inline boxes, real layout.</h1>
+<p>The first two tiles share a line. The third wraps.</p>
+<div class="run"><span class="tile">Alpha</span> <span class="tile">Beta</span> <span class="tile">Gamma</span></div>
+<p>Floated navigation with a cleared following block:</p>
+<nav><a href="#first">First link</a><a href="#second">Second link</a><p class="after">After floats</p></nav>
+<div><button id="inline-action">Activate inline button</button><span id="inline-status">Ready</span></div>
+<script>
+document.getElementById('inline-action').addEventListener('click', function () {
+    document.getElementById('inline-status').textContent = 'Activated';
+});
+</script></body></html>

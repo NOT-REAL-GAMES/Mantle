@@ -1,0 +1,1910 @@
+use crate::{CompileLimits, Diagnostic, diagnostic, string_units};
+use oxc_ast::ast::*;
+use oxc_span::{GetSpan, Span};
+use rustscript_vm::js::{
+    JsBinaryOp as B, JsClassMethodKind, JsConstant as C, JsFunction, JsInstruction as I,
+    JsLexicalBinding, JsLocation, JsProgram, JsUnaryOp as U,
+};
+
+#[path = "declarations.rs"]
+mod declarations;
+use std::collections::{BTreeMap, BTreeSet};
+
+type R<T> = Result<T, Diagnostic>;
+struct Control {
+    labels: Vec<String>,
+    is_loop: bool,
+    unlabeled_break: bool,
+    breaks: Vec<usize>,
+    continues: Vec<usize>,
+    scopes: usize,
+    handlers: usize,
+}
+struct FunctionBuilder {
+    function: JsFunction,
+    controls: Vec<Control>,
+    scopes: usize,
+    handlers: usize,
+    completion: Option<u16>,
+    annex_blocked: BTreeMap<String, usize>,
+    annex_names: BTreeMap<String, u16>,
+    annex_declarations: BTreeMap<u32, u16>,
+}
+struct Compiler<'s> {
+    url: &'s str,
+    source: &'s str,
+    limits: CompileLimits,
+    functions: Vec<JsFunction>,
+    count: usize,
+    depth: usize,
+    lines: Vec<usize>,
+    utf16_corrections: Vec<(usize, usize)>,
+}
+#[derive(Clone)]
+enum Place {
+    Name(String),
+    Property(u16, u16),
+    Super { base: u16, receiver: u16, key: u16 },
+}
+
+pub(crate) fn compile(
+    url: &str,
+    source: &str,
+    ast: &Program<'_>,
+    limits: CompileLimits,
+) -> R<JsProgram> {
+    let mut lines = vec![0];
+    let mut utf16_corrections = vec![(0, 0)];
+    let mut correction = 0;
+    let mut previous_cr = false;
+    for (i, ch) in source.char_indices() {
+        if ch == '\n' && previous_cr {
+            *lines.last_mut().expect("initial source line") = i + 1;
+        } else if matches!(ch, '\r' | '\n' | '\u{2028}' | '\u{2029}') {
+            lines.push(i + ch.len_utf8());
+        }
+        previous_cr = ch == '\r';
+        let extra = ch.len_utf8() - ch.len_utf16();
+        if extra != 0 {
+            correction += extra;
+            utf16_corrections.push((i + ch.len_utf8(), correction));
+        }
+    }
+    let mut c = Compiler {
+        url,
+        source,
+        limits,
+        functions: vec![],
+        count: 0,
+        depth: 0,
+        lines,
+        utf16_corrections,
+    };
+    let strict = ast.source_type.is_module()
+        || ast
+            .directives
+            .iter()
+            .any(|d| d.directive.as_str() == "use strict");
+    let entry = c.body("<script>".into(), vec![], &ast.body, strict, ast.span)?;
+    Ok(JsProgram {
+        source_url: url.into(),
+        functions: c.functions,
+        entry,
+    })
+}
+impl Compiler<'_> {
+    fn err(&self, span: Span, message: impl Into<String>) -> Diagnostic {
+        diagnostic(self.url, span, message)
+    }
+    fn empty(name: String, params: Vec<String>, strict: bool) -> JsFunction {
+        JsFunction {
+            name,
+            params,
+            locals: vec![],
+            lexicals: vec![],
+            arrow: false,
+            code: vec![],
+            register_count: 0,
+            strict,
+            locations: vec![],
+        }
+    }
+    fn location(&self, span: Span) -> JsLocation {
+        let start = (span.start as usize).min(self.source.len());
+        let line = self
+            .lines
+            .partition_point(|&p| p <= start)
+            .saturating_sub(1);
+        let extra = |offset| {
+            self.utf16_corrections[self
+                .utf16_corrections
+                .partition_point(|&(position, _)| position <= offset)
+                .saturating_sub(1)]
+            .1
+        };
+        let column = start - self.lines[line] - (extra(start) - extra(self.lines[line]));
+        JsLocation {
+            line: line as u32 + 1,
+            column: column as u32 + 1,
+        }
+    }
+    fn emit(&mut self, f: &mut FunctionBuilder, i: I, span: Span) -> R<usize> {
+        if self.count >= self.limits.instructions {
+            return Err(self.err(span, "JavaScript instruction limit exceeded"));
+        }
+        self.count += 1;
+        let pc = f.function.code.len();
+        f.function.code.push(i);
+        f.function.locations.push(self.location(span));
+        Ok(pc)
+    }
+    fn reg(&self, f: &mut FunctionBuilder, span: Span) -> R<u16> {
+        let r = f.function.register_count;
+        if r as usize >= self.limits.registers_per_function || r == u16::MAX {
+            return Err(self.err(span, "JavaScript register limit exceeded"));
+        }
+        f.function.register_count += 1;
+        Ok(r)
+    }
+    fn constant(&mut self, f: &mut FunctionBuilder, value: C, span: Span) -> R<u16> {
+        let dst = self.reg(f, span)?;
+        self.emit(f, I::Constant { dst, value }, span)?;
+        Ok(dst)
+    }
+    fn text(&mut self, f: &mut FunctionBuilder, value: &str, span: Span) -> R<u16> {
+        self.constant(f, C::String(value.encode_utf16().collect()), span)
+    }
+    fn patch(f: &mut FunctionBuilder, pc: usize, target: usize) {
+        match &mut f.function.code[pc] {
+            I::Jump { target: t }
+            | I::JumpIfFalse { target: t, .. }
+            | I::PushCatch { target: t, .. }
+            | I::PushFinally { target: t }
+            | I::AbruptJump { target: t, .. }
+            | I::RunFinally { resume: t } => *t = target,
+            _ => unreachable!("jump patch"),
+        }
+    }
+    fn body(
+        &mut self,
+        name: String,
+        params: Vec<String>,
+        body: &[Statement<'_>],
+        strict: bool,
+        span: Span,
+    ) -> R<u32> {
+        if self.functions.len() >= self.limits.functions {
+            return Err(self.err(span, "JavaScript function limit exceeded"));
+        }
+        let index = self.functions.len() as u32;
+        self.functions
+            .push(Self::empty(name.clone(), params.clone(), strict));
+        let mut f = FunctionBuilder {
+            function: Self::empty(name, params, strict),
+            controls: vec![],
+            scopes: 0,
+            handlers: 0,
+            completion: None,
+            annex_blocked: BTreeMap::new(),
+            annex_names: BTreeMap::new(),
+            annex_declarations: BTreeMap::new(),
+        };
+        f.function.lexicals = self.lexicals(body)?;
+        let blocked: Vec<_> = f
+            .function
+            .params
+            .iter()
+            .cloned()
+            .chain(
+                f.function
+                    .lexicals
+                    .iter()
+                    .map(|binding| binding.name.clone()),
+            )
+            .collect();
+        Self::push_annex_blocked(&mut f, &blocked);
+        for s in body {
+            self.hoist(&mut f, s, true)?;
+        }
+        if f.function.name == "<script>" {
+            f.completion = Some(self.constant(&mut f, C::Undefined, span)?);
+        }
+        for s in body {
+            self.statement(&mut f, s, &[])?;
+        }
+        let value = if let Some(value) = f.completion {
+            value
+        } else {
+            self.constant(&mut f, C::Undefined, span)?
+        };
+        self.emit(&mut f, I::Return { value }, span)?;
+        self.functions[index as usize] = f.function;
+        Ok(index)
+    }
+    fn name(&self, pattern: &BindingPattern<'_>) -> R<String> {
+        match pattern {
+            BindingPattern::BindingIdentifier(n) => Ok(n.name.to_string()),
+            _ => Err(self.err(
+                pattern.span(),
+                "destructuring bindings are not supported yet",
+            )),
+        }
+    }
+    fn function(&mut self, parent: &FunctionBuilder, f: &Function<'_>) -> R<u32> {
+        if f.r#async || f.generator || f.params.rest.is_some() {
+            return Err(self.err(
+                f.span,
+                "async, generator, and rest-parameter functions are not supported yet",
+            ));
+        }
+        let mut params = vec![];
+        for p in &f.params.items {
+            if p.initializer.is_some() {
+                return Err(self.err(p.span, "default parameters are not supported yet"));
+            }
+            params.push(self.name(&p.pattern)?);
+        }
+        let body = f
+            .body
+            .as_ref()
+            .ok_or_else(|| self.err(f.span, "function body is required"))?;
+        let strict = parent.function.strict
+            || body
+                .directives
+                .iter()
+                .any(|d| d.directive.as_str() == "use strict");
+        self.body(
+            f.id.as_ref()
+                .map_or_else(String::new, |id| id.name.to_string()),
+            params,
+            &body.statements,
+            strict,
+            f.span,
+        )
+    }
+    fn declare(&mut self, f: &mut FunctionBuilder, name: String, span: Span) -> R<()> {
+        if !f.function.locals.contains(&name) {
+            f.function.locals.push(name.clone());
+            self.emit(f, I::DeclareName { name }, span)?;
+        }
+        Ok(())
+    }
+    fn variable(
+        &mut self,
+        f: &mut FunctionBuilder,
+        d: &VariableDeclaration<'_>,
+        hoist: bool,
+    ) -> R<()> {
+        if matches!(
+            d.kind,
+            VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing
+        ) {
+            return Err(self.err(
+                d.span,
+                "using and await using declarations are not supported yet",
+            ));
+        }
+        let lexical = d.kind != VariableDeclarationKind::Var;
+        if hoist && lexical {
+            return Ok(());
+        }
+        for item in &d.declarations {
+            let name = self.name(&item.id)?;
+            if hoist {
+                self.declare(f, name, item.span)?;
+            } else if lexical {
+                let src = if let Some(expr) = &item.init {
+                    self.named_initializer(f, expr, &name)?
+                } else {
+                    self.constant(f, C::Undefined, item.span)?
+                };
+                self.emit(f, I::InitializeName { name, src }, item.span)?;
+            } else if let Some(expr) = &item.init {
+                let src = self.named_initializer(f, expr, &name)?;
+                self.emit(f, I::SetName { name, src }, item.span)?;
+            }
+        }
+        Ok(())
+    }
+    fn lexical_declaration(
+        &self,
+        declaration: &VariableDeclaration<'_>,
+    ) -> R<Vec<JsLexicalBinding>> {
+        if matches!(
+            declaration.kind,
+            VariableDeclarationKind::Using | VariableDeclarationKind::AwaitUsing
+        ) {
+            return Err(self.err(
+                declaration.span,
+                "using and await using declarations are not supported yet",
+            ));
+        }
+        if declaration.kind == VariableDeclarationKind::Var {
+            return Ok(Vec::new());
+        }
+        declaration
+            .declarations
+            .iter()
+            .map(|item| {
+                Ok(JsLexicalBinding {
+                    name: self.name(&item.id)?,
+                    mutable: declaration.kind == VariableDeclarationKind::Let,
+                })
+            })
+            .collect()
+    }
+    fn lexicals(&self, body: &[Statement<'_>]) -> R<Vec<JsLexicalBinding>> {
+        let mut bindings = Vec::new();
+        for statement in body {
+            if let Statement::VariableDeclaration(declaration) = statement {
+                bindings.extend(self.lexical_declaration(declaration)?);
+            } else if let Statement::ClassDeclaration(class) = statement {
+                let id = class
+                    .id
+                    .as_ref()
+                    .ok_or_else(|| self.err(class.span, "class declaration needs a name"))?;
+                bindings.push(JsLexicalBinding {
+                    name: id.name.to_string(),
+                    mutable: true,
+                });
+            }
+        }
+        Ok(bindings)
+    }
+    fn enter_lexicals(
+        &mut self,
+        f: &mut FunctionBuilder,
+        bindings: Vec<JsLexicalBinding>,
+        span: Span,
+    ) -> R<bool> {
+        if bindings.is_empty() {
+            return Ok(false);
+        }
+        if f.scopes >= 256 {
+            return Err(self.err(span, "lexical scope depth exceeded"));
+        }
+        self.emit(f, I::EnterLexicalScope { bindings }, span)?;
+        f.scopes += 1;
+        Ok(true)
+    }
+    fn leave_lexicals(&mut self, f: &mut FunctionBuilder, entered: bool, span: Span) -> R<()> {
+        if entered {
+            self.emit(f, I::ExitScope, span)?;
+            f.scopes -= 1;
+        }
+        Ok(())
+    }
+    fn block(&mut self, f: &mut FunctionBuilder, body: &[Statement<'_>], span: Span) -> R<()> {
+        let entered = self.enter_lexicals(f, self.block_bindings(body)?, span)?;
+        self.block_initializers(f, body, &mut BTreeSet::new())?;
+        for statement in body {
+            self.statement(f, statement, &[])?;
+        }
+        self.leave_lexicals(f, entered, span)
+    }
+    fn arrow(&mut self, parent: &FunctionBuilder, arrow: &ArrowFunctionExpression<'_>) -> R<u32> {
+        if arrow.r#async || arrow.params.rest.is_some() {
+            return Err(self.err(
+                arrow.span,
+                "async and rest-parameter arrows are not supported yet",
+            ));
+        }
+        let mut params = Vec::new();
+        for parameter in &arrow.params.items {
+            if parameter.initializer.is_some() {
+                return Err(self.err(parameter.span, "default parameters are not supported yet"));
+            }
+            params.push(self.name(&parameter.pattern)?);
+        }
+        if let ArrowFunctionBody::FunctionBody(body) = &arrow.body {
+            let strict = parent.function.strict
+                || body
+                    .directives
+                    .iter()
+                    .any(|directive| directive.directive.as_str() == "use strict");
+            let index = self.body(String::new(), params, &body.statements, strict, arrow.span)?;
+            self.functions[index as usize].arrow = true;
+            return Ok(index);
+        }
+        if self.functions.len() >= self.limits.functions {
+            return Err(self.err(arrow.span, "JavaScript function limit exceeded"));
+        }
+        let index = self.functions.len() as u32;
+        self.functions.push(Self::empty(
+            String::new(),
+            params.clone(),
+            parent.function.strict,
+        ));
+        let mut builder = FunctionBuilder {
+            function: Self::empty(String::new(), params, parent.function.strict),
+            controls: Vec::new(),
+            scopes: 0,
+            handlers: 0,
+            completion: None,
+            annex_blocked: BTreeMap::new(),
+            annex_names: BTreeMap::new(),
+            annex_declarations: BTreeMap::new(),
+        };
+        builder.function.arrow = true;
+        let expression = arrow
+            .body
+            .as_expression()
+            .ok_or_else(|| self.err(arrow.span, "unsupported arrow body"))?;
+        let value = self.expr(&mut builder, expression)?;
+        self.emit(&mut builder, I::Return { value }, arrow.span)?;
+        self.functions[index as usize] = builder.function;
+        Ok(index)
+    }
+    fn hoist(&mut self, f: &mut FunctionBuilder, s: &Statement<'_>, body_level: bool) -> R<()> {
+        self.depth += 1;
+        if self.depth > self.limits.lowering_depth {
+            return Err(self.err(s.span(), "JavaScript lowering depth limit exceeded"));
+        }
+        let result = self.hoist_inner(f, s, body_level);
+        self.depth -= 1;
+        result
+    }
+    fn hoist_inner(
+        &mut self,
+        f: &mut FunctionBuilder,
+        s: &Statement<'_>,
+        body_level: bool,
+    ) -> R<()> {
+        match s {
+            Statement::VariableDeclaration(v) => self.variable(f, v, true)?,
+            Statement::FunctionDeclaration(fun) => {
+                if body_level {
+                    let name = self.function_name(fun)?;
+                    self.declare(f, name.clone(), fun.span)?;
+                    let function = self.function(f, fun)?;
+                    let dst = self.reg(f, fun.span)?;
+                    self.emit(f, I::Closure { dst, function }, fun.span)?;
+                    self.emit(f, I::SetName { name, src: dst }, fun.span)?;
+                } else {
+                    self.annex_declaration(f, fun)?;
+                }
+            }
+            Statement::BlockStatement(v) => self.hoist_block(f, &[&v.body])?,
+            Statement::IfStatement(v) => {
+                self.hoist(f, &v.consequent, false)?;
+                if let Some(s) = &v.alternate {
+                    self.hoist(f, s, false)?;
+                }
+            }
+            Statement::WhileStatement(v) => self.hoist(f, &v.body, false)?,
+            Statement::DoWhileStatement(v) => self.hoist(f, &v.body, false)?,
+            Statement::ForStatement(v) => {
+                let mut names = Vec::new();
+                if let Some(ForStatementInit::VariableDeclaration(d)) = &v.init {
+                    self.variable(f, d, true)?;
+                    names = self
+                        .lexical_declaration(d)?
+                        .into_iter()
+                        .map(|binding| binding.name)
+                        .collect();
+                }
+                Self::push_annex_blocked(f, &names);
+                self.hoist(f, &v.body, false)?;
+                Self::pop_annex_blocked(f, &names);
+            }
+            Statement::ForInStatement(v) => {
+                let mut names = Vec::new();
+                if let ForStatementLeft::VariableDeclaration(d) = &v.left {
+                    self.variable(f, d, true)?;
+                    names = self
+                        .lexical_declaration(d)?
+                        .into_iter()
+                        .map(|binding| binding.name)
+                        .collect();
+                }
+                Self::push_annex_blocked(f, &names);
+                self.hoist(f, &v.body, false)?;
+                Self::pop_annex_blocked(f, &names);
+            }
+            Statement::LabeledStatement(v) => self.hoist(f, &v.body, body_level)?,
+            Statement::SwitchStatement(v) => {
+                let bodies: Vec<&[Statement<'_>]> = v
+                    .cases
+                    .iter()
+                    .map(|case| case.consequent.as_slice())
+                    .collect();
+                self.hoist_block(f, &bodies)?;
+            }
+            Statement::TryStatement(v) => {
+                self.hoist_block(f, &[&v.block.body])?;
+                if let Some(c) = &v.handler {
+                    self.hoist_block(f, &[&c.body.body])?;
+                }
+                if let Some(finalizer) = &v.finalizer {
+                    self.hoist_block(f, &[&finalizer.body])?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+    fn control(f: &mut FunctionBuilder, labels: &[&str], is_loop: bool, unlabeled_break: bool) {
+        f.controls.push(Control {
+            labels: labels.iter().map(|s| (*s).to_owned()).collect(),
+            is_loop,
+            unlabeled_break,
+            breaks: vec![],
+            continues: vec![],
+            scopes: f.scopes,
+            handlers: f.handlers,
+        });
+    }
+    fn finish_control(f: &mut FunctionBuilder, continue_at: usize) {
+        let c = f.controls.pop().expect("control frame");
+        let end = f.function.code.len();
+        for pc in c.breaks {
+            Self::patch(f, pc, end);
+        }
+        for pc in c.continues {
+            Self::patch(f, pc, continue_at);
+        }
+    }
+    fn flow(
+        &mut self,
+        f: &mut FunctionBuilder,
+        label: Option<&str>,
+        continuation: bool,
+        span: Span,
+    ) -> R<()> {
+        let index = f
+            .controls
+            .iter()
+            .rposition(|c| {
+                (if continuation {
+                    c.is_loop
+                } else {
+                    label.is_some() || c.unlabeled_break
+                }) && label.is_none_or(|l| c.labels.iter().any(|name| name == l))
+            })
+            .ok_or_else(|| self.err(span, "no matching break/continue target"))?;
+        let scopes = f.controls[index].scopes;
+        let handlers = f.controls[index].handlers;
+        let pc = self.emit(
+            f,
+            I::AbruptJump {
+                target: 0,
+                handler_depth: handlers as u16,
+                scope_depth: scopes as u16,
+            },
+            span,
+        )?;
+        if continuation {
+            f.controls[index].continues.push(pc);
+        } else {
+            f.controls[index].breaks.push(pc);
+        }
+        Ok(())
+    }
+    fn statement(&mut self, f: &mut FunctionBuilder, s: &Statement<'_>, labels: &[&str]) -> R<()> {
+        self.depth += 1;
+        if self.depth > self.limits.lowering_depth {
+            return Err(self.err(s.span(), "JavaScript lowering depth limit exceeded"));
+        }
+        let result = self.statement_inner(f, s, labels);
+        self.depth -= 1;
+        result
+    }
+    fn statement_inner(
+        &mut self,
+        f: &mut FunctionBuilder,
+        s: &Statement<'_>,
+        labels: &[&str],
+    ) -> R<()> {
+        let span = s.span();
+        if matches!(
+            s,
+            Statement::IfStatement(_)
+                | Statement::WhileStatement(_)
+                | Statement::DoWhileStatement(_)
+                | Statement::ForStatement(_)
+                | Statement::ForInStatement(_)
+                | Statement::SwitchStatement(_)
+                | Statement::TryStatement(_)
+        ) && let Some(dst) = f.completion
+        {
+            self.emit(
+                f,
+                I::Constant {
+                    dst,
+                    value: C::Undefined,
+                },
+                span,
+            )?;
+        }
+        match s {
+            Statement::ImportDeclaration(_) => {
+                return Err(self.err(
+                    span,
+                    "static import module dependencies are not supported yet",
+                ));
+            }
+            Statement::ExportNamedDeclaration(_)
+            | Statement::ExportDefaultDeclaration(_)
+            | Statement::ExportAllDeclaration(_) => {
+                return Err(self.err(span, "module export bindings are not supported yet"));
+            }
+            Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
+            Statement::FunctionDeclaration(function) => {
+                self.evaluate_function_declaration(f, function)?
+            }
+            Statement::ExpressionStatement(v) => {
+                let src = self.expr(f, &v.expression)?;
+                if let Some(dst) = f.completion {
+                    self.emit(f, I::Move { dst, src }, span)?;
+                }
+            }
+            Statement::VariableDeclaration(v) => self.variable(f, v, false)?,
+            Statement::ClassDeclaration(class) => {
+                let value = self.class_expression(f, class, None)?;
+                let name = class
+                    .id
+                    .as_ref()
+                    .expect("class declaration name")
+                    .name
+                    .to_string();
+                self.emit(f, I::InitializeName { name, src: value }, span)?;
+            }
+            Statement::BlockStatement(v) => {
+                if !labels.is_empty() {
+                    Self::control(f, labels, false, false);
+                }
+                self.block(f, &v.body, span)?;
+                if !labels.is_empty() {
+                    Self::finish_control(f, 0);
+                }
+            }
+            Statement::IfStatement(v) => {
+                let condition = self.expr(f, &v.test)?;
+                let no = self.emit(
+                    f,
+                    I::JumpIfFalse {
+                        condition,
+                        target: 0,
+                    },
+                    span,
+                )?;
+                self.statement_clause(f, &v.consequent)?;
+                let end = self.emit(f, I::Jump { target: 0 }, span)?;
+                Self::patch(f, no, f.function.code.len());
+                if let Some(s) = &v.alternate {
+                    self.statement_clause(f, s)?;
+                }
+                Self::patch(f, end, f.function.code.len());
+            }
+            Statement::WhileStatement(v) => {
+                Self::control(f, labels, true, true);
+                let start = f.function.code.len();
+                let condition = self.expr(f, &v.test)?;
+                let end = self.emit(
+                    f,
+                    I::JumpIfFalse {
+                        condition,
+                        target: 0,
+                    },
+                    span,
+                )?;
+                self.statement(f, &v.body, &[])?;
+                self.emit(f, I::Jump { target: start }, span)?;
+                Self::patch(f, end, f.function.code.len());
+                Self::finish_control(f, start);
+            }
+            Statement::DoWhileStatement(v) => {
+                Self::control(f, labels, true, true);
+                let start = f.function.code.len();
+                self.statement(f, &v.body, &[])?;
+                let next = f.function.code.len();
+                let condition = self.expr(f, &v.test)?;
+                let end = self.emit(
+                    f,
+                    I::JumpIfFalse {
+                        condition,
+                        target: 0,
+                    },
+                    span,
+                )?;
+                self.emit(f, I::Jump { target: start }, span)?;
+                Self::patch(f, end, f.function.code.len());
+                Self::finish_control(f, next);
+            }
+            Statement::ForStatement(v) => {
+                let bindings =
+                    if let Some(ForStatementInit::VariableDeclaration(declaration)) = &v.init {
+                        self.lexical_declaration(declaration)?
+                    } else {
+                        Vec::new()
+                    };
+                let iteration_names = bindings
+                    .iter()
+                    .filter(|binding| binding.mutable)
+                    .map(|binding| binding.name.clone())
+                    .collect::<Vec<_>>();
+                let entered = self.enter_lexicals(f, bindings, span)?;
+                if let Some(init) = &v.init {
+                    if let ForStatementInit::VariableDeclaration(d) = init {
+                        self.variable(f, d, false)?;
+                    } else if let Some(e) = init.as_expression() {
+                        self.expr(f, e)?;
+                    }
+                }
+                if !iteration_names.is_empty() {
+                    self.emit(
+                        f,
+                        I::CloneScope {
+                            names: iteration_names.clone(),
+                        },
+                        span,
+                    )?;
+                }
+                Self::control(f, labels, true, true);
+                let start = f.function.code.len();
+                let end = if let Some(test) = &v.test {
+                    let condition = self.expr(f, test)?;
+                    Some(self.emit(
+                        f,
+                        I::JumpIfFalse {
+                            condition,
+                            target: 0,
+                        },
+                        span,
+                    )?)
+                } else {
+                    None
+                };
+                self.statement(f, &v.body, &[])?;
+                let next = f.function.code.len();
+                if !iteration_names.is_empty() {
+                    self.emit(
+                        f,
+                        I::CloneScope {
+                            names: iteration_names,
+                        },
+                        span,
+                    )?;
+                }
+                if let Some(update) = &v.update {
+                    self.expr(f, update)?;
+                }
+                self.emit(f, I::Jump { target: start }, span)?;
+                if let Some(end) = end {
+                    Self::patch(f, end, f.function.code.len());
+                }
+                Self::finish_control(f, next);
+                self.leave_lexicals(f, entered, span)?;
+            }
+            Statement::ForInStatement(v) => {
+                let bindings = if let ForStatementLeft::VariableDeclaration(declaration) = &v.left {
+                    self.lexical_declaration(declaration)?
+                } else {
+                    Vec::new()
+                };
+                let rhs_scope = self.enter_lexicals(f, bindings.clone(), span)?;
+                let object = self.expr(f, &v.right)?;
+                self.leave_lexicals(f, rhs_scope, span)?;
+                let keys = self.reg(f, span)?;
+                self.emit(f, I::ForInKeys { dst: keys, object }, span)?;
+                let index = self.constant(f, C::Number(0.0), span)?;
+                let one = self.constant(f, C::Number(1.0), span)?;
+                let length_key = self.text(f, "length", span)?;
+                let length = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::GetProperty {
+                        dst: length,
+                        object: keys,
+                        key: length_key,
+                    },
+                    span,
+                )?;
+                Self::control(f, labels, true, true);
+                let start = f.function.code.len();
+                let condition = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::Binary {
+                        dst: condition,
+                        op: B::Less,
+                        left: index,
+                        right: length,
+                    },
+                    span,
+                )?;
+                let end = self.emit(
+                    f,
+                    I::JumpIfFalse {
+                        condition,
+                        target: 0,
+                    },
+                    span,
+                )?;
+                let key = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::GetProperty {
+                        dst: key,
+                        object: keys,
+                        key: index,
+                    },
+                    span,
+                )?;
+                let place = match &v.left {
+                    ForStatementLeft::VariableDeclaration(d) if d.declarations.len() == 1 => {
+                        Place::Name(self.name(&d.declarations[0].id)?)
+                    }
+                    left => self.assignment_place(
+                        f,
+                        left.as_assignment_target()
+                            .ok_or_else(|| self.err(span, "unsupported for-in target"))?,
+                    )?,
+                };
+                let iteration = self.enter_lexicals(f, bindings.clone(), span)?;
+                if let Some(binding) = bindings.first() {
+                    self.emit(
+                        f,
+                        I::InitializeName {
+                            name: binding.name.clone(),
+                            src: key,
+                        },
+                        span,
+                    )?;
+                } else {
+                    self.store(f, place, key, span)?;
+                }
+                self.statement(f, &v.body, &[])?;
+                self.leave_lexicals(f, iteration, span)?;
+                let next = f.function.code.len();
+                self.emit(
+                    f,
+                    I::Binary {
+                        dst: index,
+                        op: B::Add,
+                        left: index,
+                        right: one,
+                    },
+                    span,
+                )?;
+                self.emit(f, I::Jump { target: start }, span)?;
+                Self::patch(f, end, f.function.code.len());
+                Self::finish_control(f, next);
+            }
+            Statement::BreakStatement(v) => {
+                self.flow(f, v.label.as_ref().map(|v| v.name.as_str()), false, span)?
+            }
+            Statement::ContinueStatement(v) => {
+                self.flow(f, v.label.as_ref().map(|v| v.name.as_str()), true, span)?
+            }
+            Statement::LabeledStatement(v) => {
+                let mut aliases = labels.to_vec();
+                aliases.push(v.label.name.as_str());
+                let mut body = &v.body;
+                while let Statement::LabeledStatement(nested) = body {
+                    aliases.push(nested.label.name.as_str());
+                    body = &nested.body;
+                }
+                if matches!(
+                    body,
+                    Statement::WhileStatement(_)
+                        | Statement::DoWhileStatement(_)
+                        | Statement::ForStatement(_)
+                        | Statement::ForInStatement(_)
+                        | Statement::SwitchStatement(_)
+                        | Statement::BlockStatement(_)
+                ) {
+                    self.statement(f, body, &aliases)?;
+                } else {
+                    Self::control(f, &aliases, false, false);
+                    self.statement(f, body, &[])?;
+                    Self::finish_control(f, 0);
+                }
+            }
+            Statement::ReturnStatement(v) => {
+                let value = if let Some(e) = &v.argument {
+                    self.expr(f, e)?
+                } else {
+                    self.constant(f, C::Undefined, span)?
+                };
+                self.emit(f, I::Return { value }, span)?;
+            }
+            Statement::ThrowStatement(v) => {
+                let value = self.expr(f, &v.argument)?;
+                self.emit(f, I::Throw { value }, span)?;
+            }
+            Statement::TryStatement(v) => {
+                let finalizer = if v.finalizer.is_some() {
+                    let pc = self.emit(f, I::PushFinally { target: 0 }, span)?;
+                    f.handlers += 1;
+                    Some(pc)
+                } else {
+                    None
+                };
+                let catch = if v.handler.is_some() {
+                    let register = self.reg(f, span)?;
+                    let pc = self.emit(
+                        f,
+                        I::PushCatch {
+                            target: 0,
+                            register,
+                        },
+                        span,
+                    )?;
+                    f.handlers += 1;
+                    Some((pc, register))
+                } else {
+                    None
+                };
+                self.block(f, &v.block.body, v.block.span)?;
+                if let Some((catch, register)) = catch {
+                    self.emit(f, I::PopCatch, span)?;
+                    f.handlers -= 1;
+                    let end = self.emit(f, I::Jump { target: 0 }, span)?;
+                    Self::patch(f, catch, f.function.code.len());
+                    if let Some(dst) = f.completion {
+                        self.emit(
+                            f,
+                            I::Constant {
+                                dst,
+                                value: C::Undefined,
+                            },
+                            span,
+                        )?;
+                    }
+                    let handler = v.handler.as_ref().expect("catch handler");
+                    let name = handler
+                        .param
+                        .as_ref()
+                        .map(|p| self.name(&p.pattern))
+                        .transpose()?;
+                    self.emit(
+                        f,
+                        I::EnterScope {
+                            names: name.iter().cloned().collect(),
+                        },
+                        handler.span,
+                    )?;
+                    f.scopes += 1;
+                    if let Some(name) = name {
+                        self.emit(
+                            f,
+                            I::SetName {
+                                name,
+                                src: register,
+                            },
+                            handler.span,
+                        )?;
+                    }
+                    self.block(f, &handler.body.body, handler.body.span)?;
+                    self.emit(f, I::ExitScope, handler.span)?;
+                    f.scopes -= 1;
+                    Self::patch(f, end, f.function.code.len());
+                }
+                if let Some(finalizer) = finalizer {
+                    let resume = self.emit(f, I::RunFinally { resume: 0 }, span)?;
+                    Self::patch(f, finalizer, f.function.code.len());
+                    let body = v.finalizer.as_ref().expect("finally body");
+                    // A normally completed finally never replaces the try/catch
+                    // completion value. Abrupt exits skip this restoration and
+                    // replace the VM's pending completion instead.
+                    let saved = if let Some(src) = f.completion {
+                        let dst = self.reg(f, body.span)?;
+                        self.emit(f, I::Move { dst, src }, body.span)?;
+                        self.emit(
+                            f,
+                            I::Constant {
+                                dst: src,
+                                value: C::Undefined,
+                            },
+                            body.span,
+                        )?;
+                        Some((src, dst))
+                    } else {
+                        None
+                    };
+                    // The VM replaces the registered finally with an active
+                    // completion marker: its handler depth remains unchanged.
+                    self.block(f, &body.body, body.span)?;
+                    if let Some((dst, src)) = saved {
+                        self.emit(f, I::Move { dst, src }, body.span)?;
+                    }
+                    self.emit(f, I::EndFinally, body.span)?;
+                    f.handlers -= 1;
+                    Self::patch(f, resume, f.function.code.len());
+                }
+            }
+            Statement::SwitchStatement(v) => {
+                let value = self.expr(f, &v.discriminant)?;
+                Self::control(f, labels, false, true);
+                let mut bindings = Vec::new();
+                for case in &v.cases {
+                    bindings.extend(self.block_bindings(&case.consequent)?);
+                }
+                let mut names = BTreeSet::new();
+                bindings.retain(|binding| names.insert(binding.name.clone()));
+                let entered = self.enter_lexicals(f, bindings, span)?;
+                let mut initialized = BTreeSet::new();
+                for case in &v.cases {
+                    self.block_initializers(f, &case.consequent, &mut initialized)?;
+                }
+                let mut branches = vec![];
+                let mut default = None;
+                for (index, case) in v.cases.iter().enumerate() {
+                    if let Some(test) = &case.test {
+                        let right = self.expr(f, test)?;
+                        let condition = self.reg(f, case.span)?;
+                        self.emit(
+                            f,
+                            I::Binary {
+                                dst: condition,
+                                op: B::StrictEqual,
+                                left: value,
+                                right,
+                            },
+                            case.span,
+                        )?;
+                        let no = self.emit(
+                            f,
+                            I::JumpIfFalse {
+                                condition,
+                                target: 0,
+                            },
+                            case.span,
+                        )?;
+                        branches.push((index, self.emit(f, I::Jump { target: 0 }, case.span)?));
+                        Self::patch(f, no, f.function.code.len());
+                    } else {
+                        default = Some(index);
+                    }
+                }
+                let fallback = self.emit(f, I::Jump { target: 0 }, span)?;
+                for (index, case) in v.cases.iter().enumerate() {
+                    for &(which, pc) in &branches {
+                        if which == index {
+                            Self::patch(f, pc, f.function.code.len());
+                        }
+                    }
+                    if default == Some(index) {
+                        Self::patch(f, fallback, f.function.code.len());
+                    }
+                    for s in &case.consequent {
+                        self.statement(f, s, &[])?;
+                    }
+                }
+                if default.is_none() {
+                    Self::patch(f, fallback, f.function.code.len());
+                }
+                self.leave_lexicals(f, entered, span)?;
+                Self::finish_control(f, 0);
+            }
+            _ => return Err(self.err(span, "unsupported JavaScript statement")),
+        }
+        Ok(())
+    }
+    fn load(&mut self, f: &mut FunctionBuilder, place: &Place, span: Span) -> R<u16> {
+        let dst = self.reg(f, span)?;
+        self.emit(
+            f,
+            match place {
+                Place::Name(name) => I::GetName {
+                    dst,
+                    name: name.clone(),
+                },
+                Place::Property(object, key) => I::GetProperty {
+                    dst,
+                    object: *object,
+                    key: *key,
+                },
+                Place::Super {
+                    base,
+                    receiver,
+                    key,
+                } => I::SuperGet {
+                    dst,
+                    base: *base,
+                    receiver: *receiver,
+                    key: *key,
+                },
+            },
+            span,
+        )?;
+        Ok(dst)
+    }
+    fn store(&mut self, f: &mut FunctionBuilder, place: Place, value: u16, span: Span) -> R<()> {
+        self.emit(
+            f,
+            match place {
+                Place::Name(name) => I::SetName { name, src: value },
+                Place::Property(object, key) => I::SetProperty { object, key, value },
+                Place::Super {
+                    base,
+                    receiver,
+                    key,
+                } => I::SuperSet {
+                    base,
+                    receiver,
+                    key,
+                    value,
+                },
+            },
+            span,
+        )?;
+        Ok(())
+    }
+    fn assignment_place(
+        &mut self,
+        f: &mut FunctionBuilder,
+        target: &AssignmentTarget<'_>,
+    ) -> R<Place> {
+        match target {
+            AssignmentTarget::AssignmentTargetIdentifier(v) => Ok(Place::Name(v.name.to_string())),
+            AssignmentTarget::StaticMemberExpression(v) => {
+                let (place, _) = self.member_place(f, &v.object, |c, f| {
+                    c.text(f, v.property.name.as_str(), v.span)
+                })?;
+                Ok(place)
+            }
+            AssignmentTarget::ComputedMemberExpression(v) => {
+                let (place, _) =
+                    self.member_place(f, &v.object, |c, f| c.expr(f, &v.expression))?;
+                Ok(place)
+            }
+            _ => Err(self.err(target.span(), "unsupported assignment target")),
+        }
+    }
+    fn update_place(
+        &mut self,
+        f: &mut FunctionBuilder,
+        target: &SimpleAssignmentTarget<'_>,
+    ) -> R<Place> {
+        match target {
+            SimpleAssignmentTarget::AssignmentTargetIdentifier(v) => {
+                Ok(Place::Name(v.name.to_string()))
+            }
+            SimpleAssignmentTarget::StaticMemberExpression(v) => {
+                let (place, _) = self.member_place(f, &v.object, |c, f| {
+                    c.text(f, v.property.name.as_str(), v.span)
+                })?;
+                Ok(place)
+            }
+            SimpleAssignmentTarget::ComputedMemberExpression(v) => {
+                let (place, _) =
+                    self.member_place(f, &v.object, |c, f| c.expr(f, &v.expression))?;
+                Ok(place)
+            }
+            _ => Err(self.err(target.span(), "unsupported update target")),
+        }
+    }
+    fn key(&mut self, f: &mut FunctionBuilder, key: &PropertyKey<'_>) -> R<u16> {
+        match key {
+            PropertyKey::StaticIdentifier(v) => self.text(f, v.name.as_str(), v.span),
+            _ => self.expr(
+                f,
+                key.as_expression()
+                    .ok_or_else(|| self.err(key.span(), "private properties are unsupported"))?,
+            ),
+        }
+    }
+    fn member_place(
+        &mut self,
+        f: &mut FunctionBuilder,
+        object: &Expression<'_>,
+        key: impl FnOnce(&mut Self, &mut FunctionBuilder) -> R<u16>,
+    ) -> R<(Place, u16)> {
+        if matches!(object.get_inner_expression(), Expression::Super(_)) {
+            let base = self.reg(f, object.span())?;
+            let receiver = self.reg(f, object.span())?;
+            // GetThisBinding precedes key effects; GetSuperBase follows them.
+            self.emit(f, I::This { dst: receiver }, object.span())?;
+            let key = key(self, f)?;
+            self.emit(f, I::SuperReference { base, receiver }, object.span())?;
+            Ok((
+                Place::Super {
+                    base,
+                    receiver,
+                    key,
+                },
+                receiver,
+            ))
+        } else {
+            let object = self.expr(f, object)?;
+            let key = key(self, f)?;
+            Ok((Place::Property(object, key), object))
+        }
+    }
+    fn named_initializer(
+        &mut self,
+        f: &mut FunctionBuilder,
+        expression: &Expression<'_>,
+        name: &str,
+    ) -> R<u16> {
+        if let Expression::ClassExpression(class) = expression.get_inner_expression() {
+            self.class_expression(f, class, Some(name))
+        } else {
+            self.expr(f, expression)
+        }
+    }
+    fn class_key(
+        &mut self,
+        f: &mut FunctionBuilder,
+        property: &PropertyKey<'_>,
+        computed: bool,
+    ) -> R<u16> {
+        if !computed {
+            return self.key(f, property);
+        }
+        let expression = property.as_expression().ok_or_else(|| {
+            self.err(
+                property.span(),
+                "private class members are not supported yet",
+            )
+        })?;
+        self.class_strict_expression(f, expression)
+    }
+    fn class_strict_expression(
+        &mut self,
+        f: &mut FunctionBuilder,
+        expression: &Expression<'_>,
+    ) -> R<u16> {
+        if self.functions.len() >= self.limits.functions {
+            return Err(self.err(expression.span(), "JavaScript function limit exceeded"));
+        }
+        let index = self.functions.len() as u32;
+        self.functions
+            .push(Self::empty(String::new(), vec![], true));
+        let mut builder = FunctionBuilder {
+            function: Self::empty(String::new(), vec![], true),
+            controls: vec![],
+            scopes: 0,
+            handlers: 0,
+            completion: None,
+            annex_blocked: BTreeMap::new(),
+            annex_names: BTreeMap::new(),
+            annex_declarations: BTreeMap::new(),
+        };
+        // Computed names are strict class code but retain the surrounding this,
+        // arguments, super and new.target through an internal lexical arrow.
+        builder.function.arrow = true;
+        let value = self.expr(&mut builder, expression)?;
+        self.emit(&mut builder, I::Return { value }, expression.span())?;
+        self.functions[index as usize] = builder.function;
+        let callee = self.reg(f, expression.span())?;
+        self.emit(
+            f,
+            I::Closure {
+                dst: callee,
+                function: index,
+            },
+            expression.span(),
+        )?;
+        let this = self.constant(f, C::Undefined, expression.span())?;
+        let dst = self.reg(f, expression.span())?;
+        self.emit(
+            f,
+            I::Call {
+                dst,
+                callee,
+                this,
+                args: vec![],
+            },
+            expression.span(),
+        )?;
+        Ok(dst)
+    }
+    fn class_expression(
+        &mut self,
+        f: &mut FunctionBuilder,
+        class: &Class<'_>,
+        inferred: Option<&str>,
+    ) -> R<u16> {
+        if !class.decorators.is_empty() {
+            return Err(self.err(class.span, "class decorators are not supported yet"));
+        }
+        for element in &class.body.body {
+            match element {
+                ClassElement::MethodDefinition(method)
+                    if method.decorators.is_empty()
+                        && !matches!(method.key, PropertyKey::PrivateIdentifier(_)) => {}
+                ClassElement::MethodDefinition(_) => {
+                    return Err(self.err(
+                        element.span(),
+                        "private or decorated class methods are not supported yet",
+                    ));
+                }
+                ClassElement::PropertyDefinition(_) => {
+                    return Err(self.err(element.span(), "class fields are not supported yet"));
+                }
+                ClassElement::StaticBlock(_) => {
+                    return Err(
+                        self.err(element.span(), "class static blocks are not supported yet")
+                    );
+                }
+                _ => return Err(self.err(element.span(), "unsupported class element")),
+            }
+        }
+        let inner_name = class.id.as_ref().map(|id| id.name.to_string());
+        let entered = self.enter_lexicals(
+            f,
+            inner_name
+                .iter()
+                .map(|name| JsLexicalBinding {
+                    name: name.clone(),
+                    mutable: false,
+                })
+                .collect(),
+            class.span,
+        )?;
+        let superclass = class
+            .heritage
+            .as_ref()
+            .map(|h| self.class_strict_expression(f, &h.expression))
+            .transpose()?;
+        let constructor = class.body.body.iter().find_map(|element| match element {
+            ClassElement::MethodDefinition(method)
+                if method.kind == MethodDefinitionKind::Constructor =>
+            {
+                Some(method)
+            }
+            _ => None,
+        });
+        let constructor = if let Some(constructor) = constructor {
+            let strict = f.function.strict;
+            f.function.strict = true;
+            let result = self.function(f, &constructor.value);
+            f.function.strict = strict;
+            result?
+        } else {
+            if self.functions.len() >= self.limits.functions {
+                return Err(self.err(class.span, "JavaScript function limit exceeded"));
+            }
+            let index = self.functions.len() as u32;
+            self.functions
+                .push(Self::empty(String::new(), vec![], true));
+            let mut builder = FunctionBuilder {
+                function: Self::empty(String::new(), vec![], true),
+                controls: vec![],
+                scopes: 0,
+                handlers: 0,
+                completion: None,
+                annex_blocked: BTreeMap::new(),
+                annex_names: BTreeMap::new(),
+                annex_declarations: BTreeMap::new(),
+            };
+            let value = self.reg(&mut builder, class.span)?;
+            if superclass.is_some() {
+                self.emit(&mut builder, I::ForwardSuper { dst: value }, class.span)?;
+            } else {
+                self.emit(
+                    &mut builder,
+                    I::Constant {
+                        dst: value,
+                        value: C::Undefined,
+                    },
+                    class.span,
+                )?;
+            }
+            self.emit(&mut builder, I::Return { value }, class.span)?;
+            self.functions[index as usize] = builder.function;
+            index
+        };
+        let dst = self.reg(f, class.span)?;
+        self.emit(
+            f,
+            I::Class {
+                dst,
+                constructor,
+                name: inner_name
+                    .clone()
+                    .or_else(|| inferred.map(str::to_owned))
+                    .unwrap_or_default(),
+                superclass,
+            },
+            class.span,
+        )?;
+        for element in &class.body.body {
+            let ClassElement::MethodDefinition(method) = element else {
+                unreachable!()
+            };
+            if method.kind == MethodDefinitionKind::Constructor {
+                continue;
+            }
+            let key = self.class_key(f, &method.key, method.computed)?;
+            let strict = f.function.strict;
+            f.function.strict = true;
+            let result = self.function(f, &method.value);
+            f.function.strict = strict;
+            let function = result?;
+            let kind = match method.kind {
+                MethodDefinitionKind::Method => JsClassMethodKind::Method,
+                MethodDefinitionKind::Get => JsClassMethodKind::Getter,
+                MethodDefinitionKind::Set => JsClassMethodKind::Setter,
+                MethodDefinitionKind::Constructor => unreachable!(),
+            };
+            self.emit(
+                f,
+                I::ClassMethod {
+                    class: dst,
+                    key,
+                    function,
+                    kind,
+                    is_static: method.r#static,
+                },
+                method.span,
+            )?;
+        }
+        if let Some(name) = inner_name {
+            self.emit(f, I::InitializeName { name, src: dst }, class.span)?;
+        }
+        self.leave_lexicals(f, entered, class.span)?;
+        Ok(dst)
+    }
+    fn expr(&mut self, f: &mut FunctionBuilder, e: &Expression<'_>) -> R<u16> {
+        self.depth += 1;
+        if self.depth > self.limits.lowering_depth {
+            return Err(self.err(e.span(), "JavaScript lowering depth limit exceeded"));
+        }
+        let result = self.expr_inner(f, e);
+        self.depth -= 1;
+        result
+    }
+    fn expr_inner(&mut self, f: &mut FunctionBuilder, e: &Expression<'_>) -> R<u16> {
+        let span = e.span();
+        match e {
+            Expression::BooleanLiteral(v) => self.constant(f, C::Boolean(v.value), span),
+            Expression::NullLiteral(_) => self.constant(f, C::Null, span),
+            Expression::NumericLiteral(v) => self.constant(f, C::Number(v.value), span),
+            Expression::StringLiteral(v) => self.constant(
+                f,
+                C::String(string_units(v.value.as_str(), v.lone_surrogates)),
+                span,
+            ),
+            Expression::Identifier(v) => self.load(f, &Place::Name(v.name.to_string()), span),
+            Expression::ThisExpression(_) => {
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::This { dst }, span)?;
+                Ok(dst)
+            }
+            Expression::NewTarget(_) => {
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::NewTarget { dst }, span)?;
+                Ok(dst)
+            }
+            Expression::ClassExpression(class) => self.class_expression(f, class, None),
+            Expression::ParenthesizedExpression(v) => self.expr(f, &v.expression),
+            Expression::SequenceExpression(v) => {
+                let mut result = None;
+                for e in &v.expressions {
+                    result = Some(self.expr(f, e)?);
+                }
+                result.ok_or_else(|| self.err(span, "empty sequence expression"))
+            }
+            Expression::ArrayExpression(v) => {
+                let mut items = vec![];
+                for item in &v.elements {
+                    if matches!(item, ArrayExpressionElement::Elision(_)) {
+                        items.push(None);
+                    } else {
+                        items.push(Some(self.expr(
+                            f,
+                            item.as_expression().ok_or_else(|| {
+                                self.err(item.span(), "array spread is unsupported")
+                            })?,
+                        )?));
+                    }
+                }
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::Array { dst, items }, span)?;
+                Ok(dst)
+            }
+            Expression::ObjectExpression(v) => {
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::Object { dst }, span)?;
+                for prop in &v.properties {
+                    let ObjectPropertyKind::ObjectProperty(p) = prop else {
+                        return Err(self.err(span, "object spread is unsupported"));
+                    };
+                    if p.kind == PropertyKind::Init
+                        && !p.computed
+                        && !p.shorthand
+                        && !p.method
+                        && p.key.is_specific_static_name("__proto__")
+                    {
+                        return Err(self.err(
+                            p.span,
+                            "object-literal __proto__ initializers are not supported yet",
+                        ));
+                    }
+                    let key = self.key(f, &p.key)?;
+                    let value = self.expr(f, &p.value)?;
+                    match p.kind {
+                        PropertyKind::Init => {
+                            self.emit(
+                                f,
+                                I::DefineDataProperty {
+                                    object: dst,
+                                    key,
+                                    value,
+                                },
+                                p.span,
+                            )?;
+                        }
+                        PropertyKind::Get => {
+                            self.emit(
+                                f,
+                                I::DefineAccessor {
+                                    object: dst,
+                                    key,
+                                    getter: Some(value),
+                                    setter: None,
+                                },
+                                p.span,
+                            )?;
+                        }
+                        PropertyKind::Set => {
+                            self.emit(
+                                f,
+                                I::DefineAccessor {
+                                    object: dst,
+                                    key,
+                                    getter: None,
+                                    setter: Some(value),
+                                },
+                                p.span,
+                            )?;
+                        }
+                    }
+                }
+                Ok(dst)
+            }
+            Expression::ArrowFunctionExpression(arrow) => {
+                let function = self.arrow(f, arrow)?;
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::Closure { dst, function }, span)?;
+                Ok(dst)
+            }
+            Expression::FunctionExpression(fun) => {
+                let function = self.function(f, fun)?;
+                let dst = self.reg(f, span)?;
+                if let Some(id) = &fun.id {
+                    self.emit(
+                        f,
+                        I::NamedClosure {
+                            dst,
+                            function,
+                            name: id.name.to_string(),
+                        },
+                        span,
+                    )?;
+                } else {
+                    self.emit(f, I::Closure { dst, function }, span)?;
+                }
+                Ok(dst)
+            }
+            Expression::StaticMemberExpression(v) => {
+                if v.optional {
+                    return Err(self.err(span, "optional chaining is unsupported"));
+                }
+                let (place, _) = self.member_place(f, &v.object, |c, f| {
+                    c.text(f, v.property.name.as_str(), span)
+                })?;
+                self.load(f, &place, span)
+            }
+            Expression::ComputedMemberExpression(v) => {
+                if v.optional {
+                    return Err(self.err(span, "optional chaining is unsupported"));
+                }
+                let (place, _) =
+                    self.member_place(f, &v.object, |c, f| c.expr(f, &v.expression))?;
+                self.load(f, &place, span)
+            }
+            Expression::CallExpression(v) => {
+                if v.optional {
+                    return Err(self.err(span, "optional calls are unsupported"));
+                }
+                let is_super = matches!(v.callee.get_inner_expression(), Expression::Super(_));
+                let (callee, this) = if is_super {
+                    let callee = self.reg(f, span)?;
+                    self.emit(f, I::SuperConstructor { dst: callee }, span)?;
+                    let this = self.constant(f, C::Undefined, span)?;
+                    (callee, this)
+                } else {
+                    self.callee(f, &v.callee)?
+                };
+                let mut args = vec![];
+                for arg in &v.arguments {
+                    args.push(self.expr(
+                        f,
+                        arg.as_expression().ok_or_else(|| {
+                            self.err(arg.span(), "argument spread is unsupported")
+                        })?,
+                    )?);
+                }
+                let dst = self.reg(f, span)?;
+                if is_super {
+                    self.emit(f, I::SuperCall { dst, callee, args }, span)?;
+                } else if matches!(v.callee.get_inner_expression(), Expression::Identifier(id) if id.name.as_str() == "eval")
+                {
+                    self.emit(f, I::DirectEval { dst, callee, args }, span)?;
+                } else {
+                    self.emit(
+                        f,
+                        I::Call {
+                            dst,
+                            callee,
+                            this,
+                            args,
+                        },
+                        span,
+                    )?;
+                }
+                Ok(dst)
+            }
+            Expression::NewExpression(v) => {
+                let callee = self.expr(f, &v.callee)?;
+                let mut args = vec![];
+                for arg in &v.arguments {
+                    args.push(self.expr(
+                        f,
+                        arg.as_expression().ok_or_else(|| {
+                            self.err(arg.span(), "constructor spread is unsupported")
+                        })?,
+                    )?);
+                }
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::Construct { dst, callee, args }, span)?;
+                Ok(dst)
+            }
+            Expression::RegExpLiteral(v) => {
+                let source = v
+                    .regex
+                    .pattern
+                    .text
+                    .as_str()
+                    .encode_utf16()
+                    .collect::<Vec<_>>();
+                let flags = v.regex.flags.to_string().encode_utf16().collect::<Vec<_>>();
+                rustscript_vm::js::validate_regex_literal(&source, &flags).map_err(|error| {
+                    let mut diagnostic = self.err(span, error.message);
+                    diagnostic.kind = if error.resource {
+                        crate::DiagnosticKind::Resource
+                    } else {
+                        crate::DiagnosticKind::Syntax
+                    };
+                    diagnostic
+                })?;
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::RegExp { dst, source, flags }, span)?;
+                Ok(dst)
+            }
+            Expression::UnaryExpression(v) => {
+                if v.operator.as_str() == "typeof"
+                    && let Expression::Identifier(id) = v.argument.get_inner_expression()
+                {
+                    let dst = self.reg(f, span)?;
+                    self.emit(
+                        f,
+                        I::TypeOfName {
+                            dst,
+                            name: id.name.to_string(),
+                        },
+                        span,
+                    )?;
+                    return Ok(dst);
+                }
+                if v.operator.as_str() == "delete" {
+                    let (object, key) = match v.argument.get_inner_expression() {
+                        Expression::StaticMemberExpression(m) => (
+                            self.expr(f, &m.object)?,
+                            self.text(f, m.property.name.as_str(), span)?,
+                        ),
+                        Expression::ComputedMemberExpression(m) => {
+                            (self.expr(f, &m.object)?, self.expr(f, &m.expression)?)
+                        }
+                        Expression::Identifier(_) => {
+                            return Err(self.err(span, "delete identifier is unsupported"));
+                        }
+                        e => {
+                            self.expr(f, e)?;
+                            return self.constant(f, C::Boolean(true), span);
+                        }
+                    };
+                    let dst = self.reg(f, span)?;
+                    self.emit(f, I::DeleteProperty { dst, object, key }, span)?;
+                    return Ok(dst);
+                }
+                let op = match v.operator.as_str() {
+                    "!" => U::Not,
+                    "-" => U::Negate,
+                    "+" => U::Plus,
+                    "~" => U::BitNot,
+                    "typeof" => U::TypeOf,
+                    "void" => U::Void,
+                    _ => return Err(self.err(span, "unsupported unary operator")),
+                };
+                let value = self.expr(f, &v.argument)?;
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::Unary { dst, op, value }, span)?;
+                Ok(dst)
+            }
+            Expression::BinaryExpression(v) => {
+                let op = self.binary(v.operator.as_str(), span)?;
+                let left = self.expr(f, &v.left)?;
+                let right = self.expr(f, &v.right)?;
+                let dst = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::Binary {
+                        dst,
+                        op,
+                        left,
+                        right,
+                    },
+                    span,
+                )?;
+                Ok(dst)
+            }
+            Expression::LogicalExpression(v) => {
+                let left = self.expr(f, &v.left)?;
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::Move { dst, src: left }, span)?;
+                let branch = self.emit(
+                    f,
+                    I::JumpIfFalse {
+                        condition: left,
+                        target: 0,
+                    },
+                    span,
+                )?;
+                match v.operator.as_str() {
+                    "&&" => {
+                        let right = self.expr(f, &v.right)?;
+                        self.emit(f, I::Move { dst, src: right }, span)?;
+                        Self::patch(f, branch, f.function.code.len());
+                    }
+                    "||" => {
+                        let end = self.emit(f, I::Jump { target: 0 }, span)?;
+                        Self::patch(f, branch, f.function.code.len());
+                        let right = self.expr(f, &v.right)?;
+                        self.emit(f, I::Move { dst, src: right }, span)?;
+                        Self::patch(f, end, f.function.code.len());
+                    }
+                    _ => return Err(self.err(span, "nullish coalescing is unsupported")),
+                }
+                Ok(dst)
+            }
+            Expression::ConditionalExpression(v) => {
+                let condition = self.expr(f, &v.test)?;
+                let dst = self.reg(f, span)?;
+                let no = self.emit(
+                    f,
+                    I::JumpIfFalse {
+                        condition,
+                        target: 0,
+                    },
+                    span,
+                )?;
+                let yes = self.expr(f, &v.consequent)?;
+                self.emit(f, I::Move { dst, src: yes }, span)?;
+                let end = self.emit(f, I::Jump { target: 0 }, span)?;
+                Self::patch(f, no, f.function.code.len());
+                let alt = self.expr(f, &v.alternate)?;
+                self.emit(f, I::Move { dst, src: alt }, span)?;
+                Self::patch(f, end, f.function.code.len());
+                Ok(dst)
+            }
+            Expression::AssignmentExpression(v) => {
+                let place = self.assignment_place(f, &v.left)?;
+                let left = if v.operator.as_str() != "=" {
+                    Some(self.load(f, &place, span)?)
+                } else {
+                    None
+                };
+                let right = self.expr(f, &v.right)?;
+                let value = if let Some(left) = left {
+                    let op = self.binary(v.operator.as_str().trim_end_matches('='), span)?;
+                    let dst = self.reg(f, span)?;
+                    self.emit(
+                        f,
+                        I::Binary {
+                            dst,
+                            op,
+                            left,
+                            right,
+                        },
+                        span,
+                    )?;
+                    dst
+                } else {
+                    right
+                };
+                self.store(f, place, value, span)?;
+                Ok(value)
+            }
+            Expression::UpdateExpression(v) => {
+                let place = self.update_place(f, &v.argument)?;
+                let value = self.load(f, &place, span)?;
+                let numeric = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::Unary {
+                        dst: numeric,
+                        op: U::Plus,
+                        value,
+                    },
+                    span,
+                )?;
+                let one = self.constant(f, C::Number(1.0), span)?;
+                let dst = self.reg(f, span)?;
+                let op = if v.operator.as_str() == "++" {
+                    B::Add
+                } else {
+                    B::Subtract
+                };
+                self.emit(
+                    f,
+                    I::Binary {
+                        dst,
+                        op,
+                        left: numeric,
+                        right: one,
+                    },
+                    span,
+                )?;
+                self.store(f, place, dst, span)?;
+                Ok(if v.prefix { dst } else { numeric })
+            }
+            _ => Err(self.err(span, "unsupported JavaScript expression")),
+        }
+    }
+    fn callee(&mut self, f: &mut FunctionBuilder, e: &Expression<'_>) -> R<(u16, u16)> {
+        let span = e.span();
+        match e.get_inner_expression() {
+            Expression::StaticMemberExpression(v) => {
+                let (place, receiver) = self.member_place(f, &v.object, |c, f| {
+                    c.text(f, v.property.name.as_str(), span)
+                })?;
+                let callee = self.load(f, &place, span)?;
+                Ok((callee, receiver))
+            }
+            Expression::ComputedMemberExpression(v) => {
+                let (place, receiver) =
+                    self.member_place(f, &v.object, |c, f| c.expr(f, &v.expression))?;
+                let callee = self.load(f, &place, span)?;
+                Ok((callee, receiver))
+            }
+            _ => {
+                let callee = self.expr(f, e)?;
+                let this = self.constant(f, C::Undefined, span)?;
+                Ok((callee, this))
+            }
+        }
+    }
+    fn binary(&self, op: &str, span: Span) -> R<B> {
+        Ok(match op {
+            "+" => B::Add,
+            "-" => B::Subtract,
+            "*" => B::Multiply,
+            "/" => B::Divide,
+            "%" => B::Remainder,
+            "**" => B::Exponent,
+            "==" => B::Equal,
+            "!=" => B::NotEqual,
+            "===" => B::StrictEqual,
+            "!==" => B::StrictNotEqual,
+            "<" => B::Less,
+            "<=" => B::LessEqual,
+            ">" => B::Greater,
+            ">=" => B::GreaterEqual,
+            "&" => B::BitAnd,
+            "|" => B::BitOr,
+            "^" => B::BitXor,
+            "<<" => B::LeftShift,
+            ">>" => B::RightShift,
+            ">>>" => B::UnsignedRightShift,
+            "in" => B::In,
+            "instanceof" => B::InstanceOf,
+            _ => return Err(self.err(span, format!("unsupported binary operator {op}"))),
+        })
+    }
+}

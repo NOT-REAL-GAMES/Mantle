@@ -8,7 +8,7 @@ license.workspace = true
 [dependencies]
 html5ever = "=0.40.1"
 cssparser = "=0.38.0"
-taffy = { version = "=0.14.0", default-features = false, features = ["std", "taffy_tree", "block_layout", "flexbox", "content_size", "calc"] }
+taffy = { version = "=0.14.0", default-features = false, features = ["std", "taffy_tree", "block_layout", "float_layout", "flexbox", "content_size", "calc"] }
 serde = { version = "1", features = ["derive"] }
 url = "2"
 mantle-css-calc = { path = "../mantle-css-calc" }

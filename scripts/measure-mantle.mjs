@@ -31,13 +31,16 @@ function run(name, url, idleSeconds) {
   const native = JSON.parse(readFileSync(join(output, 'metrics.json'), 'utf8'));
   const scene = JSON.parse(readFileSync(join(output, 'metrics-scene.json'), 'utf8'));
   if (native.fpsCounterEnabled !== false) throw new Error('Baseline measurements require the FPS overlay to be disabled; rebuild the app.');
+  if (idleSeconds > 0 && native.idleSampleValid !== true) {
+    throw new Error(`${name} has no valid idle sample: ${native.idleSampleError || 'native quiescence was not verified; rebuild the app'}`);
+  }
   if (scene.title.includes('Unable to load') || native.url !== url) throw new Error(`${name} did not load its document`);
   const launchToFirstPaintMs = 1000 * (native.firstPaintUnixSeconds - beforeLaunchUnixSeconds);
   const launchToReadyPaintMs = 1000 * (native.readyPaintUnixSeconds - beforeLaunchUnixSeconds);
   if (!(launchToFirstPaintMs >= 0) || !(launchToReadyPaintMs >= 0)) throw new Error('Native app lacks valid first-paint timestamps; rebuild it.');
   const idleDescription = idleSeconds > 0 ? `, idle CPU ${native.idleCpuPercentOneCore.toFixed(3)}%` : '';
   console.log(`${name}: launch→paint ${launchToFirstPaintMs.toFixed(1)} ms, physical ${(native.physicalFootprintAfterIdleBytes / 1048576).toFixed(2)} MiB${idleDescription}`);
-  return { beforeLaunchUnixSeconds, launchToFirstPaintMs, launchToReadyPaintMs, ...native, idleSampleValid: idleSeconds > 0 };
+  return { beforeLaunchUnixSeconds, launchToFirstPaintMs, launchToReadyPaintMs, ...native, idleSampleValid: idleSeconds > 0 && native.idleSampleValid === true };
 }
 const startup = [];
 for (let index = 1; index <= 10; index++) startup.push(run(`startup-${index}`, 'mantle://fixture/counter/index.html', 0));

@@ -367,7 +367,7 @@ fn hidden_overflow_has_inherited_clip_and_document_scrolling_extents() {
 #[test]
 fn unsupported_css_is_reported_and_cannot_inject_nonfinite_geometry() {
     let mut document = parse(
-        "<style>p{height:1e99px;position:absolute;display:grid} p:hover{color:red} @media screen{p{color:blue}}</style><p>Safe</p>",
+        "<style>p{height:1e99px;position:absolute;display:grid} p:hover{color:red} @supports (display:grid){p{color:blue}}</style><p>Safe</p>",
     );
     let scene = scene(&mut document);
     assert!(scene.items.iter().all(|i| i.height.is_finite()));
@@ -934,6 +934,7 @@ fn actions_and_inputs_expose_the_same_content_box_used_for_text_measurement() {
     let mut document = parse(
         r#"<style>
         button,a,input,p {width:120px;height:24px;padding:4px 8px;border:3px solid red}
+        a {display:inline-block}
         </style><button>Button text</button><a href="/">Link text</a>
         <input value="Input text"><p>Paragraph text</p>"#,
     );

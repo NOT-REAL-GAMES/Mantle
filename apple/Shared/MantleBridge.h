@@ -27,10 +27,21 @@ void *mantle_create(void);
 void mantle_destroy(void *handle);
 void mantle_cancel(void *handle);
 /* Returned strings are UTF-8 JSON and must be freed with mantle_string_free. */
+/* Bounded document decoding. Input bytes are borrowed only for this call.
+ * BOM, HTTP charset, early HTML meta, then the supplied fallback determine encoding. */
+char *mantle_decode_html(const uint8_t *bytes, size_t length, const char *transport_label, const char *default_label);
 char *mantle_open(void *handle, const char *url, const char *html);
 int32_t mantle_add_style(void *handle, const char *css);
 int32_t mantle_add_style_for(void *handle, const char *url, const char *css);
 int32_t mantle_set_script(void *handle, const char *source);
+/* A static classic-script response belongs to the current document generation.
+ * source is copied; error is NULL on success. Stale/duplicate responses fail. */
+int32_t mantle_script_response(void *handle, uint64_t generation, uint64_t node, const char *source, const char *error);
+/* Image response is revision-scoped; pixels have already passed PNG admission.
+ * Zero request denotes a static document image; dynamic requests carry revisions. */
+int32_t mantle_image_response(void *handle, uint64_t generation, uint64_t node, uint64_t request, uint32_t width, uint32_t height, const char *error);
+/* Screen dimensions in CSS pixels and the backing scale, from the native window. */
+int32_t mantle_environment(void *handle, double screen_width, double screen_height, double scale);
 int32_t mantle_event(void *handle, uint64_t node, const char *kind, const char *value, const char *key);
 char *mantle_frame(void *handle, float width, float height, MantleMeasure measure);
 char *mantle_frame_styled(void *handle, float width, float height, MantleMeasureStyled measure);

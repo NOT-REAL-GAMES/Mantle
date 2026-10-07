@@ -5,10 +5,13 @@ TypeScript-like language compiled to typed bytecode and executed by a stackless
 Rust VM.
 
 The macOS and iPhone prototypes share a bounded HTML/CSS document engine,
-block/flex layout, `wgpu` page rendering and
+block/flex/basic table layout, `wgpu` page rendering and
 document-owned scripting. It supports
-an explicit subset of the web platform. General website compatibility, the
-JavaScript-to-Rustscript translation bridge and full mobile text editing remain future work.
+an explicit subset of the web platform. General website compatibility and
+full mobile input parity remain future work. An experimental JavaScript frontend now
+compiles classic scripts and dependency-free modules into verified compatibility bytecode in the same Rustscript
+VM; its supported semantics and HTML5test acceptance status are recorded in
+[JavaScript compatibility](docs/JAVASCRIPT.md).
 
 Public repository: [NOT-REAL-GAMES/Mantle](https://github.com/NOT-REAL-GAMES/Mantle).
 See [implementation status](docs/STATUS.md) for verified results and limitations.
@@ -26,8 +29,9 @@ links the native application and bundles the fixtures automatically. Debug and
 Release configurations use their corresponding Cargo profiles. Local builds
 use ad-hoc signing on macOS; a physical iPhone needs a development team.
 
-For iPhone setup, install the pinned Rust iOS targets and select a simulator or
-paired device. See [iPhone build and device setup](docs/IOS.md). Shared Apple code
+For iPhone setup, install the pinned Rust iOS target and select the paired physical
+device. Native builds run serially on the 8 GiB development Mac; do not start a
+simulator unless explicitly requested. See [iPhone build and device setup](docs/IOS.md). Shared Apple code
 lives in `apple/Shared`; AppKit and UIKit shells use the same Rust engine.
 
 The deployment targets are macOS 14 and iOS 17. Builds have been verified on the host recorded
@@ -47,6 +51,17 @@ The window provides an address bar, back/forward/reload, root scrolling, buttons
 and editable text. It accepts HTTPS and bundled fixture URLs. The default
 counter page runs Rustscript directly in its document VM; the form demonstrates
 input events, Unicode text and document mutation.
+
+`mantle://fixture/generated-content/index.html` starts with an empty body. An
+external JavaScript module creates the content and adds cards through a button
+callback. Module imports, async functions and general website compatibility
+remain work in progress.
+
+`mantle://fixture/components/index.html` builds cards through JavaScript classes
+and a live stylesheet. Its button adds another card and changes their colors.
+
+`mantle://fixture/inline-layout/index.html` exercises inline-block wrapping,
+floated navigation, clearing, and a translated JavaScript button callback.
 
 ```sh
 artifacts/Mantle.app/Contents/MacOS/Mantle --url https://example.com/
@@ -70,7 +85,7 @@ See [programmable calculations](docs/CSS_CALC.md) and
 layout feedback-loop rejection. Open `mantle://fixture/spatial/index.html` for
 thin-to-bold text, a clock-driven weight effect and editable variable text.
 `mantle://fixture/weight-stress/index.html` randomizes eleven weight stops every
-0.01 seconds (100 Hz) using a reproducible seed.
+1/240 second (240 Hz) using a reproducible seed.
 
 ## Rendering
 
@@ -78,8 +93,11 @@ All page pixels go through **wgpu 29.0.4 with the Metal backend**: boxes, border
 PNGs, text, buttons, input selection, composition underlines and caret. The GPU
 surface is viewport-sized. Layout and Rustscript stay on the CPU; AppKit provides
 Mac window chrome, scrolling, event routing, input methods and accessibility.
-UIKit provides iPhone chrome, touch scrolling and accessibility; mobile page
-text inputs are currently rendered with an explicit editing-pending action.
+UIKit provides iPhone chrome, touch scrolling, accessibility and nonpainting
+page text responders. Text, search, telephone, URL and email inputs share
+document-owned values and GPU painting. Email/URL validity, required fields,
+multiple email addresses, read-only and disabled states are supported within the
+document subset. New iPhone editing work still awaits physical-device validation.
 
 CoreText shapes text using system fonts. Stable glyphs use bounded coverage/color
 atlases; spatial weights use on-demand font outlines filled by the GPU.
@@ -118,8 +136,8 @@ cargo run --locked --release -p rustscript-cli -- bench
 ```
 
 See [RUSTSCRIPT.md](docs/RUSTSCRIPT.md) for syntax, host APIs, execution limits
-and benchmark methodology. JavaScript translation remains a separate future
-front end with explicit compatibility rules and differential tests. A universal
+and benchmark methodology. The experimental [JavaScript frontend](docs/JAVASCRIPT.md)
+uses the same VM with explicit compatibility rules and differential tests. A universal
 10× speedup over JavaScript has not been demonstrated.
 
 ## Verify and measure

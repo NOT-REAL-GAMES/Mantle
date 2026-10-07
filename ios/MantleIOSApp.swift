@@ -53,11 +53,15 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     private let settingsButton = UIButton(type: .system)
     private let engine: UnsafeMutableRawPointer
     private var generation: UInt64 = 0
+    private var engineGeneration: UInt64 = 0
     private var renderedGeneration: UInt64 = 0
     private var activeFetch: ResourceFetch?
+    private var activeFetchRealmOwned = false
     private var wakeTimer: Timer?
     private var fpsTimer: Timer?
+    private var keyboardObserver: NSObjectProtocol?
     private var fpsMeter = SubmissionFPSMeter()
+    private var didPaintCount: UInt64 = 0
     private var fullStatusWidth: NSLayoutConstraint?
     private var compactStatusWidth: NSLayoutConstraint?
     private var history: [String] = []
@@ -65,6 +69,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     private var documentURL: URL?
     private var resumeNavigation: String?
     private var resourceQueue: [Resource] = []
+    private var decodedImageDimensions: [String: (Int, Int)] = [:]
     private var decodedImagePixels: [String: UInt64] = [:]
     private var totalBytes = 0
     private var loading = false
@@ -76,6 +81,8 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     private var lastViewport = CGSize.zero
     private var runtimeState = "finished"
     private var runtimeDiagnostics: [String] = []
+    private var javascriptStatistics: [String: Double] = [:]
+    private var resourceEvidence: [[String: Any]] = []
     private(set) var frameCount = 0
     private var firstPaintMilliseconds: Double?
     private var readyPaintMilliseconds: Double?
@@ -96,6 +103,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         activeFetch?.cancel()
         wakeTimer?.invalidate()
         fpsTimer?.invalidate()
+        if let keyboardObserver { NotificationCenter.default.removeObserver(keyboardObserver) }
         mantle_destroy(engine)
     }
     override func viewDidLoad() {
@@ -111,10 +119,11 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         guard !initialNavigationStarted else { return }
         initialNavigationStarted = true
         let args = CommandLine.arguments
-        let initial = initialAddress ?? args.firstIndex(of: "--url").flatMap { index in index + 1 < args.count ? args[index + 1] : nil } ?? "mantle://fixture/counter/index.html"
+        let initial = initialAddress ?? args.firstIndex(of: "--url").flatMap { index in index + 1 < args.count ? args[index + 1] : nil } ?? (args.contains("--html5test") ? "https://html5test.co/" : "mantle://fixture/counter/index.html")
         navigate(initial)
         if selfTesting {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
+            let deadline: Double = args.contains("--html5test") ? 120 : (args.contains("--drawable-ab") ? 45 : 30)
+            DispatchQueue.main.asyncAfter(deadline: .now() + deadline) { [weak self] in
                 guard let self, !self.selfTestFinished else { return }
                 self.record("self_test_completed_before_deadline", false, details: self.canvas.lastError ?? self.status.text ?? "No GPU frame")
                 self.finishSelfTests()
@@ -145,6 +154,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         } else {
             wakeTimer?.invalidate(); wakeTimer = nil
             canvas.suspendAnimation()
+            canvas.suspendInputActivity()
         }
     }
     func enteredBackground() {
@@ -153,7 +163,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         guard loading else { return }
         resumeNavigation = documentURL?.absoluteString
         generation &+= 1
-        activeFetch?.cancel(); activeFetch = nil
+        activeFetch?.cancel(); activeFetch = nil; activeFetchRealmOwned = false
         resourceQueue.removeAll()
         loading = false
         documentReady = false
@@ -189,7 +199,10 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             button.heightAnchor.constraint(equalToConstant: 44).isActive = true
         }
         scroll.delegate = self
-        scroll.backgroundColor = .white
+        // The fixed GPU surface beneath this transparent scroller supplies all
+        // page pixels; the scroll document contains only input/accessibility.
+        scroll.backgroundColor = .clear
+        scroll.isOpaque = false
         scroll.contentInsetAdjustmentBehavior = .never
         scroll.alwaysBounceHorizontal = false
         scroll.showsHorizontalScrollIndicator = false
@@ -206,7 +219,8 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         fpsLabel.accessibilityLabel = "GPU submissions per second"
         fpsLabel.accessibilityIdentifier = "gpuFPSCounter"
         fpsLabel.isUserInteractionEnabled = false
-        for subview in [toolbar, scroll, status, fpsLabel] {
+        let paintingSurface = canvas.paintingSurface
+        for subview in [toolbar, paintingSurface, scroll, status, fpsLabel] {
             subview.translatesAutoresizingMaskIntoConstraints = false
             view.addSubview(subview)
         }
@@ -220,6 +234,10 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             scroll.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             scroll.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             scroll.bottomAnchor.constraint(equalTo: status.topAnchor, constant: -3),
+            paintingSurface.topAnchor.constraint(equalTo: scroll.topAnchor),
+            paintingSurface.leadingAnchor.constraint(equalTo: scroll.leadingAnchor),
+            paintingSurface.trailingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            paintingSurface.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
             status.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 8),
             status.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -3),
             status.heightAnchor.constraint(equalToConstant: 20),
@@ -232,6 +250,16 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         compactStatusWidth = status.trailingAnchor.constraint(equalTo: fpsLabel.leadingAnchor, constant: -4)
         applyFPSPreference()
         updateHistory()
+        keyboardObserver = NotificationCenter.default.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification,
+            object: nil, queue: .main) { [weak self] notification in
+            guard let self, let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let local = self.view.convert(frame, from: nil)
+            let overlap = max(0, self.scroll.frame.maxY - local.minY)
+            self.scroll.contentInset.bottom = min(self.scroll.bounds.height, overlap)
+            self.scroll.verticalScrollIndicatorInsets.bottom = self.scroll.contentInset.bottom
+            self.canvas.revealFocusedInput()
+            self.canvas.invalidate()
+        }
     }
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
         var value = (textField.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -280,18 +308,34 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     }
     private func updateHistory() { backButton.isEnabled = historyIndex > 0 }
     func scrollViewDidScroll(_ scrollView: UIScrollView) { canvas.invalidate() }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { canvas.beginNativeScrolling() }
+    func scrollViewWillBeginDecelerating(_ scrollView: UIScrollView) { canvas.beginNativeScrolling() }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if decelerate { canvas.beginNativeScrolling() }
+        else { canvas.endNativeScrolling() }
+    }
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { canvas.endNativeScrolling() }
+    func scrollViewDidEndScrollingAnimation(_ scrollView: UIScrollView) { canvas.endNativeScrolling() }
+    func revealInput(_ rect: CGRect) {
+        let insets = scroll.adjustedContentInset
+        let visible = scroll.bounds.inset(by: insets)
+        var target = scroll.contentOffset
+        if rect.minY < visible.minY { target.y += rect.minY - visible.minY }
+        else if rect.maxY > visible.maxY { target.y += rect.maxY - visible.maxY }
+        let minimum = -insets.top
+        let maximum = max(minimum, scroll.contentSize.height - scroll.bounds.height + insets.bottom)
+        target.y = min(maximum, max(minimum, target.y))
+        guard target != scroll.contentOffset else { return }
+        // Start only a real animation: a no-op scroll does not deliver an end
+        // callback and must not leave the display link running indefinitely.
+        canvas.beginNativeScrolling()
+        scroll.setContentOffset(target, animated: true)
+    }
     func activate(_ item: PaintItem) {
-        guard item.kind != "input" else { inputEditingPending(); return }
+        guard item.disabled != true else { return }
+        if item.kind == "input" { _ = canvas.focusInput(item.id); return }
         _ = sendEvent(item.id, "click", "", "")
         if item.kind == "link", !item.href.isEmpty { navigate(item.href) }
-    }
-    func inputEditingPending() {
-        let message = "Text input editing is not available in this iPhone prototype yet."
-        status.text = message
-        guard presentedViewController == nil else { return }
-        let notice = UIAlertController(title: "Text editing", message: message, preferredStyle: .alert)
-        notice.addAction(UIAlertAction(title: "OK", style: .default))
-        present(notice, animated: true)
     }
 
     func beginSpatialFrame(viewport: CGRect, seconds: Double) throws -> Bool {
@@ -324,8 +368,11 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     private func reportError(_ message: String) { mantle_error(engine, message); status.text = message }
     private func refreshStatus() {
         if let failure = canvas.lastError { gpuFailed(failure) }
-        else if let message = runtimeDiagnostics.last ?? canvas.scene?.diagnostics.last { status.text = message }
-        else { status.text = loading ? "Loading…" : "" }
+        else {
+            status.text = pageStatusDiagnostic(gpuError: nil, runtimeState: runtimeState,
+                runtimeDiagnostics: runtimeDiagnostics, scriptBlocker: canvas.scene?.scriptBlocker,
+                documentDiagnostics: canvas.scene?.diagnostics ?? []) ?? (loading ? "Loading…" : "")
+        }
     }
     private func scheduleFrame() {
         guard !pumpScheduled else { return }
@@ -337,13 +384,29 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         wakeTimer?.invalidate(); wakeTimer = nil
         let viewport = scroll.bounds.size
         guard appActive, documentReady, viewport.width > 0, viewport.height > 0 else { return }
+        if let screen = view.window?.screen {
+            _ = mantle_environment(engine, Double(screen.bounds.width), Double(screen.bounds.height), Double(screen.scale))
+        }
         guard let result: FrameResult = decoded(mantle_frame_styled(engine, Float(viewport.width), Float(viewport.height), measureStyledText)) else {
             status.text = "Invalid native frame response"
             return
         }
         frameCount += 1
         runtimeState = result.runtimeState
+        if runtimeState == "error" {
+            resourceQueue.removeAll { $0.realmOwned }
+            if activeFetchRealmOwned {
+                let cancelled = activeFetch
+                activeFetch = nil; activeFetchRealmOwned = false
+                cancelled?.cancel()
+            }
+        }
         runtimeDiagnostics = result.diagnostics
+        javascriptStatistics = result.javascriptStatistics ?? [:]
+        if let resources = result.resources, !resources.isEmpty {
+            resourceQueue.append(contentsOf: resources)
+            if !loading { loading = true; loadNext(generation) }
+        }
         if let scene = result.scene {
             canvas.install(scene, viewport: viewport)
             scroll.contentSize = CGSize(width: viewport.width, height: max(viewport.height, CGFloat(scene.contentHeight)))
@@ -360,6 +423,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         if !loading, readyPaintMilliseconds == nil { canvas.invalidate() }
     }
     func didPaint() {
+        didPaintCount &+= 1
         fpsMeter.record(at: ProcessInfo.processInfo.systemUptime)
         refreshStatus()
         if firstPaintMilliseconds == nil, canvas.scene != nil { firstPaintMilliseconds = (ProcessInfo.processInfo.systemUptime - iosApplicationEntryTime) * 1000 }
@@ -380,14 +444,16 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         generation &+= 1
         let current = generation
         mantle_cancel(engine)
-        activeFetch?.cancel(); activeFetch = nil
+        activeFetch?.cancel(); activeFetch = nil; activeFetchRealmOwned = false
         wakeTimer?.invalidate(); wakeTimer = nil
         resourceQueue.removeAll()
+        resourceEvidence.removeAll()
         canvas.clear()
-        decodedImagePixels.removeAll()
+        decodedImagePixels.removeAll(); decodedImageDimensions.removeAll()
         documentReady = false
         totalBytes = 0
         loading = true
+        runtimeState = "loading"
         runtimeDiagnostics = []
         status.text = "Loading…"
         address.text = value
@@ -404,18 +470,20 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             guard let self, self.generation == current else { return }
             switch result {
             case .failure(let error): self.showError(error.localizedDescription)
-            case .success(let (data, effectiveURL)):
-                guard let html = sourceText(data) else { self.showError("Document must be UTF-8 and contain no NUL characters"); return }
+            case .success(let (data, effectiveURL, transportEncoding)):
+                let decodedDocument = decodeHTML(data, transportEncoding: transportEncoding, fixture: effectiveURL.scheme == "mantle")
+                guard let html = decodedDocument?.source else { self.showError(decodedDocument?.error ?? "Document text decoding failed"); return }
                 self.documentURL = effectiveURL
                 self.address.text = effectiveURL.absoluteString
                 let opened: OpenResult? = decoded(mantle_open(self.engine, effectiveURL.absoluteString, html))
                 if let error = opened?.error { self.showError(error); return }
                 guard let opened else { self.showError("Document engine returned an invalid response"); return }
                 self.documentReady = true
+                self.engineGeneration = opened.generation ?? 0
                 let resources = opened.resources ?? []
                 if resources.count > 256 { self.reportError("Resource count limit exceeded; loading first 256 resources") }
                 self.resourceQueue = Array(resources.prefix(256)).enumerated().sorted {
-                    let rank = ["stylesheet": 0, "image": 1, "rustscript": 2]
+                    let rank = ["stylesheet": 0, "image": 1, "rustscript": 2, "javascript": 3, "javascript-module": 3]
                     let left = rank[$0.element.kind] ?? 3, right = rank[$1.element.kind] ?? 3
                     return left == right ? $0.offset < $1.offset : left < right
                 }.map(\.element)
@@ -425,10 +493,19 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             }
         }
     }
-    private func fetch(_ url: URL, limit: Int, allow: @escaping (URL) -> Bool, completion: @escaping (Result<(Data, URL), Error>) -> Void) {
+    private func fetch(_ url: URL, limit: Int, kind: String = "document", realmOwned: Bool = false, allow: @escaping (URL) -> Bool, completion: @escaping (Result<FetchedResource, Error>) -> Void) {
         let current = generation
-        let deliver: (Result<(Data, URL), Error>) -> Void = { [weak self] result in
+        let deliver: (Result<FetchedResource, Error>) -> Void = { [weak self] result in
             guard let self, self.generation == current else { return }
+            self.activeFetch = nil
+            self.activeFetchRealmOwned = false
+            if CommandLine.arguments.contains("--html5test"), self.resourceEvidence.count < 256 {
+                switch result {
+                case .success(let (data, effectiveURL, transportEncoding)):
+                    self.resourceEvidence.append(["url": effectiveURL.absoluteString, "kind": kind, "bytes": data.count, "sha256": resourceDigest(data), "transportEncoding": transportEncoding ?? ""])
+                case .failure(let error): self.resourceEvidence.append(["url": url.absoluteString, "kind": kind, "error": error.localizedDescription])
+                }
+            }
             completion(result)
         }
         guard allow(url) else { deliver(.failure(NSError(domain: "Mantle", code: 7, userInfo: [NSLocalizedDescriptionKey: "Resource origin rejected"]))); return }
@@ -449,10 +526,11 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
                 let data = try handle.read(upToCount: min(limit, maximumNavigationBytes - totalBytes) + 1) ?? Data()
                 guard consumeBytes(data.count, generation: current) else { throw NSError(domain: "Mantle", code: 8, userInfo: [NSLocalizedDescriptionKey: "Navigation resource budget exceeded"]) }
                 guard data.count <= limit else { throw NSError(domain: "Mantle", code: 12, userInfo: [NSLocalizedDescriptionKey: "Fixture byte limit exceeded"]) }
-                deliver(.success((data, url)))
+                deliver(.success((data, url, nil)))
             } catch { deliver(.failure(error)) }
         } else {
-            activeFetch = ResourceFetch(url: url, limit: min(limit, maximumNavigationBytes - totalBytes), allowed: allow,
+            activeFetchRealmOwned = realmOwned
+            activeFetch = ResourceFetch(url: url, limit: min(limit, maximumNavigationBytes - totalBytes), requireJavaScriptMIME: kind == "javascript-module", allowed: allow,
                 consume: { [weak self] in self?.consumeBytes($0, generation: current) == true }, completion: deliver)
         }
     }
@@ -464,36 +542,87 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     }
     private func loadNext(_ current: UInt64) {
         guard generation == current else { return }
+        if runtimeState == "error" { resourceQueue.removeAll { $0.realmOwned } }
         if totalBytes >= maximumNavigationBytes {
+            for resource in resourceQueue { recordResourceFailure(resource, "Navigation resource budget exhausted") }
+            for resource in resourceQueue where resource.kind == "image" { imageCompleted(resource, error: "Navigation resource budget exhausted") }
+            for resource in resourceQueue where resource.isJavaScript {
+                _ = mantle_script_response(engine, engineGeneration, resource.node, nil, "Navigation resource budget exhausted")
+            }
             resourceQueue.removeAll(); loading = false
             reportError("Navigation resource budget exhausted"); scheduleFrame(); return
         }
         guard !resourceQueue.isEmpty else { loading = false; scheduleFrame(); return }
         let resource = resourceQueue.removeFirst()
-        if resource.kind == "image", canvas.images.contains(resource.url) { DispatchQueue.main.async { [weak self] in self?.loadNext(current) }; return }
-        guard let url = URL(string: resource.url), let origin = documentURL, sameOrigin(url, origin), validURL(url) else {
-            reportError("Blocked cross-origin resource: \(resource.url)")
+        if resource.kind == "image", decodedImageDimensions[resource.url] != nil {
+            imageCompleted(resource)
+            DispatchQueue.main.async { [weak self] in self?.loadNext(current) }; return
+        }
+        if resource.kind == "image", resource.url.lowercased().hasPrefix("data:") {
+            if let data = dataPNG(resource.url), consumeBytes(data.count, generation: current), let image = decodePNG(data, cacheKey: resource.url) {
+                do { try canvas.installImage(image, url: resource.url); imageCompleted(resource) }
+                catch { imageCompleted(resource, error: error.localizedDescription) }
+            } else { imageCompleted(resource, error: "Unsupported or invalid data image; bounded PNG required") }
+            scheduleFrame()
+            DispatchQueue.main.async { [weak self] in self?.loadNext(current) }; return
+        }
+        guard let url = URL(string: resource.url), let origin = documentURL, (sameOrigin(url, origin) || (resource.kind == "javascript" && url.scheme == "https")), validURL(url) else {
+            let message = "Blocked cross-origin resource: \(resource.url)"
+            if resource.isJavaScript { _ = mantle_script_response(engine, engineGeneration, resource.node, nil, message) }
+            if resource.kind == "image" { imageCompleted(resource, error: message) }
+            recordResourceFailure(resource, message)
+            reportError(message)
             DispatchQueue.main.async { [weak self] in self?.loadNext(current) }; return
         }
         let limit = resource.kind == "image" ? maximumResourceBytes : maximumCodeBytes
-        fetch(url, limit: limit, allow: { [weak self] in self?.sameOrigin($0, origin) == true && self?.validURL($0) == true }) { [weak self] result in
+        fetch(url, limit: limit, kind: resource.kind, realmOwned: resource.realmOwned, allow: { [weak self] in (self?.sameOrigin($0, origin) == true || (resource.kind == "javascript" && $0.scheme == "https")) && self?.validURL($0) == true }) { [weak self] result in
             guard let self, self.generation == current else { return }
+            if self.runtimeState == "error" && resource.realmOwned {
+                DispatchQueue.main.async { [weak self] in self?.loadNext(current) }
+                return
+            }
             switch result {
-            case .failure(let error): self.reportError("\(resource.kind): \(error.localizedDescription)")
-            case .success(let (data, _)):
+            case .failure(let error):
+                if resource.isJavaScript { _ = mantle_script_response(self.engine, self.engineGeneration, resource.node, nil, error.localizedDescription) }
+                if resource.kind == "image" { self.imageCompleted(resource, error: error.localizedDescription) }
+                self.reportError("\(resource.kind): \(error.localizedDescription)")
+            case .success(let (data, _, _)):
                 if resource.kind == "image" {
                     if let image = self.decodePNG(data, cacheKey: resource.url) {
-                        do { try self.canvas.installImage(image, url: resource.url) } catch { self.reportError("GPU image upload: \(error.localizedDescription)") }
-                    } else { self.reportError("Image rejected: PNG required, 4M pixels per image and 8M per document") }
+                        do { try self.canvas.installImage(image, url: resource.url); self.imageCompleted(resource) }
+                        catch { self.imageCompleted(resource, error: error.localizedDescription); self.reportError("GPU image upload: \(error.localizedDescription)") }
+                    } else {
+                        self.imageCompleted(resource, error: "Image rejected: PNG required, 4M pixels per image and 8M per document")
+                        self.reportError("Image rejected: PNG required, 4M pixels per image and 8M per document")
+                    }
                 } else if let source = sourceText(data) {
-                    if resource.kind == "stylesheet" { _ = mantle_add_style_for(self.engine, resource.url, source) }
+                    if resource.kind == "stylesheet" {
+                        if mantle_add_style_for(self.engine, resource.url, source) != 1 { self.recordResourceFailure(resource, "Stylesheet admission failed") }
+                    }
                     else if resource.kind == "rustscript" { _ = mantle_set_script(self.engine, source) }
+                    else if resource.isJavaScript { _ = mantle_script_response(self.engine, self.engineGeneration, resource.node, source, nil) }
                     else { self.reportError("Unsupported resource kind: \(resource.kind)") }
-                } else { self.reportError("Resource must be UTF-8 and contain no NUL characters: \(resource.url)") }
+                } else {
+                    let message = "Resource must be UTF-8 and contain no NUL characters: \(resource.url)"
+                    if resource.isJavaScript { _ = mantle_script_response(self.engine, self.engineGeneration, resource.node, nil, message) }
+                    self.recordResourceFailure(resource, message)
+                    self.reportError(message)
+                }
             }
             self.scheduleFrame()
             DispatchQueue.main.async { [weak self] in self?.loadNext(current) }
         }
+    }
+    private func recordResourceFailure(_ resource: Resource, _ message: String) {
+        if CommandLine.arguments.contains("--html5test"), resourceEvidence.count < 256 {
+            resourceEvidence.append(["url": resource.url, "kind": resource.kind, "error": message])
+        }
+    }
+    private func imageCompleted(_ resource: Resource, error: String? = nil) {
+        let dimensions = decodedImageDimensions[resource.url] ?? (0, 0)
+        _ = mantle_image_response(engine, engineGeneration, resource.node, resource.request ?? 0,
+            UInt32(dimensions.0), UInt32(dimensions.1), error.map { String($0.prefix(1024)) })
+        scheduleFrame()
     }
     private func decodePNG(_ data: Data, cacheKey: String) -> CGImage? {
         guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
@@ -507,6 +636,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         let used = decodedImagePixels.values.reduce(0, +) - (decodedImagePixels[cacheKey] ?? 0)
         guard pixels <= 8_000_000 - used, let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else { return nil }
         decodedImagePixels[cacheKey] = pixels
+        decodedImageDimensions[cacheKey] = (image.width, image.height)
         return image
     }
     private func showError(_ message: String) {
@@ -528,7 +658,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     @MainActor private func waitForPage(_ suffix: String) async -> Bool {
         for _ in 0..<200 {
             if selfTestFinished { return false }
-            if !loading, renderedGeneration == generation, canvas.scene?.url.hasSuffix(suffix) == true {
+            if !loading, runtimeState != "runnable", renderedGeneration == generation, canvas.scene?.url.hasSuffix(suffix) == true {
                 _ = canvas.renderNow()
                 return canvas.lastError == nil
             }
@@ -536,9 +666,111 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         }
         return false
     }
+    @MainActor private func runFrameCadenceProbe() async {
+        guard let paragraph = canvas.scene?.items.first(where: { $0.text == "Weight moves. Layout rests." && $0.animatedWeight }) else {
+            record("ios_spatial_frame_cadence", false, details: "Animated spatial paragraph was unavailable")
+            return
+        }
+        let maximum = max(0, scroll.contentSize.height - scroll.bounds.height)
+        scroll.setContentOffset(CGPoint(x: 0, y: min(maximum, max(0, paragraph.y - scroll.bounds.height / 3))), animated: false)
+        _ = canvas.renderNow()
+        let originalCount = canvas.diagnosticDrawableCount
+        if CommandLine.arguments.contains("--drawable-ab") {
+            defer {
+                let restored = canvas.setDiagnosticDrawableCount(originalCount)
+                record("ios_spatial_drawable_ab_restores_configuration", restored && canvas.diagnosticDrawableCount == originalCount,
+                    details: "Original \(originalCount), restored \(canvas.diagnosticDrawableCount)")
+            }
+            for count in [2, 3] {
+                let prefix = "ios_spatial_frame_cadence_\(count)_drawables"
+                guard canvas.setDiagnosticDrawableCount(count) else {
+                    record(prefix, false, details: "CAMetalLayer did not accept the diagnostic drawable count")
+                    return
+                }
+                await sampleFrameCadence(paragraph: paragraph, prefix: prefix, expectedDrawableCount: count)
+            }
+        } else {
+            await sampleFrameCadence(paragraph: paragraph, prefix: "ios_spatial_frame_cadence", expectedDrawableCount: originalCount)
+        }
+    }
+    @MainActor private func sampleFrameCadence(paragraph: PaintItem, prefix: String, expectedDrawableCount: Int) async {
+        // Warm the visible outline/shaping caches before timing. Leave the real
+        // production scheduler, rate hints, effects and FPS appearance intact.
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        let drawableCountBefore = canvas.diagnosticDrawableCount
+        let drawableSizeBefore = canvas.diagnosticDrawablePixelSize
+        let viewportBefore = scroll.bounds
+        let pageFrames = frameCount
+        let painted = didPaintCount
+        let started = ProcessInfo.processInfo.systemUptime
+        let lowPowerBefore = ProcessInfo.processInfo.isLowPowerModeEnabled
+        let thermalBefore = ProcessInfo.processInfo.thermalState.rawValue
+        canvas.beginFrameCadence()
+        var meterSamples: [[String: Any]] = []
+        for _ in 0..<6 {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let now = ProcessInfo.processInfo.systemUptime
+            meterSamples.append(["elapsedSeconds": now - started, "meterFPS": fpsMeter.value(at: now),
+                "didPaintDelta": didPaintCount - painted, "label": fpsLabel.text ?? "", "labelVisible": !fpsLabel.isHidden])
+        }
+        var cadence = canvas.endFrameCadence()
+        let didPaintDelta = didPaintCount - painted
+        let submissions = (cadence["rendererSubmissions"] as? NSNumber)?.uint64Value ?? 0
+        let callbacks = cadence["callbacks"] as? Int ?? 0
+        cadence["didPaintDelta"] = didPaintDelta
+        cadence["meterSamples"] = meterSamples
+        cadence["screenMaximumFramesPerSecond"] = view.window?.screen.maximumFramesPerSecond ?? 0
+        cadence["lowPowerModeBefore"] = lowPowerBefore
+        cadence["lowPowerModeAfter"] = ProcessInfo.processInfo.isLowPowerModeEnabled
+        cadence["thermalStateBefore"] = thermalBefore
+        cadence["thermalStateAfter"] = ProcessInfo.processInfo.thermalState.rawValue
+        cadence["logicalEffectClockHz"] = spatialAnimationUpdatesPerSecond
+        cadence["requestedDrawableCount"] = expectedDrawableCount
+        cadence["drawableCountBefore"] = drawableCountBefore
+        cadence["drawableCountAfter"] = canvas.diagnosticDrawableCount
+        cadence["drawablePixelWidth"] = drawableSizeBefore.width
+        cadence["drawablePixelHeight"] = drawableSizeBefore.height
+        cadence["estimatedAdditionalDrawableBytesVsTwo"] = Double(max(0, expectedDrawableCount - 2))
+            * Double(drawableSizeBefore.width) * Double(drawableSizeBefore.height) * 4
+        cadence["drawableMemoryEstimate"] = "One BGRA8 pixel payload per added drawable; estimate excludes alignment and metadata and is not renderer-owned texture accounting"
+        cadence["pageFrameDelta"] = frameCount - pageFrames
+        cadence["targetText"] = paragraph.text
+        cadence["fixtureURL"] = canvas.scene?.url ?? ""
+        cadence["targetVisible"] = paragraph.rect.intersects(scroll.bounds)
+        cadence["measurement"] = "Callback timing and successful GPU submissions; physical display presentation was not measured"
+        cadence["viewportUnchanged"] = viewportBefore == scroll.bounds
+        tests.append(["name": prefix, "passed": callbacks > 1 && submissions > 0
+            && paragraph.rect.intersects(scroll.bounds) && canvas.lastError == nil
+            && drawableCountBefore == expectedDrawableCount && canvas.diagnosticDrawableCount == expectedDrawableCount
+            && canvas.diagnosticDrawablePixelSize == drawableSizeBefore && viewportBefore == scroll.bounds, "cadence": cadence])
+        record(prefix + "_counter_matches_renderer", submissions > 0 && didPaintDelta == submissions
+            && frameCount == pageFrames,
+            details: "Rust submissions \(submissions), browser didPaint \(didPaintDelta), page VM frames \(frameCount - pageFrames)")
+        let acquisitions = (cadence["drawableAcquisitionWall"] as? [String: Any])?["count"] as? Int ?? 0
+        let acquisitionFailures = cadence["drawableAcquisitionFailures"] as? Int ?? -1
+        record(prefix + "_observes_each_drawable", submissions > 0
+            && UInt64(acquisitions) == submissions && acquisitionFailures == 0,
+            details: "Drawable acquisitions \(acquisitions), failures \(acquisitionFailures), Rust submissions \(submissions)")
+    }
+    @MainActor private func runRandomizedWeightCadenceProbe() async {
+        let prefix = "ios_randomized_weight_frame_cadence"
+        guard let paragraph = canvas.scene?.items.first(where: { $0.text == "Variable weight: 0123456789" && $0.animatedWeight }) else {
+            record(prefix, false, details: "Randomized weight-stress paragraph was unavailable")
+            return
+        }
+        let maximum = max(0, scroll.contentSize.height - scroll.bounds.height)
+        scroll.setContentOffset(CGPoint(x: 0, y: min(maximum, max(0, paragraph.y - scroll.bounds.height / 3))), animated: false)
+        _ = canvas.renderNow()
+        await sampleFrameCadence(paragraph: paragraph, prefix: prefix, expectedDrawableCount: canvas.diagnosticDrawableCount)
+    }
     @MainActor private func runSelfTests() async {
+        if CommandLine.arguments.contains("--html5test") { await runChecklistTests(); return }
         record("initial_document_runtime_no_error", runtimeState != "error", details: runtimeDiagnostics.joined(separator: "; "))
         tests.append(contentsOf: IOSCanvas.runAnimationVisibilityChecks())
+        tests.append(contentsOf: spatialAnimationClockChecks())
+        tests.append(contentsOf: IOSGPUTextInput.runSemanticChecks())
+        tests.append(contentsOf: htmlDecodingChecks())
+        tests.append(contentsOf: javaScriptMIMEChecks())
         tests.append(contentsOf: PageTextStyle.runChecks())
         navigate("mantle://fixture/counter/index.html")
         guard await waitForPage("counter/index.html") else { record("counter_ready", false); finishSelfTests(); return }
@@ -559,6 +791,74 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             scroll.setContentOffset(CGPoint(x: 0, y: min(300, maximum)), animated: false)
             _ = canvas.renderNow()
             record("scroll_changes_gpu_without_vm_frame", maximum > 0 && scroll.contentOffset.y > 0 && frameCount == calls)
+            let fixedSurface = canvas.paintingSurface.convert(canvas.paintingSurface.bounds, to: view)
+            let submissions = (canvas.statistics["renderer"] as? [String: Any])?["submissions"] as? Int ?? -1
+            for offset: CGFloat in [120.25, 180.5, 240.75] {
+                scroll.setContentOffset(CGPoint(x: 0, y: min(offset, maximum)), animated: false)
+            }
+            record("ios_scroll_surface_does_not_move_with_document", canvas.paintingSurface.superview === view
+                && canvas.paintingSurface.convert(canvas.paintingSurface.bounds, to: view) == fixedSurface
+                && canvas.paintingSurface.bounds.size == scroll.bounds.size)
+            let queuedSubmissions = (canvas.statistics["renderer"] as? [String: Any])?["submissions"] as? Int ?? -2
+            record("ios_scroll_burst_coalesces_before_display", canvas.hasPendingRedraw && submissions == queuedSubmissions)
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            let settledSubmissions = (canvas.statistics["renderer"] as? [String: Any])?["submissions"] as? Int ?? -3
+            record("ios_scroll_display_uses_latest_offset_and_stops_idle", canvas.lastRenderedViewport == scroll.bounds
+                && settledSubmissions == submissions + 1 && !canvas.hasPendingRedraw && !canvas.hasDisplayLink
+                && frameCount == calls,
+                details: "GPU \(submissions)→\(settledSubmissions), viewport \(canvas.lastRenderedViewport), scroll \(scroll.bounds)")
+            // Synthetic delegate transitions exercise scheduling on the actual
+            // device display link. They are not a physical momentum gesture.
+            let lifecycleStarts = canvas.displayLinkStarts
+            let lifecycleStops = canvas.displayLinkStops
+            let cleanTicks = canvas.idleDisplayTicks
+            let cleanGPU = gpuSubmissions
+            scrollViewWillBeginDragging(scroll)
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            record("ios_scroll_clean_tracking_retains_link_without_rendering", canvas.hasDisplayLink
+                && canvas.displayLinkStarts == lifecycleStarts + 1 && canvas.displayLinkStops == lifecycleStops
+                && canvas.idleDisplayTicks > cleanTicks && gpuSubmissions == cleanGPU && frameCount == calls)
+            scrollViewDidEndDragging(scroll, willDecelerate: true)
+            scrollViewWillBeginDecelerating(scroll)
+            var sameLink = true
+            for offset: CGFloat in [260, 278, 282, 282.25] {
+                scroll.setContentOffset(CGPoint(x: 0, y: min(offset, maximum)), animated: false)
+                try? await Task.sleep(nanoseconds: 40_000_000)
+                sameLink = sameLink && canvas.hasDisplayLink
+                    && canvas.displayLinkStarts == lifecycleStarts + 1
+                    && canvas.displayLinkStops == lifecycleStops
+            }
+            record("ios_scroll_deceleration_reuses_link_at_sparse_offsets", sameLink
+                && canvas.lastRenderedViewport == scroll.bounds && frameCount == calls,
+                details: "Display links started \(canvas.displayLinkStarts - lifecycleStarts), stopped \(canvas.displayLinkStops - lifecycleStops)")
+            // End before the next display callback, so the pending final offset
+            // must still be painted exactly once before the link shuts down.
+            scroll.setContentOffset(CGPoint(x: 0, y: min(282.5, maximum)), animated: false)
+            let finalGPU = gpuSubmissions
+            scrollViewDidEndDecelerating(scroll)
+            try? await Task.sleep(nanoseconds: 60_000_000)
+            record("ios_scroll_deceleration_end_drains_final_offset_and_stops", !canvas.hasDisplayLink
+                && !canvas.hasPendingRedraw && canvas.lastRenderedViewport == scroll.bounds
+                && gpuSubmissions == finalGPU + 1 && canvas.displayLinkStarts == lifecycleStarts + 1
+                && canvas.displayLinkStops == lifecycleStops + 1 && frameCount == calls)
+            let endedGPU = gpuSubmissions
+            scrollViewWillBeginDragging(scroll)
+            scrollViewDidEndDragging(scroll, willDecelerate: false)
+            record("ios_scroll_drag_without_momentum_stops_cleanly", !canvas.hasDisplayLink
+                && gpuSubmissions == endedGPU && frameCount == calls)
+            canvas.beginNativeScrolling()
+            scrollViewDidEndScrollingAnimation(scroll)
+            record("ios_scroll_animation_end_stops_cleanly", !canvas.hasDisplayLink
+                && gpuSubmissions == endedGPU && frameCount == calls)
+            let insets = scroll.contentInset
+            scroll.contentInset.top = 13
+            scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: false)
+            _ = canvas.renderNow()
+            record("ios_scroll_inset_origin_preserves_fixed_surface", canvas.lastRenderedViewport.origin == scroll.bounds.origin
+                && canvas.paintingSurface.convert(canvas.paintingSurface.bounds, to: view) == fixedSurface)
+            scroll.contentInset = insets
+            scroll.setContentOffset(CGPoint(x: 0, y: min(300, maximum)), animated: false)
+            _ = canvas.renderNow()
             do {
                 let relative = try relativeGeometry("vrel", point: CGPoint(x: 0, y: scroll.contentOffset.y))
                 record("scroll_relative_origin", abs(relative["y"] ?? 1) < 0.0001)
@@ -581,20 +881,22 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         if await waitForPage("spatial/index.html") {
             record("spatial_scene_no_diagnostics", canvas.scene?.diagnostics.isEmpty == true, details: canvas.scene?.diagnostics.joined(separator: "; "))
             do { try saveCapture("spatial.png"); record("spatial_gpu_capture", true) } catch { record("spatial_gpu_capture", false, details: error.localizedDescription) }
+            await runFrameCadenceProbe()
         } else { record("spatial_ready", false) }
         navigate("mantle://fixture/weight-stress/index.html")
         if await waitForPage("weight-stress/index.html") {
             let calls = frameCount
             do {
                 var pixels: [[UInt8]] = []
-                for time in [0.0, 0.0099, 0.01] {
+                for time in [0, spatialAnimationTickInterval * 0.999, spatialAnimationTickInterval] {
                     pixels.append(try canvas.capture(effectTimeOverride: time).2)
                 }
-                record("weight_stops_change_at_100_hz", pixels[0] == pixels[1] && pixels[1] != pixels[2])
+                record("weight_stops_change_at_240_hz", pixels[0] == pixels[1] && pixels[1] != pixels[2])
                 record("weight_animation_does_not_pump_page_vm", frameCount == calls)
                 try saveCapture("weight-stress.png")
                 record("weight_stress_gpu_capture", true)
             } catch { record("weight_stress_gpu_capture", false, details: error.localizedDescription) }
+            await runRandomizedWeightCadenceProbe()
             setAppActive(false)
             let pausedGPU = gpuSubmissions
             let pausedVM = frameCount
@@ -605,8 +907,130 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
                 && gpuSubmissions == pausedGPU && frameCount == pausedVM)
             setAppActive(true)
         } else { record("weight_stress_ready", false) }
+        navigate("mantle://fixture/javascript/index.html")
+        if await waitForPage("javascript/index.html") {
+            record("javascript_initial_dom_mutation", runtimeState != "error" && canvas.scene?.items.contains(where: { $0.text == "Count: 0" }) == true, details: runtimeDiagnostics.joined(separator: "; "))
+            if let button = canvas.scene?.items.first(where: { $0.kind == "button" && $0.text == "Add one" }) {
+                activate(button)
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                record("javascript_native_button_callback", canvas.scene?.items.contains(where: { $0.text == "Count: 1" }) == true)
+            } else { record("javascript_native_button_callback", false) }
+            if let checkbox = canvas.scene?.items.first(where: { $0.kind == "checkbox" }) {
+                activate(checkbox)
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                record("javascript_checkbox_css_filter", canvas.scene?.items.contains(where: { $0.kind == "checkbox" && $0.checked }) == true
+                    && canvas.scene?.items.contains(where: { $0.text == "Implemented feature" }) == false
+                    && canvas.scene?.items.contains(where: { $0.text == "Missing feature" }) == true)
+            } else { record("javascript_checkbox_css_filter", false) }
+            do { try saveCapture("javascript.png"); record("javascript_gpu_capture", true) } catch { record("javascript_gpu_capture", false, details: error.localizedDescription) }
+        } else { record("javascript_fixture_ready", false, details: runtimeDiagnostics.joined(separator: "; ")) }
+        navigate("mantle://fixture/generated-content/index.html")
+        if await waitForPage("generated-content/index.html") {
+            record("module_builds_empty_document", runtimeState != "error"
+                && canvas.scene?.items.contains { $0.text == "Built by JavaScript." } == true
+                && canvas.scene?.items.contains { $0.text == "Cards: 3" } == true,
+                details: runtimeDiagnostics.joined(separator: "; "))
+            if let button = canvas.scene?.items.first(where: { $0.kind == "button" && $0.text == "Add a card" }) {
+                activate(button)
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                record("module_closure_mutates_generated_document", runtimeState != "error"
+                    && canvas.scene?.items.contains { $0.text == "Cards: 4" } == true
+                    && canvas.scene?.items.contains { $0.text == "Generated card 4" } == true)
+            } else { record("generated_module_button_exists", false) }
+            do { try saveCapture("generated-content.png"); record("generated_content_gpu_capture", true) }
+            catch { record("generated_content_gpu_capture", false, details: error.localizedDescription) }
+        } else { record("generated_module_fixture_ready", false, details: runtimeDiagnostics.joined(separator: "; ")) }
+        navigate("mantle://fixture/components/index.html")
+        if await waitForPage("components/index.html") {
+            record("components_build_empty_document", runtimeState != "error"
+                && canvas.scene?.items.contains { $0.text == "JavaScript components." } == true
+                && canvas.scene?.items.contains { $0.text == "Cards: 3" } == true
+                && canvas.scene?.items.contains { $0.text == "01 / First card" && abs($0.color[1] - 105.0 / 255.0) < 0.0001 } == true,
+                details: runtimeDiagnostics.joined(separator: "; "))
+            if let button = canvas.scene?.items.first(where: { $0.kind == "button" && $0.text == "Add and restyle" }) {
+                activate(button)
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                record("components_mutate_document_and_stylesheet", runtimeState != "error"
+                    && canvas.scene?.items.contains { $0.text == "Cards: 4" } == true
+                    && canvas.scene?.items.contains { $0.text == "04 / Added card" && abs($0.color[2] - 159.0 / 255.0) < 0.0001 } == true
+                    && canvas.scene?.items.contains { $0.text == "01 / First card" && abs($0.color[2] - 159.0 / 255.0) < 0.0001 } == true)
+            } else { record("components_button_exists", false) }
+            do { try saveCapture("components.png"); record("components_gpu_capture", true) }
+            catch { record("components_gpu_capture", false, details: error.localizedDescription) }
+        } else { record("components_fixture_ready", false, details: runtimeDiagnostics.joined(separator: "; ")) }
+        navigate("mantle://fixture/inline-layout/index.html")
+        if await waitForPage("inline-layout/index.html") {
+            let items = canvas.scene?.items ?? []
+            if let a = items.first(where: { $0.text == "Alpha" }), let b = items.first(where: { $0.text == "Beta" }), let c = items.first(where: { $0.text == "Gamma" }) {
+                record("inline_block_atomic_wrapping", abs(a.y - b.y) < 0.1 && b.x > a.x && c.y > a.y, details: runtimeDiagnostics.joined(separator: "; "))
+            } else { record("inline_block_atomic_wrapping", false, details: runtimeDiagnostics.joined(separator: "; ")) }
+            if let a = items.first(where: { $0.text == "First link" }), let b = items.first(where: { $0.text == "Second link" }), let after = items.first(where: { $0.text == "After floats" }) {
+                record("float_navigation_and_clear", abs(a.y - b.y) < 0.1 && b.x > a.x && after.y >= max(a.y + a.height, b.y + b.height))
+            } else { record("float_navigation_and_clear", false) }
+            if let button = items.first(where: { $0.kind == "button" && $0.text == "Activate inline button" }) {
+                activate(button); try? await Task.sleep(nanoseconds: 150_000_000)
+                record("inline_button_document_callback", runtimeState != "error" && canvas.scene?.items.contains { $0.text == "Activated" } == true)
+            } else { record("inline_button_document_callback", false) }
+            do { try saveCapture("inline-layout.png"); record("inline_layout_gpu_capture", true) }
+            catch { record("inline_layout_gpu_capture", false, details: error.localizedDescription) }
+        } else { record("inline_layout_ready", false, details: runtimeDiagnostics.joined(separator: "; ")) }
+        navigate("mantle://fixture/inputs/index.html")
+        if await waitForPage("inputs/index.html") {
+            record("ios_modern_input_metadata", Set(canvas.scene?.items.filter { $0.kind == "input" }.map { $0.inputType ?? "text" } ?? []) == Set(["email", "tel", "url", "search", "text"]))
+            if let item = canvas.scene?.items.first(where: { $0.kind == "input" && $0.inputType == "email" && $0.required == true }),
+               let field = canvas.inputs[item.id] {
+                activate(item)
+                field.selectAll(nil); field.insertText("not-an-email")
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                record("ios_invalid_email_remains_editable", field.value == "not-an-email"
+                    && canvas.scene?.items.contains(where: { $0.text == "Email: not-an-email | invalid" }) == true)
+                field.selectAll(nil); field.insertText("iphone@example.com")
+                try? await Task.sleep(nanoseconds: 150_000_000)
+                record("ios_input_native_commit_updates_javascript", field.value == "iphone@example.com"
+                    && canvas.scene?.items.contains(where: { $0.text == "Email: iphone@example.com | valid" }) == true)
+                record("ios_email_responder_and_keyboard", field.isFirstResponder && field.keyboardType == .emailAddress)
+                field.selectAll(nil)
+                do {
+                    let selectedPixels = try canvas.capture().2
+                    field.selectedTextRange = field.textRange(from: field.endOfDocument, to: field.endOfDocument)
+                    let caretPixels = try canvas.capture().2
+                    record("ios_input_selection_and_caret_are_gpu_pixels", selectedPixels != caretPixels)
+                    try saveCapture("modern-inputs.png")
+                    record("ios_modern_inputs_gpu_capture", true)
+                } catch { record("ios_modern_inputs_gpu_capture", false, details: error.localizedDescription) }
+                let caretBefore = field.convert(field.caretRect(for: field.endOfDocument), to: view)
+                let initialOffset = scroll.contentOffset.y
+                scroll.setContentOffset(CGPoint(x: 0, y: initialOffset + 12), animated: false)
+                let caretAfter = field.convert(field.caretRect(for: field.endOfDocument), to: view)
+                record("ios_input_ime_geometry_follows_scroll", abs(caretBefore.minY - caretAfter.minY - 12) < 0.1)
+                scroll.setContentOffset(CGPoint(x: 0, y: initialOffset), animated: false)
+                view.endEditing(true)
+            } else { record("ios_email_input_available", false) }
+            record("ios_page_controls_have_no_native_text_painters", canvas.inputs.values.allSatisfy { $0.subviews.isEmpty && $0.layer.contents == nil },
+                details: canvas.inputs.values.sorted { $0.nodeID < $1.nodeID }.map { $0.nativePaintingReport.details }.joined(separator: " | "))
+            if let readOnly = canvas.inputs.values.first(where: \.readOnly), let disabled = canvas.inputs.values.first(where: \.disabled) {
+                let original = readOnly.value
+                readOnly.selectAll(nil); readOnly.insertText("forbidden")
+                record("ios_document_readonly_disabled_enforced", readOnly.value == original && !disabled.canBecomeFirstResponder)
+            } else { record("ios_document_readonly_disabled_enforced", false) }
+        } else { record("ios_modern_inputs_ready", false, details: runtimeDiagnostics.joined(separator: "; ")) }
+        navigate("mantle://fixture/script-diagnostics/index.html")
+        if await waitForPage("script-diagnostics/index.html"), let scene = canvas.scene {
+            record("script_blocker_has_status_priority_over_late_css", scene.scriptBlocker != nil
+                && status.text == scene.scriptBlocker && runtimeState != "error"
+                && scene.diagnostics.contains { $0.contains("unsupported CSS selector") })
+            let before = frameCount
+            canvas.renderNow()
+            record("script_blocker_survives_cached_repaint", status.text == scene.scriptBlocker && frameCount == before)
+            record("runtime_failure_has_priority_over_script_blocker", pageStatusDiagnostic(gpuError: nil, runtimeState: "error",
+                runtimeDiagnostics: ["JavaScript ReferenceError: missing"], scriptBlocker: scene.scriptBlocker,
+                documentDiagnostics: scene.diagnostics) == "JavaScript ReferenceError: missing")
+            do { try saveCapture("script-diagnostics.png"); record("script_diagnostics_gpu_capture", true) }
+            catch { record("script_diagnostics_gpu_capture", false, details: error.localizedDescription) }
+        } else { record("script_diagnostics_fixture_ready", false) }
         navigate("mantle://fixture/counter/index.html")
         let staticReady = await waitForPage("counter/index.html")
+        record("navigation_clears_script_blocker_status", staticReady && canvas.scene?.scriptBlocker == nil && !(status.text ?? "").contains("module resolution rules"))
         let preference = showFPSCounter
         UserDefaults.standard.set(true, forKey: "showFPSCounter")
         applyFPSPreference()
@@ -621,6 +1045,213 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             details: "650 ms: GPU \(idleGPU)→\(gpuSubmissions), VM \(idleVM)→\(frameCount)")
         UserDefaults.standard.set(preference, forKey: "showFPSCounter")
         applyFPSPreference()
+        finishSelfTests()
+    }
+    private var checklistDeadline = TimeInterval.infinity
+    // Harness queries use existing read-only geometry snapshots, scoped to exact
+    // upstream HTML IDs. They neither inject scripts nor alter the page result.
+    private func checklistBounds(_ identifier: String) -> CGRect? {
+        let result: SpatialResult? = "erel".withCString { space in identifier.withCString { target in
+            decoded(mantle_relative_query(engine, space, target, 0, MantlePoint(x: 0, y: 0)))
+        } }
+        guard let value = result?.value, let x = value["left"], let y = value["top"],
+              let width = value["width"], let height = value["height"],
+              [x, y, width, height].allSatisfy({ $0.isFinite }), width > 0, height > 0 else { return nil }
+        return CGRect(x: x, y: y, width: width, height: height)
+    }
+    private func checklistItems(_ identifier: String) -> [PaintItem] {
+        guard let bounds = checklistBounds(identifier) else { return [] }
+        return canvas.scene?.items.filter {
+            !$0.text.isEmpty && !$0.rect.isEmpty && bounds.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY))
+        } ?? []
+    }
+    private func checklistScore() -> [Int]? {
+        let text = checklistItems("score").map(\.text).joined(separator: " ")
+        let expression = try! NSRegularExpression(pattern: "Your\\s+browser\\s+scores\\s+(\\d+)\\s+out\\s+of\\s+(\\d+)\\s+points", options: .caseInsensitive)
+        let range = NSRange(text.startIndex..., in: text)
+        guard let match = expression.firstMatch(in: text, range: range),
+              let scoreRange = Range(match.range(at: 1), in: text), let maximumRange = Range(match.range(at: 2), in: text),
+              let score = Int(text[scoreRange]), let maximum = Int(text[maximumRange]), maximum > 0, score >= 0, score <= maximum else { return nil }
+        return [score, maximum]
+    }
+    private func checklistAction(_ identifier: String) -> PaintItem? {
+        guard let bounds = checklistBounds(identifier) else { return nil }
+        return canvas.scene?.items.filter {
+            $0.clickable && $0.kind != "text" && !$0.rect.isEmpty && bounds.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY))
+        }.min { $0.width * $0.height < $1.width * $1.height }
+    }
+    @MainActor private func waitChecklist(attempts: Int = 100, _ condition: () -> Bool) async -> Bool {
+        var stable = 0
+        for _ in 0..<attempts {
+            if ProcessInfo.processInfo.systemUptime >= checklistDeadline { return false }
+            if selfTestFinished { return false }
+            if runtimeState == "error" && !loading { return false }
+            if !loading && runtimeState == "waiting" && condition() { stable += 1 } else { stable = 0 }
+            if stable >= 3 { return true }
+            try? await Task.sleep(nanoseconds: 50_000_000)
+        }
+        return false
+    }
+    @MainActor private func runChecklistTests() async {
+        checklistDeadline = ProcessInfo.processInfo.systemUptime + 110
+        func check(_ name: String, _ passed: Bool, _ details: String = "") { record(name, passed, details: details) }
+        let settled = await waitChecklist(attempts: 1200) { self.checklistScore() != nil }
+        let failedDependencies = resourceEvidence.filter { $0["kind"] as? String != "image" && $0["error"] != nil }
+        let ready = settled && failedDependencies.isEmpty
+        check("html5test_dependencies", failedDependencies.isEmpty, "Failed required resources: \(failedDependencies)")
+        check("html5test_real_script_score", ready, "score=\(checklistScore() ?? []), state=\(runtimeState); " + runtimeDiagnostics.joined(separator: "; "))
+        let categories = [("semantics", "Semantics"), ("deviceaccess", "Device Access"), ("multimedia", "Multimedia"),
+                          ("graphicseffects", "3D, Graphics & Effects"), ("connectivity", "Connectivity"),
+                          ("performanceintegration", "Performance & Integration"), ("offlinestorage", "Offline & Storage"), ("other", "Other")]
+        let missingCategories = categories.filter { category in
+            !checklistItems("category-" + category.0).contains { $0.kind == "text" && $0.text.caseInsensitiveCompare(category.1) == .orderedSame }
+        }.map { $0.0 }
+        check("html5test_all_categories", ready && missingCategories.isEmpty, "Missing rendered category sections: \(missingCategories)")
+        guard ready else {
+            for name in ["html5test_expand_row", "html5test_collapse_row", "html5test_missing_filter", "html5test_filter_restore", "html5test_gpu_capture", "html5test_scroll_without_vm", "html5test_navigation_cancels_reload", "html5test_fresh_fixture_callback", "html5test_fixture_filter_hides_supported", "html5test_reload_fresh_realm"] {
+                check(name, false, "Blocked: unchanged site did not finish with a numeric score and waiting runtime")
+            }
+            finishSelfTests()
+            return
+        }
+        do {
+            try saveCapture("html5test-top.png")
+            if let bounds = checklistBounds("score") {
+                let maximum = max(0, scroll.contentSize.height - scroll.bounds.height)
+                scroll.setContentOffset(CGPoint(x: 0, y: min(maximum, max(0, bounds.minY))), animated: false)
+                _ = canvas.renderNow()
+                try saveCapture("html5test-score.png")
+            }
+            check("html5test_gpu_capture", true, "Unfiltered results captured through GPU readback")
+        } catch { check("html5test_gpu_capture", false, error.localizedDescription) }
+        let detail = "row-elements.section.section"
+        let initiallyCollapsed = checklistItems(detail).isEmpty
+        if let action = checklistAction("row-elements.section") {
+            activate(action)
+            let expanded = await waitChecklist { self.checklistItems(detail).map(\.text).joined(separator: " ").contains("section element") }
+            check("html5test_expand_row", initiallyCollapsed && expanded, "Named upstream detail row: " + detail)
+            if let action = checklistAction("row-elements.section") {
+                activate(action)
+                let collapsed = await waitChecklist { self.checklistItems(detail).isEmpty }
+                check("html5test_collapse_row", expanded && collapsed, "Same named detail row disappears after second activation")
+            } else { check("html5test_collapse_row", false, "Section elements action disappeared") }
+        } else {
+            check("html5test_expand_row", false, "Section elements action is absent from its row")
+            check("html5test_collapse_row", false, "Expansion action unavailable")
+        }
+        // Track actual rendered result statuses, not a score expectation. The
+        // upstream inline child-row display override is avoided by collapsing first.
+        let resultItems = checklistItems("results")
+        let supported = resultItems.filter { ["Yes", "Prefixed"].contains($0.text.split(separator: " ").first.map(String.init) ?? "") }
+        let missing = resultItems.filter { ["No", "Partial", "Buggy", "Unknown", "Disabled", "Not"].contains($0.text.split(separator: " ").first.map(String.init) ?? "") }
+        let checkboxBounds = checklistBounds("only-missing")
+        if !missing.isEmpty, let checkbox = canvas.scene?.items.first(where: {
+            $0.kind == "checkbox" && !$0.checked && checkboxBounds?.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY)) == true
+        }) {
+            activate(checkbox)
+            let filtered = await waitChecklist {
+                guard let items = self.canvas.scene?.items else { return false }
+                let ids = Set(items.map(\.id))
+                return items.contains { $0.id == checkbox.id && $0.checked }
+                    && supported.allSatisfy { !ids.contains($0.id) }
+                    && missing.allSatisfy { original in items.contains { $0.id == original.id && $0.text == original.text } }
+            }
+            let filterScope = supported.isEmpty
+                ? "No supported result rows were reported: checked state and preservation of \(missing.count) missing statuses verified; live hide proof unavailable. The separate JS fixture checks hiding a known supported class row."
+                : "All \(supported.count) supported statuses disappear; all \(missing.count) missing statuses remain."
+            check("html5test_missing_filter", filtered, filterScope)
+            if let checkbox = canvas.scene?.items.first(where: { $0.id == checkbox.id && $0.kind == "checkbox" }) {
+                activate(checkbox)
+                let restored = await waitChecklist {
+                    guard let items = self.canvas.scene?.items else { return false }
+                    return items.contains { $0.id == checkbox.id && !$0.checked }
+                        && (supported + missing).allSatisfy { original in items.contains { $0.id == original.id && $0.text == original.text } }
+                }
+                check("html5test_filter_restore", filtered && restored, "All original supported/missing status IDs restored; \(supported.count) supported and \(missing.count) missing")
+            } else { check("html5test_filter_restore", false, "Filter checkbox disappeared") }
+        } else {
+            check("html5test_missing_filter", false, "Need actual missing result statuses and the unchecked #only-missing checkbox")
+            check("html5test_filter_restore", false, "Filter setup unavailable")
+        }
+        if let bounds = checklistBounds("category-other") {
+            do {
+                let frames = frameCount
+                let maximum = max(0, scroll.contentSize.height - scroll.bounds.height)
+                scroll.setContentOffset(CGPoint(x: 0, y: min(maximum, max(0, bounds.minY))), animated: false)
+                _ = canvas.renderNow()
+                try saveCapture("html5test-final-category.png")
+                let visible = scroll.bounds.intersects(bounds)
+                scroll.setContentOffset(CGPoint(x: 0, y: maximum), animated: false)
+                _ = canvas.renderNow()
+                try saveCapture("html5test-bottom.png")
+                check("html5test_scroll_without_vm", visible && maximum > 0 && abs(scroll.contentOffset.y - maximum) < 1 && frameCount == frames,
+                      "Final category and document bottom captured; frame calls \(frames)→\(frameCount)")
+            } catch { check("html5test_scroll_without_vm", false, error.localizedDescription) }
+        } else { check("html5test_scroll_without_vm", false, "Final category has no rendered geometry") }
+        check("html5test_final_runtime", runtimeState == "waiting" && canvas.lastError == nil, runtimeDiagnostics.joined(separator: "; "))
+        let initialRealm = engineGeneration
+        let initialURL = canvas.scene?.url ?? "https://html5test.co/"
+        tests.append(["name": "html5test_first_run_evidence", "passed": runtimeState == "waiting",
+                      "generation": generation, "engineGeneration": initialRealm, "url": initialURL,
+                      "score": checklistScore() ?? [], "pageTexts": canvas.scene?.items.map(\.text).filter { !$0.isEmpty } ?? [],
+                      "javascript": javascriptStatistics, "resources": resourceEvidence, "runtimeDiagnostics": runtimeDiagnostics])
+        guard !selfTestFinished else { return }
+        if ProcessInfo.processInfo.systemUptime < checklistDeadline {
+            // Start a network-backed reload, then supersede it before its first
+            // response can install a document. Stale deliveries are generation guarded.
+            navigate(initialURL, recordHistory: false)
+            let cancelledGeneration = generation
+            navigate("mantle://fixture/javascript/index.html", recordHistory: false)
+            let fixtureGeneration = generation
+            let fixtureReady = await waitChecklist(attempts: 200) {
+                self.generation == fixtureGeneration && self.renderedGeneration == fixtureGeneration
+                    && self.engineGeneration != initialRealm
+                    && self.canvas.scene?.url == "mantle://fixture/javascript/index.html"
+                    && self.canvas.scene?.items.contains(where: { $0.text == "Count: 0" }) == true
+            }
+            guard !selfTestFinished else { return }
+            check("html5test_navigation_cancels_reload", fixtureReady && fixtureGeneration > cancelledGeneration,
+                  "Cancelled generation \(cancelledGeneration); fixture generation \(fixtureGeneration); native realm \(initialRealm)→\(engineGeneration)")
+            if fixtureReady, let button = canvas.scene?.items.first(where: { $0.kind == "button" && $0.text == "Add one" }) {
+                activate(button)
+                let callback = await waitChecklist {
+                    self.generation == fixtureGeneration && self.canvas.scene?.items.contains(where: { $0.text == "Count: 1" }) == true
+                }
+                guard !selfTestFinished else { return }
+                check("html5test_fresh_fixture_callback", callback, "New document callback advances its own Count0→Count1 state")
+            } else { check("html5test_fresh_fixture_callback", false, "Fresh JS fixture or button did not become ready") }
+            if fixtureReady, let checkbox = canvas.scene?.items.first(where: { $0.kind == "checkbox" && !$0.checked }) {
+                activate(checkbox)
+                let hidden = await waitChecklist {
+                    guard let items = self.canvas.scene?.items else { return false }
+                    return items.contains { $0.id == checkbox.id && $0.checked }
+                        && !items.contains { $0.text == "Implemented feature" }
+                        && items.contains { $0.text == "Missing feature" }
+                }
+                check("html5test_fixture_filter_hides_supported", hidden, "Independent fixture proves a known supported class row hides while a missing class row remains")
+            } else { check("html5test_fixture_filter_hides_supported", false, "Fresh fixture checkbox unavailable") }
+            guard !selfTestFinished else { return }
+            let fixtureRealm = engineGeneration
+            navigate(initialURL, recordHistory: false)
+            let reloadedGeneration = generation
+            let reloaded = await waitChecklist(attempts: 900) {
+                self.generation == reloadedGeneration && self.renderedGeneration == reloadedGeneration
+                    && self.engineGeneration != initialRealm && self.engineGeneration != fixtureRealm
+                    && self.canvas.scene?.url == initialURL && self.checklistScore() != nil
+                    && categories.allSatisfy { category in
+                        self.checklistItems("category-" + category.0).contains { $0.kind == "text" && $0.text.caseInsensitiveCompare(category.1) == .orderedSame }
+                    }
+            }
+            guard !selfTestFinished else { return }
+            let reloadFailures = resourceEvidence.filter { $0["kind"] as? String != "image" && $0["error"] != nil }
+            check("html5test_reload_fresh_realm", reloaded && reloadFailures.isEmpty && canvas.lastError == nil,
+                  "Native realms \(initialRealm)→\(fixtureRealm)→\(engineGeneration); score=\(checklistScore() ?? []); required resource failures=\(reloadFailures); " + runtimeDiagnostics.joined(separator: "; "))
+        } else {
+            for name in ["html5test_navigation_cancels_reload", "html5test_fresh_fixture_callback", "html5test_fixture_filter_hides_supported", "html5test_reload_fresh_realm"] {
+                check(name, false, "Blocked by the bounded checklist deadline")
+            }
+        }
+
         finishSelfTests()
     }
     private var gpuSubmissions: UInt64 {
@@ -658,14 +1289,17 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             "passed": tests.allSatisfy { ($0["passed"] as? Bool) == true },
             "firstGpuSubmissionMs": firstPaintMilliseconds ?? -1,
             "readyGpuSubmissionMs": readyPaintMilliseconds ?? -1,
-            "frameCalls": frameCount, "gpu": canvas.statistics, "spatial": spatialStatistics,
+            "frameCalls": frameCount, "resources": resourceEvidence, "javascript": javascriptStatistics, "gpu": canvas.statistics, "spatial": spatialStatistics,
             "physicalTouchVerified": false, "textInputParityVerified": false,
             "physicalDeviceExecutionVerified": !isSimulator && tests.allSatisfy { ($0["passed"] as? Bool) == true }, "worldwideDistributionVerified": false,
             "startupMeasurement": "App delegate entry to GPU submission, excluding dynamic loader; not physical display presentation",
             "capture": "GPU viewport readback", "runtime": "Document-owned Rustscript VM",
             "screenScale": view.window?.windowScene?.screen.scale ?? traitCollection.displayScale,
+            "screenMaximumFramesPerSecond": view.window?.screen.maximumFramesPerSecond ?? 0,
             "systemVersion": UIDevice.current.systemVersion,
             "status": status.text ?? "",
+            "pageTexts": canvas.scene?.items.map(\.text).filter { !$0.isEmpty } ?? [],
+            "runtimeDiagnostics": runtimeDiagnostics,
         ]
         do {
             try FileManager.default.createDirectory(at: reportDirectory, withIntermediateDirectories: true)

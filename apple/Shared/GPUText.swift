@@ -465,7 +465,7 @@ final class GPUTextCache {
         return checks
     }
 
-    /// GPU-only stress replay of eleven seeded stops at 100 updates/second.
+    /// GPU-only stress replay of eleven seeded stops at the shared 240 Hz clock.
     /// Simulated timestamps keep this reproducible without sleeping. The browser
     /// fixture independently verifies the real CSS/Rustscript clock integration.
     static func runGradientStressChecks(renderer: GPURenderer) -> [[String: Any]] {
@@ -503,8 +503,9 @@ final class GPUTextCache {
             let totalStart = ProcessInfo.processInfo.systemUptime
             do {
                 for index in 0..<count {
-                    let seconds = index < 4 ? [0.0,0.0099,0.01,0.0101][index] : Double(index - 2) * 0.01 + 0.0001
-                    let tick = UInt32(floor(seconds * 100)); ticks.insert(tick)
+                    let interval = spatialAnimationTickInterval
+                    let seconds = index < 4 ? [0, interval * 0.999, interval, interval * 1.001][index] : (Double(index - 2) + 0.01) * interval
+                    let tick = UInt32(floor(seconds * spatialAnimationUpdatesPerSecond)); ticks.insert(tick)
                     temporalBoundaries = temporalBoundaries && tick == UInt32(index < 4 ? index / 2 : index - 2)
                     let stops = (0...10).map { 100 + 800 * random(seed: 7,tick: tick,stop: UInt32($0)) }
                     let started = ProcessInfo.processInfo.systemUptime
@@ -548,8 +549,8 @@ final class GPUTextCache {
                 let intervalsStable = captures[0] == captures[1] && captures[2] == captures[3]
                 checks.append(["name": "spatial_gradient_stress_\(Int(scale))x", "passed": stable && bounded && allVectors && pixelsChanged && intervalsStable && axesPreloaded
                     && referencePoints.count == 26 && temporalBoundaries && ticks.count == count - 2,
-                    "frames": count,"stops": 11,"updatesPerSecond": 100,"distinctTicks": ticks.count,
-                    "tenMillisecondTickBoundaries": temporalBoundaries,
+                    "frames": count,"stops": 11,"updatesPerSecond": spatialAnimationUpdatesPerSecond,"distinctTicks": ticks.count,
+                    "tickIntervalSeconds": spatialAnimationTickInterval, "tickBoundariesCorrect": temporalBoundaries,
                     "glyphSamplesPerFrame": referencePoints.count,"drawCommands": totalDrawCommands,
                     "referenceGeometryAndCaretStable": stable,"pixelsChangeAtBoundary": pixelsChanged,"pixelsStableWithinInterval": intervalsStable,
                     "variationAxesPreloadedBeforeGPUFrames": axesPreloaded,
@@ -575,6 +576,11 @@ final class GPUTextCache {
         sampledClusters = 0; nonvariableGlyphs = 0; nonvariableFonts.removeAll(keepingCapacity: true)
         backingScale = scale
         frame &+= 1
+    }
+
+    /// Read existing frame timers without constructing the statistics dictionary.
+    var frameWorkMilliseconds: (fontVariation: Double, outlineFlatten: Double, outlineUpload: Double) {
+        (fontVariationMs, outlineFlattenMs, outlineUploadMs)
     }
 
     /// Flush once after all text commands have been appended, before submission.

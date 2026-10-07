@@ -42,4 +42,4 @@ p { margin: 8px 0; }
   });
 }
 .caption { color: #51796d; font-size: 13px; }
-a { color: #176653; }
+a { display: block; color: #176653; }

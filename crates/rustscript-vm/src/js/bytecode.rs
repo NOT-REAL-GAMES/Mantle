@@ -1,0 +1,522 @@
+use super::{JsError, JsLocation, JsValue};
+
+#[derive(Clone, Debug)]
+pub struct JsProgram {
+    pub source_url: String,
+    pub functions: Vec<JsFunction>,
+    pub entry: u32,
+}
+#[derive(Clone, Debug)]
+pub struct JsLexicalBinding {
+    pub name: String,
+    pub mutable: bool,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JsClassMethodKind {
+    Method,
+    Getter,
+    Setter,
+}
+#[derive(Clone, Debug)]
+pub struct JsFunction {
+    pub name: String,
+    pub params: Vec<String>,
+    pub locals: Vec<String>,
+    pub lexicals: Vec<JsLexicalBinding>,
+    pub arrow: bool,
+    pub code: Vec<JsInstruction>,
+    pub register_count: u16,
+    pub strict: bool,
+    /// Empty, or one original source position per instruction.
+    pub locations: Vec<JsLocation>,
+}
+#[derive(Clone, Debug)]
+pub enum JsConstant {
+    Undefined,
+    Null,
+    Boolean(bool),
+    Number(f64),
+    String(Vec<u16>),
+}
+impl From<JsConstant> for JsValue {
+    fn from(value: JsConstant) -> Self {
+        match value {
+            JsConstant::Undefined => Self::Undefined,
+            JsConstant::Null => Self::Null,
+            JsConstant::Boolean(v) => Self::Boolean(v),
+            JsConstant::Number(v) => Self::Number(v),
+            JsConstant::String(v) => Self::String(v.into()),
+        }
+    }
+}
+#[derive(Clone, Copy, Debug)]
+pub enum JsUnaryOp {
+    Not,
+    Negate,
+    Plus,
+    BitNot,
+    TypeOf,
+    Void,
+}
+#[derive(Clone, Copy, Debug)]
+pub enum JsBinaryOp {
+    Add,
+    Subtract,
+    Multiply,
+    Divide,
+    Remainder,
+    Exponent,
+    Equal,
+    NotEqual,
+    StrictEqual,
+    StrictNotEqual,
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+    BitAnd,
+    BitOr,
+    BitXor,
+    LeftShift,
+    RightShift,
+    UnsignedRightShift,
+    In,
+    InstanceOf,
+}
+#[derive(Clone, Debug)]
+pub enum JsInstruction {
+    Constant {
+        dst: u16,
+        value: JsConstant,
+    },
+    RegExp {
+        dst: u16,
+        source: Vec<u16>,
+        flags: Vec<u16>,
+    },
+    Move {
+        dst: u16,
+        src: u16,
+    },
+    GetName {
+        dst: u16,
+        name: String,
+    },
+    TypeOfName {
+        dst: u16,
+        name: String,
+    },
+    SetName {
+        name: String,
+        src: u16,
+    },
+    InitializeName {
+        name: String,
+        src: u16,
+    },
+    /// Returns whether Annex B may create/update this optional outer var.
+    DeclareAnnexB {
+        dst: u16,
+        name: String,
+    },
+    /// Copies a block binding to its variable environment, bypassing shadowing.
+    SetAnnexB {
+        name: String,
+        src: u16,
+        enabled: u16,
+    },
+    EnterLexicalScope {
+        bindings: Vec<JsLexicalBinding>,
+    },
+    CloneScope {
+        names: Vec<String>,
+    },
+    DeclareName {
+        name: String,
+    },
+    This {
+        dst: u16,
+    },
+    NewTarget {
+        dst: u16,
+    },
+    Class {
+        dst: u16,
+        constructor: u32,
+        name: String,
+        superclass: Option<u16>,
+    },
+    ClassMethod {
+        class: u16,
+        key: u16,
+        function: u32,
+        kind: JsClassMethodKind,
+        is_static: bool,
+    },
+    SuperGet {
+        dst: u16,
+        base: u16,
+        receiver: u16,
+        key: u16,
+    },
+    SuperSet {
+        base: u16,
+        receiver: u16,
+        key: u16,
+        value: u16,
+    },
+    SuperReference {
+        base: u16,
+        receiver: u16,
+    },
+    SuperConstructor {
+        dst: u16,
+    },
+    SuperCall {
+        dst: u16,
+        callee: u16,
+        args: Vec<u16>,
+    },
+    ForwardSuper {
+        dst: u16,
+    },
+    PrimitiveToString {
+        dst: u16,
+        value: u16,
+    },
+    PrimitiveHint {
+        dst: u16,
+        value: u16,
+        hint: u16,
+    },
+    ThrowTypeError {
+        message: String,
+    },
+    EnterScope {
+        names: Vec<String>,
+    },
+    ExitScope,
+    Object {
+        dst: u16,
+    },
+    Array {
+        dst: u16,
+        items: Vec<Option<u16>>,
+    },
+    Closure {
+        dst: u16,
+        function: u32,
+    },
+    NamedClosure {
+        dst: u16,
+        function: u32,
+        name: String,
+    },
+    DefineAccessor {
+        object: u16,
+        key: u16,
+        getter: Option<u16>,
+        setter: Option<u16>,
+    },
+    DefineDataProperty {
+        object: u16,
+        key: u16,
+        value: u16,
+    },
+    GetProperty {
+        dst: u16,
+        object: u16,
+        key: u16,
+    },
+    SetProperty {
+        object: u16,
+        key: u16,
+        value: u16,
+    },
+    DeleteProperty {
+        dst: u16,
+        object: u16,
+        key: u16,
+    },
+    Unary {
+        dst: u16,
+        op: JsUnaryOp,
+        value: u16,
+    },
+    Binary {
+        dst: u16,
+        op: JsBinaryOp,
+        left: u16,
+        right: u16,
+    },
+    Jump {
+        target: usize,
+    },
+    /// A source-level break/continue. Crossed finally handlers execute before
+    /// the destination's handler and lexical scope depths are restored.
+    AbruptJump {
+        target: usize,
+        handler_depth: u16,
+        scope_depth: u16,
+    },
+    JumpIfFalse {
+        condition: u16,
+        target: usize,
+    },
+    Call {
+        dst: u16,
+        callee: u16,
+        this: u16,
+        args: Vec<u16>,
+    },
+    Construct {
+        dst: u16,
+        callee: u16,
+        args: Vec<u16>,
+    },
+    DirectEval {
+        dst: u16,
+        callee: u16,
+        args: Vec<u16>,
+    },
+    Return {
+        value: u16,
+    },
+    Throw {
+        value: u16,
+    },
+    PushCatch {
+        target: usize,
+        register: u16,
+    },
+    PopCatch,
+    PushFinally {
+        target: usize,
+    },
+    RunFinally {
+        resume: usize,
+    },
+    EndFinally,
+    ForInKeys {
+        dst: u16,
+        object: u16,
+    },
+}
+
+/// Reject malformed control flow and register references before execution.
+/// Values are dynamically typed, but bytecode structure remains verified.
+pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
+    let fail = |message: &str| JsError::Verification(message.to_owned());
+    if program.functions.is_empty()
+        || program.functions.len() > 1024
+        || program.entry as usize >= program.functions.len()
+    {
+        return Err(fail("invalid function table"));
+    }
+    let mut total = 0usize;
+    for function in &program.functions {
+        total = total.saturating_add(function.code.len());
+        if total > 100_000 || function.register_count == 0 || function.code.is_empty() {
+            return Err(fail("instruction/register limit or empty function"));
+        }
+        if !function.locations.is_empty() && function.locations.len() != function.code.len() {
+            return Err(fail("source locations do not match instructions"));
+        }
+        let mut lexical_names = std::collections::BTreeSet::new();
+        for binding in &function.lexicals {
+            if !lexical_names.insert(&binding.name)
+                || function.locals.contains(&binding.name)
+                || function.params.contains(&binding.name)
+            {
+                return Err(fail("duplicate lexical declaration"));
+            }
+        }
+        for instruction in &function.code {
+            let mut registers = Vec::new();
+            match instruction {
+                JsInstruction::RegExp { dst, source, flags } => {
+                    registers.push(*dst);
+                    super::validate_regex_literal(source, flags).map_err(|error| {
+                        if error.resource {
+                            JsError::Resource(error.message)
+                        } else {
+                            fail(&error.to_string())
+                        }
+                    })?;
+                }
+                JsInstruction::Constant { dst, .. }
+                | JsInstruction::GetName { dst, .. }
+                | JsInstruction::TypeOfName { dst, .. }
+                | JsInstruction::This { dst }
+                | JsInstruction::NewTarget { dst }
+                | JsInstruction::SuperConstructor { dst }
+                | JsInstruction::ForwardSuper { dst }
+                | JsInstruction::Object { dst } => registers.push(*dst),
+                JsInstruction::Class {
+                    dst,
+                    constructor,
+                    superclass,
+                    ..
+                } => {
+                    registers.push(*dst);
+                    registers.extend(superclass);
+                    let Some(function) = program.functions.get(*constructor as usize) else {
+                        return Err(fail("class constructor outside function table"));
+                    };
+                    if !function.strict || function.arrow {
+                        return Err(fail("class constructor must be a strict ordinary function"));
+                    }
+                }
+                JsInstruction::ClassMethod {
+                    class,
+                    key,
+                    function,
+                    ..
+                } => {
+                    registers.extend([*class, *key]);
+                    let Some(function) = program.functions.get(*function as usize) else {
+                        return Err(fail("class method outside function table"));
+                    };
+                    if !function.strict || function.arrow {
+                        return Err(fail("class method must be a strict ordinary function"));
+                    }
+                }
+                JsInstruction::SuperReference { base, receiver } => {
+                    registers.extend([*base, *receiver])
+                }
+                JsInstruction::SuperGet {
+                    dst,
+                    base,
+                    receiver,
+                    key,
+                } => registers.extend([*dst, *base, *receiver, *key]),
+                JsInstruction::SuperSet {
+                    base,
+                    receiver,
+                    key,
+                    value,
+                } => registers.extend([*base, *receiver, *key, *value]),
+                JsInstruction::SuperCall { dst, callee, args } => {
+                    registers.extend([*dst, *callee]);
+                    registers.extend(args);
+                }
+                JsInstruction::Move { dst, src }
+                | JsInstruction::PrimitiveToString { dst, value: src } => {
+                    registers.extend([*dst, *src])
+                }
+                JsInstruction::DeclareAnnexB { dst, .. } => {
+                    if function.strict {
+                        return Err(fail("Annex B instruction in strict code"));
+                    }
+                    registers.push(*dst);
+                }
+                JsInstruction::SetAnnexB { src, enabled, .. } => {
+                    if function.strict {
+                        return Err(fail("Annex B instruction in strict code"));
+                    }
+                    registers.extend([*src, *enabled]);
+                }
+                JsInstruction::SetName { src, .. }
+                | JsInstruction::InitializeName { src, .. }
+                | JsInstruction::Return { value: src }
+                | JsInstruction::Throw { value: src } => registers.push(*src),
+                JsInstruction::DeclareName { .. }
+                | JsInstruction::ThrowTypeError { .. }
+                | JsInstruction::PopCatch
+                | JsInstruction::EndFinally
+                | JsInstruction::EnterScope { .. }
+                | JsInstruction::EnterLexicalScope { .. }
+                | JsInstruction::CloneScope { .. }
+                | JsInstruction::ExitScope => {}
+                JsInstruction::Array { dst, items } => {
+                    registers.push(*dst);
+                    registers.extend(items.iter().flatten());
+                }
+                JsInstruction::Closure { dst, function }
+                | JsInstruction::NamedClosure { dst, function, .. } => {
+                    registers.push(*dst);
+                    if *function as usize >= program.functions.len() {
+                        return Err(fail("closure function out of range"));
+                    }
+                }
+                JsInstruction::GetProperty { dst, object, key }
+                | JsInstruction::DeleteProperty { dst, object, key } => {
+                    registers.extend([*dst, *object, *key])
+                }
+                JsInstruction::PrimitiveHint { dst, value, hint } => {
+                    registers.extend([*dst, *value, *hint])
+                }
+                JsInstruction::DefineAccessor {
+                    object,
+                    key,
+                    getter,
+                    setter,
+                } => {
+                    registers.extend([*object, *key]);
+                    registers.extend(getter);
+                    registers.extend(setter);
+                }
+                JsInstruction::SetProperty { object, key, value }
+                | JsInstruction::DefineDataProperty { object, key, value } => {
+                    registers.extend([*object, *key, *value])
+                }
+                JsInstruction::Unary { dst, value, .. } => registers.extend([*dst, *value]),
+                JsInstruction::Binary {
+                    dst, left, right, ..
+                } => registers.extend([*dst, *left, *right]),
+                JsInstruction::Jump { target } => {
+                    if *target >= function.code.len() {
+                        return Err(fail("jump outside function"));
+                    }
+                }
+                JsInstruction::AbruptJump {
+                    target,
+                    handler_depth,
+                    scope_depth,
+                } => {
+                    if *target >= function.code.len() || *handler_depth > 256 || *scope_depth > 256
+                    {
+                        return Err(fail("invalid abrupt jump destination/depth"));
+                    }
+                }
+                JsInstruction::PushFinally { target }
+                | JsInstruction::RunFinally { resume: target } => {
+                    if *target >= function.code.len() {
+                        return Err(fail("finally destination outside function"));
+                    }
+                }
+                JsInstruction::JumpIfFalse { condition, target } => {
+                    registers.push(*condition);
+                    if *target >= function.code.len() {
+                        return Err(fail("jump outside function"));
+                    }
+                }
+                JsInstruction::Call {
+                    dst,
+                    callee,
+                    this,
+                    args,
+                } => {
+                    registers.extend([*dst, *callee, *this]);
+                    registers.extend(args);
+                }
+                JsInstruction::Construct { dst, callee, args }
+                | JsInstruction::DirectEval { dst, callee, args } => {
+                    registers.extend([*dst, *callee]);
+                    registers.extend(args);
+                }
+                JsInstruction::PushCatch { target, register } => {
+                    registers.push(*register);
+                    if *target >= function.code.len() {
+                        return Err(fail("catch outside function"));
+                    }
+                }
+                JsInstruction::ForInKeys { dst, object } => registers.extend([*dst, *object]),
+            }
+            if registers.iter().any(|r| *r >= function.register_count) {
+                return Err(fail("register out of range"));
+            }
+        }
+    }
+    Ok(())
+}

@@ -1,0 +1,513 @@
+//! JavaScript frontend for Mantle's document-owned compatibility lane.
+//! No JavaScript execution engine is embedded by this crate.
+mod lower;
+
+use oxc_allocator::{Allocator, mantle_guard};
+use oxc_ast_visit::Visit;
+use oxc_parser::Parser;
+use oxc_semantic::SemanticBuilder;
+use oxc_span::{SourceType, Span};
+use rustscript_vm::js::{JsActiveClock, JsProgram};
+use std::time::Duration;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DiagnosticKind {
+    Syntax,
+    Unsupported,
+    Resource,
+    Internal,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diagnostic {
+    pub kind: DiagnosticKind,
+    pub source_url: String,
+    pub start: u32,
+    pub end: u32,
+    pub message: String,
+}
+impl std::fmt::Display for Diagnostic {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}:{}..{}: {}",
+            self.source_url, self.start, self.end, self.message
+        )
+    }
+}
+impl std::error::Error for Diagnostic {}
+
+/// Source provenance is retained by embedders; both cases use the same guarded
+/// parser, AST, lowering and allocation quotas.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceTrust {
+    TrustedFixture,
+    UntrustedDocument,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct CompileLimits {
+    pub source_bytes: usize,
+    pub functions: usize,
+    pub instructions: usize,
+    pub registers_per_function: usize,
+    pub lowering_depth: usize,
+    pub parser_depth: usize,
+    pub tokens: usize,
+    pub parser_calls: usize,
+    pub arena_bytes: usize,
+    pub ast_nodes: usize,
+}
+impl Default for CompileLimits {
+    fn default() -> Self {
+        Self {
+            source_bytes: 1024 * 1024,
+            functions: 1024,
+            instructions: 100_000,
+            registers_per_function: 20_000,
+            lowering_depth: 128,
+            parser_depth: 512,
+            tokens: 200_000,
+            parser_calls: 1_000_000,
+            arena_bytes: 32 * 1024 * 1024,
+            ast_nodes: 200_000,
+        }
+    }
+}
+
+/// Grammar goal for compilation-only profiling. This does not execute code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompileGoal {
+    Script,
+    Module,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CompilePhase {
+    Source,
+    Worker,
+    Parser,
+    AstGuard,
+    Semantic,
+    Lowering,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AstProfile {
+    pub nodes: usize,
+    pub peak_depth: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PhaseProfile {
+    pub phase: CompilePhase,
+    pub completed: bool,
+    pub active_time: Duration,
+    /// Cumulative quota accounting at this phase boundary. Arena accounting
+    /// includes semantic analysis/lowering, not only parser allocations.
+    pub counters: mantle_guard::Counters,
+}
+
+#[derive(Debug)]
+pub struct CompileProfile {
+    pub site_table_sha256: &'static str,
+    pub metering_policy: &'static str,
+    pub metering_policy_sha256: &'static str,
+    pub guarded_sites: &'static [bool],
+    pub goal: CompileGoal,
+    pub source_bytes: usize,
+    pub completed: bool,
+    pub worker_active_time: Duration,
+    pub uses_thread_cpu: bool,
+    pub phases: Vec<PhaseProfile>,
+    pub ast: AstProfile,
+    pub parser: Option<Box<mantle_guard::Profile>>,
+}
+impl CompileProfile {
+    fn new(goal: CompileGoal, source_bytes: usize) -> Self {
+        Self {
+            site_table_sha256: mantle_guard::SITE_TABLE_SHA256,
+            metering_policy: mantle_guard::METERING_POLICY,
+            metering_policy_sha256: mantle_guard::METERING_POLICY_SHA256,
+            guarded_sites: &mantle_guard::SITE_GUARDED,
+            goal,
+            source_bytes,
+            completed: false,
+            worker_active_time: Duration::ZERO,
+            uses_thread_cpu: false,
+            phases: Vec::with_capacity(4),
+            ast: AstProfile::default(),
+            parser: None,
+        }
+    }
+}
+/// IDs refer to this exact generated table. Compare the hash before comparing
+/// histograms from different dependency patches.
+pub fn parser_profile_sites() -> &'static [&'static str] {
+    &mantle_guard::SITES
+}
+pub fn parser_profile_site_table_sha256() -> &'static str {
+    mantle_guard::SITE_TABLE_SHA256
+}
+/// A false entry means the audited constant getter has no quota/profiling
+/// hook. Its histogram slot is preserved and zero means unmetered, not unused.
+pub fn parser_profile_site_guarded() -> &'static [bool] {
+    &mantle_guard::SITE_GUARDED
+}
+pub fn parser_profile_metering_policy() -> (&'static str, &'static str) {
+    (
+        mantle_guard::METERING_POLICY,
+        mantle_guard::METERING_POLICY_SHA256,
+    )
+}
+
+/// Opt-in, bounded diagnostics. The same limits and rejection boundaries are
+/// used by normal compilation; neither profiling nor provenance bypasses them.
+pub fn compile_profiled(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+    goal: CompileGoal,
+    limits: CompileLimits,
+) -> (Result<JsProgram, Diagnostic>, CompileProfile) {
+    let source_type = match goal {
+        CompileGoal::Script => SourceType::cjs(),
+        CompileGoal::Module => SourceType::mjs(),
+    };
+    let (result, _, profile) = compile_goal(source_url, source, trust, limits, source_type, true);
+    (result, profile.expect("profiling was requested"))
+}
+
+pub fn compile(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+) -> Result<JsProgram, Diagnostic> {
+    compile_measured(source_url, source, trust).0
+}
+
+/// Parse a module goal through the same bounded frontend. Module code is always
+/// strict and must be installed with `JsRuntime::install_module`, never as a
+/// classic script. Unsupported linking syntax remains an explicit diagnostic.
+pub fn compile_module(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+) -> Result<JsProgram, Diagnostic> {
+    compile_module_measured(source_url, source, trust).0
+}
+
+pub fn compile_module_measured(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+) -> (Result<JsProgram, Diagnostic>, Duration) {
+    compile_goal_measured(
+        source_url,
+        source,
+        trust,
+        CompileLimits::default(),
+        SourceType::mjs(),
+    )
+}
+
+/// Reports the compiler worker's active time, including rejected source. Hosts
+/// add this to the originating activation because waiting on a worker does not
+/// consume the VM thread's CPU clock.
+pub fn compile_measured(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+) -> (Result<JsProgram, Diagnostic>, Duration) {
+    compile_with_limits_measured(source_url, source, trust, CompileLimits::default())
+}
+
+pub fn compile_with_limits(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+    limits: CompileLimits,
+) -> Result<JsProgram, Diagnostic> {
+    compile_with_limits_measured(source_url, source, trust, limits).0
+}
+
+pub fn compile_with_limits_measured(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+    limits: CompileLimits,
+) -> (Result<JsProgram, Diagnostic>, Duration) {
+    compile_goal_measured(source_url, source, trust, limits, SourceType::cjs())
+}
+
+fn compile_goal_measured(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+    limits: CompileLimits,
+    source_type: SourceType,
+) -> (Result<JsProgram, Diagnostic>, Duration) {
+    let (result, active, _) = compile_goal(source_url, source, trust, limits, source_type, false);
+    (result, active)
+}
+
+fn compile_goal(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+    limits: CompileLimits,
+    source_type: SourceType,
+    profiling: bool,
+) -> (
+    Result<JsProgram, Diagnostic>,
+    Duration,
+    Option<CompileProfile>,
+) {
+    let goal = if source_type.is_module() {
+        CompileGoal::Module
+    } else {
+        CompileGoal::Script
+    };
+    let empty_profile = || profiling.then(|| CompileProfile::new(goal, source.len()));
+    let fail = |message: String| Diagnostic {
+        kind: DiagnosticKind::Internal,
+        source_url: source_url.into(),
+        start: 0,
+        end: 0,
+        message,
+    };
+    let failed_profile = |phase| {
+        let mut profile = empty_profile();
+        if let Some(profile) = &mut profile {
+            profile.phases.push(PhaseProfile {
+                phase,
+                completed: false,
+                active_time: Duration::ZERO,
+                counters: mantle_guard::Counters::default(),
+            });
+        }
+        profile
+    };
+    if source.len() > limits.source_bytes {
+        return (
+            Err(diagnostic(
+                source_url,
+                Span::default(),
+                "JavaScript source byte limit exceeded",
+            )),
+            Duration::ZERO,
+            failed_profile(CompilePhase::Source),
+        );
+    }
+    let _ = trust; // Trusted fixtures never bypass quotas.
+    std::thread::scope(|scope| {
+        let worker = match std::thread::Builder::new()
+            .name("mantle-js-compiler".into())
+            .stack_size(8 * 1024 * 1024)
+            .spawn_scoped(scope, || {
+                let clock = JsActiveClock::start();
+                let mut profile = empty_profile();
+                let result =
+                    compile_inner(source_url, source, limits, source_type, profile.as_mut());
+                let active = clock.elapsed();
+                if let Some(profile) = &mut profile {
+                    profile.worker_active_time = active;
+                    profile.uses_thread_cpu = clock.uses_thread_cpu();
+                    profile.completed = result.is_ok();
+                }
+                (result, active, profile)
+            }) {
+            Ok(worker) => worker,
+            Err(error) => {
+                return (
+                    Err(fail(format!("JavaScript compiler worker: {error}"))),
+                    Duration::ZERO,
+                    failed_profile(CompilePhase::Worker),
+                );
+            }
+        };
+        worker.join().unwrap_or_else(|_| {
+            (
+                Err(fail("JavaScript compiler worker failed".into())),
+                Duration::ZERO,
+                failed_profile(CompilePhase::Worker),
+            )
+        })
+    })
+}
+
+struct PhaseTracker {
+    phase: CompilePhase,
+    clock: Option<JsActiveClock>,
+}
+impl PhaseTracker {
+    fn new(profiling: bool) -> Self {
+        Self {
+            phase: CompilePhase::Parser,
+            clock: profiling.then(JsActiveClock::start),
+        }
+    }
+    fn finish(&mut self, profile: &mut Option<&mut CompileProfile>, completed: bool) {
+        if let (Some(clock), Some(profile)) = (self.clock.take(), profile.as_deref_mut()) {
+            profile.phases.push(PhaseProfile {
+                phase: self.phase,
+                completed,
+                active_time: clock.elapsed(),
+                counters: mantle_guard::counters(),
+            });
+        }
+    }
+    fn next(&mut self, profile: &mut Option<&mut CompileProfile>, phase: CompilePhase) {
+        self.finish(profile, true);
+        self.phase = phase;
+        self.clock = profile.as_ref().map(|_| JsActiveClock::start());
+    }
+}
+
+fn compile_inner(
+    source_url: &str,
+    source: &str,
+    limits: CompileLimits,
+    source_type: SourceType,
+    mut profile: Option<&mut CompileProfile>,
+) -> Result<JsProgram, Diagnostic> {
+    let quota = mantle_guard::Scope::with_profile(
+        mantle_guard::Limits {
+            depth: limits.parser_depth,
+            tokens: limits.tokens,
+            calls: limits.parser_calls,
+            arena_bytes: limits.arena_bytes,
+        },
+        profile.is_some(),
+    );
+    let mut phase = PhaseTracker::new(profile.is_some());
+    let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let allocator = Allocator::default();
+        // default-features=false excludes Oxc's separate regex parser from
+        // this build. The compatibility lane uses its own bounded parser.
+        let parsed = Parser::new(&allocator, source, source_type).parse();
+        if parsed.fatal_error || !parsed.diagnostics.is_empty() {
+            let error = parsed.diagnostics.first();
+            let span = error
+                .and_then(|e| e.labels.first())
+                .map_or(Span::default(), |s| s.span());
+            let message = error.map_or_else(
+                || "fatal parser error".into(),
+                |e| e.message.chars().take(1024).collect::<String>(),
+            );
+            let mut error = diagnostic(
+                source_url,
+                span,
+                format!("JavaScript parse error: {message}"),
+            );
+            error.kind = DiagnosticKind::Syntax;
+            return Err(error);
+        }
+        phase.next(&mut profile, CompilePhase::AstGuard);
+        struct AstGuard<'p> {
+            profile: Option<&'p mut AstProfile>,
+            depth: usize,
+            nodes: usize,
+            depth_limit: usize,
+            node_limit: usize,
+        }
+        impl<'a> Visit<'a> for AstGuard<'_> {
+            fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+                if self.depth >= self.depth_limit {
+                    mantle_guard::fail("JavaScript AST depth limit exceeded");
+                }
+                if self.nodes >= self.node_limit {
+                    mantle_guard::fail("JavaScript AST node limit exceeded");
+                }
+                self.depth += 1;
+                self.nodes += 1;
+                if let Some(profile) = &mut self.profile {
+                    profile.nodes = self.nodes;
+                    profile.peak_depth = profile.peak_depth.max(self.depth);
+                }
+            }
+            fn leave_node(&mut self, _: oxc_ast::AstKind<'a>) {
+                self.depth -= 1;
+            }
+        }
+        AstGuard {
+            profile: profile.as_deref_mut().map(|profile| &mut profile.ast),
+            depth: 0,
+            nodes: 0,
+            depth_limit: limits.lowering_depth,
+            node_limit: limits.ast_nodes,
+        }
+        .visit_program(&parsed.program);
+        phase.next(&mut profile, CompilePhase::Semantic);
+        let semantic = SemanticBuilder::new_compiler().build(&parsed.program);
+        if let Some(error) = semantic.diagnostics.first() {
+            let span = error.labels.first().map_or(Span::default(), |s| s.span());
+            let message: String = error.message.chars().take(1024).collect();
+            let mut error = diagnostic(
+                source_url,
+                span,
+                format!("JavaScript scope error: {message}"),
+            );
+            error.kind = DiagnosticKind::Syntax;
+            return Err(error);
+        }
+        phase.next(&mut profile, CompilePhase::Lowering);
+        lower::compile(source_url, source, &parsed.program, limits)
+    }));
+    let result = match attempt {
+        Ok(result) => result,
+        Err(payload) => {
+            if let Some(quota) = payload.downcast_ref::<mantle_guard::Exceeded>() {
+                Err(diagnostic(source_url, Span::default(), quota.0))
+            } else {
+                Err(Diagnostic {
+                    kind: DiagnosticKind::Internal,
+                    source_url: source_url.into(),
+                    start: 0,
+                    end: 0,
+                    message: "JavaScript compiler internal failure".into(),
+                })
+            }
+        }
+    };
+    phase.finish(&mut profile, result.is_ok());
+    if let Some(profile) = profile {
+        profile.parser = quota.take_profile();
+    }
+    result
+}
+
+pub(crate) fn diagnostic(url: &str, span: Span, message: impl Into<String>) -> Diagnostic {
+    let message = message.into();
+    Diagnostic {
+        kind: if message.contains("limit exceeded") {
+            DiagnosticKind::Resource
+        } else {
+            DiagnosticKind::Unsupported
+        },
+        source_url: url.into(),
+        start: span.start,
+        end: span.end,
+        message,
+    }
+}
+
+/// Decode Oxc's reversible lone-surrogate representation into JS code units.
+pub(crate) fn string_units(value: &str, lone_surrogates: bool) -> Vec<u16> {
+    if !lone_surrogates {
+        return value.encode_utf16().collect();
+    }
+    let mut result = Vec::new();
+    let mut chars = value.chars();
+    while let Some(ch) = chars.next() {
+        if ch == '\u{fffd}' {
+            let escaped: String = chars.by_ref().take(4).collect();
+            // The parser owns this encoding; source cannot inject malformed
+            // sequences when the lone_surrogates flag is set.
+            result.push(u16::from_str_radix(&escaped, 16).expect("Oxc surrogate escape"));
+        } else {
+            result.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
+        }
+    }
+    result
+}

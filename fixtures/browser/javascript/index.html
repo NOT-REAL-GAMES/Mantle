@@ -1,0 +1,8 @@
+<!doctype html><html><head><meta charset="utf-8"><title>Mantle · JavaScript bridge</title><link rel="stylesheet" href="../counter/style.css"></head>
+<body><main><p>MANTLE / JAVASCRIPT → RUSTSCRIPT</p><h1>One VM. Two frontends.</h1>
+<section><p id="result">Waiting for translated JavaScript</p><button id="add">Add one</button></section>
+<section><input id="filter" type="checkbox"><label for="filter">Show missing features</label>
+<div class="results"><p class="supported">Implemented feature</p><p class="missing">Missing feature</p></div></section>
+<style>#filter:checked ~ .results .supported { display:none } table {width:100%} td,th {padding:8px}</style>
+<table><thead><tr><th>Feature</th><th>Status</th></tr></thead><tbody><tr><td>Translated button callback</td><td id="status">Ready</td></tr><tr><td>Checkbox and sibling selector</td><td>Available</td></tr></tbody></table>
+<script src="main.js"></script></main></body></html>

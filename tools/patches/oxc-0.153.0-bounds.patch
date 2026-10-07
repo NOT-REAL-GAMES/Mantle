@@ -1,0 +1,4977 @@
+--- a/vendor/oxc-parser/src/cursor.rs
++++ b/vendor/oxc-parser/src/cursor.rs
+@@ -47,6 +47,7 @@
+     /// Get current source text
+     #[inline]
+     pub(crate) fn cur_src(&self) -> &'a str {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(4);
+         self.token_source(&self.token)
+     }
+ 
+@@ -72,11 +73,13 @@
+ 
+     /// Get current string
+     pub(crate) fn cur_string(&self) -> &'a str {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(6);
+         self.lexer.get_string(self.token)
+     }
+ 
+     /// Get current template string
+     pub(crate) fn cur_template_string(&self) -> Option<&'a str> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(7);
+         self.lexer.get_template_string(self.token.start())
+     }
+ 
+@@ -91,6 +94,7 @@
+     /// whose code point sequence is the same as a `ReservedWord`.
+     #[cold]
+     fn report_escaped_keyword(&mut self, span: Span) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(9);
+         self.error(diagnostics::escaped_keyword(span));
+     }
+ 
+@@ -98,6 +102,7 @@
+     /// Checks if the current token is escaped if it is a keyword
+     #[inline]
+     pub(crate) fn advance(&mut self, kind: Kind) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(10);
+         // Manually inlined escaped keyword check - escaped identifiers are extremely rare
+         if self.token.escaped() && kind.is_any_keyword() {
+             self.report_escaped_keyword(self.token.span());
+@@ -109,6 +114,7 @@
+     /// Move to the next `JSXChild`
+     /// Checks if the current token is escaped if it is a keyword
+     pub(crate) fn advance_for_jsx_child(&mut self) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(11);
+         self.prev_token_end = self.token.end();
+         self.token = self.lexer.next_jsx_child();
+     }
+@@ -117,6 +123,7 @@
+     #[inline]
+     #[must_use = "Use `bump` instead of `eat` if you are ignoring the return value"]
+     pub(crate) fn eat(&mut self, kind: Kind) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(12);
+         if self.at(kind) {
+             self.advance(kind);
+             return true;
+@@ -127,6 +134,7 @@
+     /// Advance if we are at `Kind`
+     #[inline]
+     pub(crate) fn bump(&mut self, kind: Kind) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(13);
+         if self.at(kind) {
+             self.advance(kind);
+         }
+@@ -135,12 +143,14 @@
+     /// Advance any token
+     #[inline]
+     pub(crate) fn bump_any(&mut self) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(14);
+         self.advance(self.cur_kind());
+     }
+ 
+     /// [Automatic Semicolon Insertion](https://tc39.es/ecma262/#sec-automatic-semicolon-insertion)
+     /// # Errors
+     pub(crate) fn asi(&mut self) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(15);
+         if self.eat(Kind::Semicolon) || self.can_insert_semicolon() {
+             /* no op */
+         } else {
+@@ -157,6 +167,7 @@
+ 
+     #[inline]
+     pub(crate) fn can_insert_semicolon(&self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(16);
+         let token = self.cur_token();
+         matches!(token.kind(), Kind::Semicolon | Kind::RCurly | Kind::Eof) || token.is_on_new_line()
+     }
+@@ -165,6 +176,7 @@
+     #[cold]
+     #[inline(never)]
+     fn handle_expect_failure(&mut self, expected_kind: Kind) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(17);
+         let range = self.cur_token().span();
+         let error =
+             diagnostics::expect_token(expected_kind.to_str(), self.cur_kind().to_str(), range);
+@@ -174,6 +186,7 @@
+     /// # Errors
+     #[inline]
+     pub(crate) fn expect_without_advance(&mut self, kind: Kind) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(18);
+         if !self.at(kind) {
+             self.handle_expect_failure(kind);
+         }
+@@ -183,6 +196,7 @@
+     /// # Errors
+     #[inline]
+     pub(crate) fn expect(&mut self, kind: Kind) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(19);
+         if !self.at(kind) {
+             self.handle_expect_failure(kind);
+         }
+@@ -191,6 +205,7 @@
+ 
+     #[inline]
+     pub(crate) fn expect_closing(&mut self, kind: Kind, opening_span: Span) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(20);
+         if !self.at(kind) {
+             let range = self.cur_token().span();
+             let error = diagnostics::expect_closing(
+@@ -206,6 +221,7 @@
+ 
+     #[inline]
+     pub(crate) fn expect_conditional_alternative(&mut self, question_span: Span) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(21);
+         if !self.at(Kind::Colon) {
+             let range = self.cur_token().span();
+             let error = diagnostics::expect_conditional_alternative(
+@@ -221,18 +237,21 @@
+     /// Expect the next next token to be a `JsxChild`, i.e. `<` or `{` or `JSXText`
+     /// # Errors
+     pub(crate) fn expect_jsx_child(&mut self, kind: Kind) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(22);
+         self.expect_without_advance(kind);
+         self.advance_for_jsx_child();
+     }
+ 
+     /// Move to the next token, lexing it as a JSX attribute value.
+     pub(crate) fn advance_for_jsx_attribute_value(&mut self) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(23);
+         self.prev_token_end = self.token.end();
+         self.token = self.lexer.next_jsx_attribute_value();
+     }
+ 
+     /// Tell lexer to read a regex
+     pub(crate) fn read_regex(&mut self) -> (u32, RegExpFlags, bool) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(24);
+         let (token, pattern_end, flags, flags_error) = self.lexer.next_regex(self.cur_kind());
+         self.token = token;
+         (pattern_end, flags, flags_error)
+@@ -240,6 +259,7 @@
+ 
+     /// Tell lexer to read a template substitution tail
+     pub(crate) fn re_lex_template_substitution_tail(&mut self) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(25);
+         if self.fatal_error.is_some() {
+             return;
+         }
+@@ -252,6 +272,7 @@
+     ///
+     /// Returns `true` if was continued.
+     pub(crate) fn continue_lex_jsx_identifier(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(26);
+         if let Some(token) = self.lexer.continue_lex_jsx_identifier(self.token.start()) {
+             self.token = token;
+             true
+@@ -262,6 +283,7 @@
+ 
+     #[inline]
+     pub(crate) fn re_lex_right_angle(&mut self) -> Kind {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(27);
+         if self.fatal_error.is_some() {
+             return Kind::Eof;
+         }
+@@ -275,6 +297,7 @@
+     }
+ 
+     pub(crate) fn re_lex_ts_l_angle(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(28);
+         if self.fatal_error.is_some() {
+             return false;
+         }
+@@ -291,6 +314,7 @@
+     }
+ 
+     pub(crate) fn re_lex_ts_r_angle(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(29);
+         if self.fatal_error.is_some() {
+             return false;
+         }
+@@ -307,6 +331,7 @@
+     }
+ 
+     pub(crate) fn checkpoint(&mut self) -> ParserCheckpoint<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(30);
+         ParserCheckpoint {
+             lexer: self.lexer.checkpoint(),
+             cur_token: self.token,
+@@ -317,6 +342,7 @@
+     }
+ 
+     pub(crate) fn checkpoint_with_error_recovery(&mut self) -> ParserCheckpoint<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(31);
+         ParserCheckpoint {
+             lexer: self.lexer.checkpoint_with_error_recovery(),
+             cur_token: self.token,
+@@ -327,6 +353,7 @@
+     }
+ 
+     pub(crate) fn rewind(&mut self, checkpoint: ParserCheckpoint<'a>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(32);
+         let ParserCheckpoint { lexer, cur_token, prev_token_end, errors_pos, fatal_error } =
+             checkpoint;
+ 
+@@ -338,6 +365,7 @@
+     }
+ 
+     pub(crate) fn lookahead<U>(&mut self, predicate: impl Fn(&mut ParserImpl<'a, C>) -> U) -> U {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(33);
+         let checkpoint = self.checkpoint();
+         let answer = predicate(self);
+         self.rewind(checkpoint);
+@@ -350,6 +378,7 @@
+     where
+         F: FnOnce(&mut Self) -> T,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(34);
+         let ctx = self.ctx;
+         self.ctx = ctx.union(add_flags);
+         let result = cb(self);
+@@ -363,6 +392,7 @@
+     where
+         F: FnOnce(&mut Self) -> T,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(35);
+         let ctx = self.ctx;
+         self.ctx = ctx.difference(remove_flags);
+         let result = cb(self);
+@@ -376,6 +406,7 @@
+     where
+         F: FnOnce(&mut Self) -> T,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(36);
+         let ctx = self.ctx;
+         self.ctx = ctx.difference(remove_flags).union(add_flags);
+         let result = cb(self);
+@@ -392,6 +423,7 @@
+     where
+         F: FnMut(&mut Self) -> T,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(37);
+         let opening_span = self.cur_token().span();
+         self.expect(open);
+         let mut list = ArenaVec::new_in(self);
+@@ -410,6 +442,7 @@
+     ) where
+         F: FnMut(&mut Self) -> T,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(38);
+         loop {
+             let kind = self.cur_kind();
+             if kind == close
+@@ -432,6 +465,7 @@
+     where
+         F: Fn(&mut Self) -> Option<T>,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(39);
+         let opening_span = self.cur_token().span();
+         self.expect(open);
+         let mut list = ArenaVec::new_in(self);
+@@ -450,6 +484,7 @@
+     ) where
+         F: Fn(&mut Self) -> Option<T>,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(40);
+         loop {
+             if self.at(close) || self.has_fatal_error() {
+                 break;
+@@ -472,6 +507,7 @@
+     where
+         F: FnMut(&mut Self) -> T,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(41);
+         let mut list = ArenaVec::new_in(self);
+         let trailing_separator = self.parse_delimited_list_into(
+             &mut list,
+@@ -496,6 +532,7 @@
+     where
+         F: FnMut(&mut Self) -> T,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(42);
+         // Cache cur_kind() to avoid redundant calls in compound checks
+         let kind = self.cur_kind();
+         if kind == close
+@@ -551,6 +588,7 @@
+         R: Fn(&mut Self) -> ArenaBox<'a, BindingRestElement<'a>>,
+         D: Fn(Span) -> ParserDiagnostic<'a>,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(43);
+         let mut list = ArenaVec::new_in(self);
+         let rest = self.parse_delimited_list_with_rest_into(
+             &mut list,
+@@ -579,6 +617,7 @@
+         R: Fn(&mut Self) -> ArenaBox<'a, BindingRestElement<'a>>,
+         D: Fn(Span) -> ParserDiagnostic<'a>,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(44);
+         let mut rest: Option<ArenaBox<'a, BindingRestElement<'a>>> = None;
+         let mut first = true;
+         loop {
+--- a/vendor/oxc-parser/src/js/arrow.rs
++++ b/vendor/oxc-parser/src/js/arrow.rs
+@@ -19,6 +19,7 @@
+         &mut self,
+         allow_return_type_in_arrow_function: bool,
+     ) -> Option<Expression<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(45);
+         match self.is_parenthesized_arrow_function_expression() {
+             Tristate::False => None,
+             Tristate::True => Some(self.parse_parenthesized_arrow_function_expression(
+@@ -34,6 +35,7 @@
+         &mut self,
+         allow_return_type_in_arrow_function: bool,
+     ) -> Option<Expression<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(46);
+         if self.at(Kind::Async) && self.is_un_parenthesized_async_arrow_function_worker() {
+             let start = self.cur_start();
+             self.bump_any(); // bump `async`
+@@ -56,6 +58,7 @@
+     }
+ 
+     fn is_parenthesized_arrow_function_expression(&mut self) -> Tristate {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(47);
+         match self.cur_kind() {
+             Kind::LParen => {
+                 // `(1 + a)` can never be arrow parameters: the leading literal is not the start of
+@@ -75,6 +78,7 @@
+     }
+ 
+     fn is_parenthesized_arrow_function_expression_worker(&mut self) -> Tristate {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(48);
+         let is_async = self.eat(Kind::Async);
+         if is_async {
+             if self.cur_token().is_on_new_line() {
+@@ -215,6 +219,7 @@
+     }
+ 
+     fn is_un_parenthesized_async_arrow_function_worker(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(49);
+         // Use lookahead to avoid checkpoint/rewind
+         self.lookahead(|parser| {
+             parser.bump(Kind::Async);
+@@ -237,6 +242,7 @@
+         r#async: bool,
+         allow_return_type_in_arrow_function: bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(50);
+         let pattern = BindingPattern::new_binding_identifier(ident.span, ident.name, self);
+         let formal_parameter = FormalParameter::new_plain(ident.span, pattern, self);
+         let params = FormalParameters::boxed(
+@@ -260,6 +266,7 @@
+     }
+ 
+     fn parse_parenthesized_arrow_function_head(&mut self) -> ArrowFunctionHead<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(51);
+         let start = self.cur_start();
+         let r#async = self.eat(Kind::Async);
+ 
+@@ -311,6 +318,7 @@
+         arrow_function_head: ArrowFunctionHead<'a>,
+         allow_return_type_in_arrow_function: bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(52);
+         let ArrowFunctionHead { type_parameters, params, return_type, r#async, start } =
+             arrow_function_head;
+         let has_await = self.ctx.has_await();
+@@ -349,6 +357,7 @@
+         &mut self,
+         allow_return_type_in_arrow_function: bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(53);
+         let head = self.parse_parenthesized_arrow_function_head();
+         self.parse_arrow_function_expression_body(head, allow_return_type_in_arrow_function)
+     }
+@@ -357,6 +366,7 @@
+         &mut self,
+         allow_return_type_in_arrow_function: bool,
+     ) -> Option<Expression<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(54);
+         let pos = self.cur_token().start();
+         if self.state.not_parenthesized_arrow.contains(&pos) {
+             return None;
+--- a/vendor/oxc-parser/src/js/binding.rs
++++ b/vendor/oxc-parser/src/js/binding.rs
+@@ -9,24 +9,28 @@
+     ///     `SingleNameBinding`
+     ///     `BindingPattern`[?Yield, ?Await] `Initializer`[+In, ?Yield, ?Await]opt
+     pub(super) fn parse_binding_pattern_with_initializer(&mut self) -> BindingPattern<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(55);
+         let start = self.cur_start();
+         let pattern = self.parse_binding_pattern();
+         self.context_add(Context::In, |p| p.parse_initializer(start, pattern))
+     }
+ 
+     pub(super) fn parse_binding_pattern(&mut self) -> BindingPattern<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(56);
+         self.parse_binding_pattern_kind()
+     }
+ 
+     pub(super) fn parse_binding_pattern_with_type_annotation(
+         &mut self,
+     ) -> (BindingPattern<'a>, Option<ArenaBox<'a, TSTypeAnnotation<'a>>>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(57);
+         let pattern = self.parse_binding_pattern_kind();
+         let type_annotation = self.parse_ts_type_annotation();
+         (pattern, type_annotation)
+     }
+ 
+     pub(crate) fn parse_binding_pattern_kind(&mut self) -> BindingPattern<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(58);
+         match self.cur_kind() {
+             Kind::LCurly => self.parse_object_binding_pattern(),
+             Kind::LBrack => self.parse_array_binding_pattern(),
+@@ -35,12 +39,14 @@
+     }
+ 
+     fn parse_binding_pattern_identifier(&mut self) -> BindingPattern<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(59);
+         let ident = self.parse_binding_identifier();
+         BindingPattern::BindingIdentifier(self.alloc(ident))
+     }
+ 
+     /// Section 14.3.3 Object Binding Pattern
+     fn parse_object_binding_pattern(&mut self) -> BindingPattern<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(60);
+         let start = self.cur_start();
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LCurly);
+@@ -64,6 +70,7 @@
+ 
+     /// Section 14.3.3 Array Binding Pattern
+     fn parse_array_binding_pattern(&mut self) -> BindingPattern<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(61);
+         let start = self.cur_start();
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LBrack);
+@@ -79,6 +86,7 @@
+     }
+ 
+     fn parse_array_binding_element(&mut self) -> Option<BindingPattern<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(62);
+         if self.at(Kind::Comma) {
+             None
+         } else {
+@@ -88,6 +96,7 @@
+ 
+     /// Section 14.3.3 Binding Rest Property
+     pub(crate) fn parse_rest_element(&mut self) -> ArenaBox<'a, BindingRestElement<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(63);
+         let start = self.cur_start();
+         self.bump_any(); // advance `...`
+         let init_start = self.cur_start();
+@@ -123,6 +132,7 @@
+     /// The type annotation will be parsed by the caller and stored on FormalParameterRest
+     /// We don't consume it here so the caller can access it
+     pub(crate) fn parse_rest_element_for_formal_parameter(&mut self) -> BindingRestElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(64);
+         let start = self.cur_start();
+         self.bump_any(); // advance `...`
+         let init_start = self.cur_start();
+@@ -152,6 +162,7 @@
+     ///     `SingleNameBinding`[?Yield, ?Await]
+     ///     `PropertyName`[?Yield, ?Await] : `BindingElement`[?Yield, ?Await]
+     pub(super) fn parse_binding_property(&mut self) -> BindingProperty<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(65);
+         let start = self.cur_start();
+ 
+         let mut shorthand = false;
+@@ -185,6 +196,7 @@
+     /// Initializer[In, Yield, Await] :
+     ///   = `AssignmentExpression`[?In, ?Yield, ?Await]
+     fn parse_initializer(&mut self, start: u32, left: BindingPattern<'a>) -> BindingPattern<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(66);
+         if self.eat(Kind::Eq) {
+             let expr = self.parse_assignment_expression_or_higher();
+             BindingPattern::new_assignment_pattern(self.end_span(start), left, expr, self)
+--- a/vendor/oxc-parser/src/js/class.rs
++++ b/vendor/oxc-parser/src/js/class.rs
+@@ -23,6 +23,7 @@
+         modifiers: &Modifiers,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(67);
+         let decl = self.parse_class_declaration(start, modifiers, decorators);
+         if stmt_ctx.is_single_statement() {
+             self.error(diagnostics::class_declaration(Span::new(
+@@ -40,6 +41,7 @@
+         modifiers: &Modifiers,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> ArenaBox<'a, Class<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(68);
+         self.parse_class(start, ClassType::ClassDeclaration, modifiers, decorators)
+     }
+ 
+@@ -52,6 +54,7 @@
+         modifiers: &Modifiers,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(69);
+         let class = self.parse_class(start, ClassType::ClassExpression, modifiers, decorators);
+         Expression::ClassExpression(class)
+     }
+@@ -63,6 +66,7 @@
+         modifiers: &Modifiers,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> ArenaBox<'a, Class<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(70);
+         self.bump_any(); // advance `class`
+ 
+         // Move span start to decorator position if this is a class expression.
+@@ -137,6 +141,7 @@
+     where
+         F: FnMut(&mut Self) -> ArenaVec<'a, T>,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(71);
+         let mut extends: Option<ArenaVec<'a, T>> = None;
+         let mut implements: Option<ImplementsWithKeywordSpan> = None;
+ 
+@@ -192,6 +197,7 @@
+         >,
+         Option<ImplementsWithKeywordSpan<'a>>,
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(72);
+         self.parse_heritage_clause(Self::parse_class_extends_clause)
+     }
+ 
+@@ -201,6 +207,7 @@
+         &mut self,
+     ) -> ArenaVec<'a, (Expression<'a>, Option<ArenaBox<'a, TSTypeParameterInstantiation<'a>>>)>
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(73);
+         self.bump_any(); // bump `extends`
+ 
+         let mut extends = ArenaVec::with_capacity_in(1, self);
+@@ -229,6 +236,7 @@
+     }
+ 
+     fn parse_class_body(&mut self) -> ArenaBox<'a, ClassBody<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(74);
+         let start = self.cur_start();
+         let class_elements = self.parse_normal_list_breakable(Kind::LCurly, Kind::RCurly, |p| {
+             // Skip empty class element `;`
+@@ -244,6 +252,7 @@
+     }
+ 
+     fn parse_class_element(&mut self) -> ClassElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(75);
+         let elem = self.parse_class_element_impl();
+         if let ClassElement::MethodDefinition(def) = &elem
+             && def.value.body.is_none()
+@@ -257,10 +266,12 @@
+     }
+ 
+     fn parse_class_element_impl(&mut self) -> ClassElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(76);
+         fn verify_class_element_modifiers<C: Config>(
+             parser: &mut ParserImpl<'_, C>,
+             modifiers: &Modifiers,
+         ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(77);
+             parser.verify_modifiers(
+                 modifiers,
+                 ModifierKinds::all_except([ModifierKind::Export]),
+@@ -378,6 +389,7 @@
+     }
+ 
+     fn parse_class_element_name(&mut self, modifiers: &Modifiers) -> (PropertyKey<'a>, bool) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(78);
+         self.verify_modifiers(
+             modifiers,
+             ModifierKinds::all_except([ModifierKind::Const, ModifierKind::In, ModifierKind::Out]),
+@@ -421,6 +433,7 @@
+     /// `ClassStaticBlockStatementList` :
+     ///    `StatementList`[~Yield, +Await, ~Return]
+     fn parse_class_static_block(&mut self, start: u32) -> ClassElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(79);
+         self.bump_any(); // bump `static`
+         let block = self.context(
+             Context::In | Context::Await | Context::NewTarget,
+@@ -440,6 +453,7 @@
+         modifiers: &Modifiers,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> ClassElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(80);
+         let type_annotation = if self.is_ts { self.parse_ts_type_annotation() } else { None };
+         let value = self.eat(Kind::Eq).then(|| {
+             self.context(
+@@ -507,6 +521,7 @@
+         modifiers: &Modifiers,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> ClassElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(81);
+         let (name, computed) = self.parse_class_element_name(modifiers);
+         let value = self.parse_method(
+             modifiers.contains(ModifierKind::Async),
+@@ -555,6 +570,7 @@
+         modifiers: &Modifiers,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> ClassElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(82);
+         self.verify_modifiers(
+             modifiers,
+             ModifierKinds::all_except([
+@@ -601,6 +617,7 @@
+     }
+ 
+     fn parse_constructor_name(&mut self) -> Option<PropertyKey<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(83);
+         if self.at(Kind::Constructor) {
+             let ident = self.parse_identifier_name();
+             return Some(PropertyKey::StaticIdentifier(self.alloc(ident)));
+@@ -622,6 +639,7 @@
+         modifiers: &Modifiers,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> ClassElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(84);
+         let generator = self.eat(Kind::Star).then_some(self.prev_token_end - 1);
+         let (name, computed) = self.parse_class_element_name(modifiers);
+ 
+@@ -720,6 +738,7 @@
+         modifiers: &Modifiers,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> ClassElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(85);
+         let value = self.parse_method(
+             modifiers.contains(ModifierKind::Async),
+             generator,
+@@ -753,6 +772,7 @@
+         modifiers: &Modifiers,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> ClassElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(86);
+         let type_annotation = if self.is_ts { self.parse_ts_type_annotation() } else { None };
+         // Initializer[+In, ?Yield, ?Await]opt
+         // `new.target` is allowed in a class field initializer.
+@@ -843,6 +863,7 @@
+ 
+     #[cold]
+     pub(crate) fn check_getter(&mut self, function: &Function<'a>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(87);
+         if let Some(type_parameters) = &function.type_parameters {
+             self.error(diagnostics::accessor_cannot_have_type_parameters(type_parameters.span));
+         } else if function.params.parameters_count() != 0 {
+@@ -852,6 +873,7 @@
+ 
+     #[cold]
+     pub(crate) fn check_setter(&mut self, function: &Function<'a>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(88);
+         if let Some(type_parameters) = &function.type_parameters {
+             self.error(diagnostics::accessor_cannot_have_type_parameters(type_parameters.span));
+         } else if function.params.parameters_count() != 1 {
+@@ -879,6 +901,7 @@
+     /// `&'a str` for use in a diagnostic. `prop_name()` yields a borrow tied to `&self`, so the
+     /// name is promoted into the arena to reach `'a`.
+     fn abstract_member_name(&self, key: &PropertyKey<'a>) -> (&'a str, Span) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(89);
+         let (name, span) = key.prop_name().unwrap_or_else(|| {
+             let span = key.span();
+             (&self.source_text[span], span)
+@@ -887,6 +910,7 @@
+     }
+ 
+     fn check_method_definition(&mut self, method: &MethodDefinition<'a>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(90);
+         if method.r#type.is_abstract() && method.key.is_private_identifier() {
+             self.error(diagnostics::abstract_with_private_identifier(method.key.span()));
+         }
+@@ -927,6 +951,7 @@
+     }
+ 
+     fn check_method_definition_accessor(&mut self, method: &MethodDefinition<'a>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(91);
+         self.check_method_definition(method);
+ 
+         match method.kind {
+@@ -941,6 +966,7 @@
+     }
+ 
+     fn check_method_definition_method(&mut self, method: &MethodDefinition<'a>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(92);
+         self.check_method_definition(method);
+ 
+         if method.r#type.is_abstract() && method.value.body.is_some() {
+@@ -950,6 +976,7 @@
+     }
+ 
+     fn check_method_definition_constructor(&mut self, method: &MethodDefinition<'a>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(93);
+         self.check_method_definition(method);
+ 
+         if let Some(this_param) = &method.value.this_param {
+--- a/vendor/oxc-parser/src/js/declaration.rs
++++ b/vendor/oxc-parser/src/js/declaration.rs
+@@ -7,6 +7,7 @@
+ 
+ impl<'a, C: Config> ParserImpl<'a, C> {
+     pub(crate) fn parse_let(&mut self, stmt_ctx: StatementContext) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(94);
+         let start = self.cur_start();
+ 
+         let peeked = self.lexer.peek_token().kind();
+@@ -38,6 +39,7 @@
+     }
+ 
+     pub(crate) fn is_using_statement(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(95);
+         // `await using` requires `using` immediately after `await` on the same line. Cheaply peek
+         // for it first, so the common `await <expr>` statement avoids the heavier `lookahead`
+         // (checkpoint + rewind) and only `await using` pays for the declaration check.
+@@ -52,6 +54,7 @@
+     }
+ 
+     pub(crate) fn parse_using_statement(&mut self, stmt_ctx: StatementContext) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(96);
+         let mut decl = self.parse_using_declaration(stmt_ctx);
+         self.asi();
+         decl.span = self.end_span(decl.span.start);
+@@ -63,6 +66,7 @@
+     }
+ 
+     pub(crate) fn get_variable_declaration_kind(&self) -> VariableDeclarationKind {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(97);
+         match self.cur_kind() {
+             Kind::Var => VariableDeclarationKind::Var,
+             Kind::Const => VariableDeclarationKind::Const,
+@@ -78,6 +82,7 @@
+         decl_parent: VariableDeclarationParent,
+         declare: bool,
+     ) -> ArenaBox<'a, VariableDeclaration<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(98);
+         let mut declarations = ArenaVec::new_in(self);
+         loop {
+             let declaration = self.parse_variable_declarator(decl_parent, kind);
+@@ -98,6 +103,7 @@
+         decl_parent: VariableDeclarationParent,
+         kind: VariableDeclarationKind,
+     ) -> VariableDeclarator<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(99);
+         let start = self.cur_start();
+ 
+         let id = self.parse_binding_pattern();
+@@ -161,6 +167,7 @@
+         decl: &VariableDeclarator<'a>,
+         kind: VariableDeclarationKind,
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(100);
+         if decl.init.is_none() && !self.ctx.has_ambient() {
+             if !matches!(decl.id, BindingPattern::BindingIdentifier(_)) {
+                 self.error(diagnostics::invalid_destructuring_declaration(decl.id.span()));
+@@ -180,6 +187,7 @@
+         &mut self,
+         statement_ctx: StatementContext,
+     ) -> ArenaBox<'a, VariableDeclaration<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(101);
+         let start = self.cur_start();
+ 
+         let is_await = self.eat(Kind::Await);
+--- a/vendor/oxc-parser/src/js/expression.rs
++++ b/vendor/oxc-parser/src/js/expression.rs
+@@ -24,6 +24,7 @@
+ };
+ 
+ fn is_import_expression_or_member_access_on_import_expression(callee: &Expression<'_>) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(102);
+     let mut expr = callee;
+     loop {
+         if matches!(expr, Expression::ImportExpression(_)) {
+@@ -43,6 +44,7 @@
+ 
+ impl<'a, C: Config> ParserImpl<'a, C> {
+     pub(crate) fn parse_paren_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(103);
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LParen);
+         let expression = self.parse_expr();
+@@ -52,6 +54,7 @@
+ 
+     /// Section [Expression](https://tc39.es/ecma262/#sec-ecmascript-language-expressions)
+     pub(crate) fn parse_expr(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(104);
+         let start = self.cur_start();
+ 
+         let has_decorator = self.ctx.has_decorator();
+@@ -75,11 +78,13 @@
+ 
+     /// `PrimaryExpression`: Identifier Reference
+     pub(crate) fn parse_identifier_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(105);
+         let ident = self.parse_identifier_reference();
+         Expression::Identifier(self.alloc(ident))
+     }
+ 
+     pub(crate) fn parse_identifier_reference(&mut self) -> IdentifierReference<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(106);
+         // allow `await` and `yield`, let semantic analysis report error
+         let kind = self.cur_kind();
+         if !kind.is_identifier_reference(false, false) {
+@@ -96,6 +101,7 @@
+ 
+     /// `BindingIdentifier` : Identifier
+     pub(crate) fn parse_binding_identifier(&mut self) -> BindingIdentifier<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(107);
+         let cur = self.cur_kind();
+         if !cur.is_binding_identifier() {
+             return if cur.is_reserved_keyword() {
+@@ -112,6 +118,7 @@
+     }
+ 
+     pub(crate) fn parse_label_identifier(&mut self) -> LabelIdentifier<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(108);
+         let kind = self.cur_kind();
+         if !kind.is_label_identifier(self.ctx.has_yield(), self.ctx.has_await()) {
+             return self.unexpected();
+@@ -122,6 +129,7 @@
+     }
+ 
+     pub(crate) fn parse_identifier_name(&mut self) -> IdentifierName<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(109);
+         if !self.cur_kind().is_identifier_name() {
+             return self.unexpected();
+         }
+@@ -131,6 +139,7 @@
+ 
+     #[inline]
+     pub(crate) fn parse_identifier_kind(&mut self, kind: Kind) -> (Span, Ident<'a>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(110);
+         let token = self.cur_token();
+         let span = token.span();
+         // Fast path: most identifiers are not escaped, so we can slice directly
+@@ -150,14 +159,17 @@
+     /// [`ParseOptions::enable_ident_hashes`]: crate::ParseOptions::enable_ident_hashes
+     #[inline]
+     pub(crate) fn ident(&self, name: &'a str) -> Ident<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(111);
+         if self.options.enable_ident_hashes { Ident::from(name) } else { Ident::new_unhashed(name) }
+     }
+ 
+     pub(crate) fn check_identifier(&mut self, kind: Kind, ctx: Context) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(112);
+         self.check_identifier_with_span(kind, ctx, self.cur_token().span());
+     }
+ 
+     pub(crate) fn check_identifier_with_span(&mut self, kind: Kind, ctx: Context, span: Span) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(113);
+         match kind {
+             // It is a Syntax Error if this production has an [Await] parameter.
+             Kind::Await if ctx.has_await() => {
+@@ -183,6 +195,7 @@
+     ///     # `IdentifierName`
+     /// # Panics
+     pub(crate) fn parse_private_identifier(&mut self) -> PrivateIdentifier<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(114);
+         let span = self.cur_token().span();
+         let name = self.ident(self.cur_string());
+         self.bump_any();
+@@ -195,6 +208,7 @@
+         lhs_start: u32,
+         lhs_precedence: Precedence,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(115);
+         let left = self.parse_private_identifier();
+         // Check if `in` operator precedence is allowed at current level.
+         // For `1 + #a in b`, when parsing RHS of `+`, lhs_precedence is `Add` which is
+@@ -226,6 +240,7 @@
+     ///     `TemplateLiteral`[?Yield, ?Await, ~Tagged]
+     ///     `CoverParenthesizedExpressionAndArrowParameterList`[?Yield, ?Await]
+     fn parse_primary_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(116);
+         // FunctionExpression, GeneratorExpression
+         // AsyncFunctionExpression, AsyncGeneratorExpression
+         if self.at_function_with_async() {
+@@ -269,6 +284,7 @@
+     }
+ 
+     fn parse_parenthesized_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(117);
+         let start = self.cur_start();
+         let opening_span = self.cur_token().span();
+         // Capture annotation flags before bumping `(` since bump resets them
+@@ -336,6 +352,7 @@
+ 
+     /// Section 13.2.2 This Expression
+     fn parse_this_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(118);
+         let start = self.cur_start();
+         self.bump_any();
+         Expression::new_this_expression(self.end_span(start), self)
+@@ -344,6 +361,7 @@
+     /// [Literal Expression](https://tc39.es/ecma262/#prod-Literal)
+     /// parses string | true | false | null | number
+     pub(crate) fn parse_literal_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(119);
+         let kind = self.cur_kind();
+         match kind {
+             Kind::Str => {
+@@ -361,6 +379,7 @@
+     }
+ 
+     pub(crate) fn parse_literal_boolean(&mut self) -> ArenaBox<'a, BooleanLiteral> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(120);
+         let start = self.cur_start();
+         let value = match self.cur_kind() {
+             Kind::True => true,
+@@ -372,12 +391,14 @@
+     }
+ 
+     pub(crate) fn parse_literal_null(&mut self) -> ArenaBox<'a, NullLiteral> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(121);
+         let span = self.cur_token().span();
+         self.bump_any(); // bump `null`
+         NullLiteral::boxed(span, self)
+     }
+ 
+     pub(crate) fn parse_literal_number(&mut self) -> ArenaBox<'a, NumericLiteral<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(122);
+         let token = self.cur_token();
+         let span = token.span();
+         let kind = token.kind();
+@@ -416,6 +437,7 @@
+     }
+ 
+     pub(crate) fn parse_literal_bigint(&mut self) -> ArenaBox<'a, BigIntLiteral<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(123);
+         let token = self.cur_token();
+         let kind = token.kind();
+         let has_separator = token.has_separator();
+@@ -436,6 +458,7 @@
+     }
+ 
+     pub(crate) fn parse_literal_regexp(&mut self) -> ArenaBox<'a, RegExpLiteral<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(124);
+         let (pattern_end, flags, flags_error) = self.read_regex();
+         if !self.lexer.errors.is_empty() {
+             return self.unexpected();
+@@ -478,6 +501,7 @@
+         flags_span_offset: u32,
+         flags: &'a str,
+     ) -> Option<ArenaBox<'a, Pattern<'a>>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(125);
+         use oxc_regular_expression::{LiteralParser, Options};
+         match LiteralParser::new(
+             self.allocator(),
+@@ -496,6 +520,7 @@
+     }
+ 
+     pub(crate) fn parse_literal_string(&mut self) -> StringLiteral<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(126);
+         if !self.at(Kind::Str) {
+             return self.unexpected();
+         }
+@@ -513,6 +538,7 @@
+     ///     [ `ElementList`[?Yield, ?Await] ]
+     ///     [ `ElementList`[?Yield, ?Await] , Elisionopt ]
+     pub(crate) fn parse_array_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(127);
+         let start = self.cur_start();
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LBrack);
+@@ -534,6 +560,7 @@
+     }
+ 
+     fn parse_array_expression_element(&mut self) -> ArrayExpressionElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(128);
+         match self.cur_kind() {
+             Kind::Comma => self.parse_elision(),
+             Kind::Dot3 => ArrayExpressionElement::SpreadElement(self.parse_spread_element()),
+@@ -545,6 +572,7 @@
+     ///     ,
+     ///    Elision ,
+     pub(crate) fn parse_elision(&self) -> ArrayExpressionElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(129);
+         ArrayExpressionElement::new_elision(self.cur_token().span(), self)
+     }
+ 
+@@ -553,6 +581,7 @@
+     ///     `NoSubstitutionTemplate`
+     ///     `SubstitutionTemplate`[?Yield, ?Await, ?Tagged]
+     pub(crate) fn parse_template_literal(&mut self, tagged: bool) -> TemplateLiteral<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(130);
+         let start = self.cur_start();
+ 
+         let (quasis, expressions) = match self.cur_kind() {
+@@ -598,6 +627,7 @@
+     }
+ 
+     pub(crate) fn parse_template_literal_expression(&mut self, tagged: bool) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(131);
+         let template_lit = self.parse_template_literal(tagged);
+         Expression::TemplateLiteral(self.alloc(template_lit))
+     }
+@@ -609,6 +639,7 @@
+         in_optional_chain: bool,
+         type_arguments: Option<ArenaBox<'a, TSTypeParameterInstantiation<'a>>>,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(132);
+         let quasi = self.parse_template_literal(true);
+         let span = self.end_span(start);
+         // OptionalChain :
+@@ -623,6 +654,7 @@
+     }
+ 
+     pub(crate) fn parse_template_element(&mut self, tagged: bool) -> TemplateElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(133);
+         let start = self.cur_start();
+         let cur_kind = self.cur_kind();
+         let end_offset: u32 = match cur_kind {
+@@ -676,6 +708,7 @@
+ 
+     /// Section 13.3 ImportCall or ImportMeta
+     fn parse_import_meta_or_call(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(134);
+         let start = self.cur_start();
+         self.bump_any(); // bump `import`
+         match self.cur_kind() {
+@@ -717,6 +750,7 @@
+     /// V8 Runtime calls.
+     /// See: [runtime.h](https://github.com/v8/v8/blob/5fe0aa3bc79c0a9d3ad546b79211f07105f09585/src/runtime/runtime.h#L43)
+     pub(crate) fn parse_v8_intrinsic_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(135);
+         let start = self.cur_start();
+         self.expect(Kind::Percent);
+         let name = self.parse_identifier_name();
+@@ -736,6 +770,7 @@
+     }
+ 
+     fn parse_v8_intrinsic_argument(&mut self) -> Argument<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(136);
+         if self.at(Kind::Dot3) {
+             self.error(diagnostics::v8_intrinsic_spread_elem(self.cur_token().span()));
+             Argument::SpreadElement(self.parse_spread_element())
+@@ -746,10 +781,12 @@
+ 
+     /// Section 13.3 Left-Hand-Side Expression
+     pub(crate) fn parse_lhs_expression_or_higher(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(137);
+         self.with_pure_comments(Self::parse_lhs_expression_or_higher_impl)
+     }
+ 
+     fn parse_lhs_expression_or_higher_impl(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(138);
+         let start = self.cur_start();
+         let mut in_optional_chain = false;
+         // `MemberExpression`
+@@ -788,6 +825,7 @@
+         &mut self,
+         parse: impl FnOnce(&mut Self) -> Expression<'a>,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(139);
+         let pure_comments = self.lexer.trivia_builder.previous_token_pure_comments();
+         let mut expr = parse(self);
+         if let Some(comments) = pure_comments
+@@ -799,6 +837,7 @@
+     }
+ 
+     fn map_to_chain_expression(&self, span: Span, expr: Expression<'a>) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(140);
+         match expr {
+             match_member_expression!(Expression) => {
+                 let member_expr = expr.into_member_expression();
+@@ -816,6 +855,7 @@
+ 
+     /// Section 13.3 Super Call
+     fn parse_super(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(141);
+         let start = self.cur_start();
+         self.bump_any(); // bump `super`
+         let span = self.end_span(start);
+@@ -846,6 +886,7 @@
+         lhs: &Expression<'a>,
+         lhs_start: u32,
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(142);
+         if matches!(lhs, Expression::TSInstantiationExpression(e) if e.span.start == lhs_start) {
+             self.error(
+                 diagnostics::ts_instantiation_expression_cannot_be_followed_by_property_access(
+@@ -863,6 +904,7 @@
+         in_optional_chain: &mut bool,
+         allow_optional_chain: bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(143);
+         let mut lhs = lhs;
+         loop {
+             if self.fatal_error.is_some() {
+@@ -947,6 +989,7 @@
+         lhs: Expression<'a>,
+         in_optional_chain: bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(144);
+         let (expr, type_arguments) =
+             if let Expression::TSInstantiationExpression(instantiation_expr) = lhs {
+                 let expr = instantiation_expr.unbox();
+@@ -965,6 +1008,7 @@
+         lhs: Expression<'a>,
+         optional: bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(145);
+         Expression::from(if self.cur_kind() == Kind::PrivateIdentifier {
+             let private_ident = self.parse_private_identifier();
+             let span = self.end_span(lhs_start);
+@@ -994,6 +1038,7 @@
+         lhs: Expression<'a>,
+         optional: bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(146);
+         self.bump_any(); // advance `[`
+         let property = self.context_add(Context::In, Self::parse_expr);
+         self.expect(Kind::RBrack);
+@@ -1008,6 +1053,7 @@
+ 
+     /// [NewExpression](https://tc39.es/ecma262/#sec-new-operator)
+     fn parse_new_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(147);
+         let start = self.cur_start();
+         self.bump_any(); // bump `new`
+ 
+@@ -1094,6 +1140,7 @@
+         lhs: Expression<'a>,
+         in_optional_chain: &mut bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(148);
+         let mut lhs = lhs;
+         // The caller only enters here with the current token being `(` or `?.`. For `(`,
+         // `parse_member_expression_rest` is a no-op (`(` ∉ its FIRST set: `?.`, `.`, `[`,
+@@ -1171,6 +1218,7 @@
+         optional: bool,
+         type_parameters: Option<ArenaBox<'a, TSTypeParameterInstantiation<'a>>>,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(149);
+         // ArgumentList[Yield, Await] :
+         //   AssignmentExpression[+In, ?Yield, ?Await]
+         let opening_span = self.cur_token().span();
+@@ -1195,6 +1243,7 @@
+     }
+ 
+     fn parse_call_argument(&mut self) -> Argument<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(150);
+         if self.at(Kind::Dot3) {
+             Argument::SpreadElement(self.parse_spread_element())
+         } else {
+@@ -1204,6 +1253,7 @@
+ 
+     /// Section 13.4 Update Expression
+     fn parse_update_expression(&mut self, lhs_start: u32) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(151);
+         let kind = self.cur_kind();
+         // ++ -- prefix update expressions
+         if kind.is_update_operator() {
+@@ -1245,6 +1295,7 @@
+ 
+     /// Section 13.5 Unary Expression
+     pub(crate) fn parse_unary_expression_or_higher(&mut self, lhs_start: u32) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(152);
+         match self.cur_kind() {
+             // `UnaryExpression : (delete | void | typeof | + | - | ~ | !) UnaryExpression`
+             // e.g. `!x`, `-1`, `typeof y`, `void 0`, `delete a.b`
+@@ -1270,6 +1321,7 @@
+     }
+ 
+     pub(crate) fn parse_simple_unary_expression(&mut self, lhs_start: u32) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(153);
+         match self.cur_kind() {
+             kind if kind.is_unary_operator() => self.parse_unary_expression(),
+             Kind::LAngle => {
+@@ -1290,10 +1342,12 @@
+     /// type assertion either) is always an error. Report it against the `<` token with a help to
+     /// enable JSX in the parser options.
+     fn parse_jsx_in_non_jsx_error(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(154);
+         self.fatal_error(diagnostics::jsx_in_non_jsx(self.cur_token().span()))
+     }
+ 
+     fn parse_unary_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(155);
+         let start = self.cur_start();
+         let operator = map_unary_operator(self.cur_kind());
+         self.bump_any();
+@@ -1305,6 +1359,7 @@
+         &mut self,
+         lhs_precedence: Precedence,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(156);
+         let lhs_start = self.cur_start();
+ 
+         let lhs_parenthesized = self.at(Kind::LParen);
+@@ -1326,6 +1381,7 @@
+         lhs_parenthesized: bool,
+         min_precedence: Precedence,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(157);
+         // Pratt Parsing Algorithm
+         // <https://matklad.github.io/2020/04/13/simple-but-powerful-pratt-parsing.html>
+         let mut lhs = lhs;
+@@ -1454,6 +1510,7 @@
+         lhs: Expression<'a>,
+         allow_return_type_in_arrow_function: bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(158);
+         let question_span = self.token.span();
+         if !self.eat(Kind::Question) {
+             return lhs;
+@@ -1477,6 +1534,7 @@
+ 
+     /// `AssignmentExpression`[In, Yield, Await] :
+     pub(crate) fn parse_assignment_expression_or_higher(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(159);
+         self.parse_assignment_expression_or_higher_impl(
+             /* allow_return_type_in_arrow_function */ true,
+         )
+@@ -1486,6 +1544,7 @@
+         &mut self,
+         allow_return_type_in_arrow_function: bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(160);
+         let no_side_effects_comments =
+             self.lexer.trivia_builder.previous_token_no_side_effects_comments();
+         // [+Yield] YieldExpression
+@@ -1564,6 +1623,7 @@
+     }
+ 
+     fn set_pure_on_call_or_new_expr(expr: &mut Expression<'a>) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(161);
+         match expr.get_inner_expression_mut() {
+             Expression::CallExpression(call_expr) => {
+                 call_expr.pure = true;
+@@ -1595,6 +1655,7 @@
+     }
+ 
+     pub(crate) fn set_pure_on_function_expr(expr: &mut Expression<'a>) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(162);
+         match expr {
+             Expression::FunctionExpression(func) => {
+                 func.pure = true;
+@@ -1615,6 +1676,7 @@
+         left_parenthesized_span: Option<Span>,
+         allow_return_type_in_arrow_function: bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(163);
+         let operator = map_assignment_operator(self.cur_kind());
+         // 13.15.5 Destructuring Assignment
+         // LeftHandSideExpression = AssignmentExpression
+@@ -1647,6 +1709,7 @@
+         start: u32,
+         first_expression: Expression<'a>,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(164);
+         let mut expressions = ArenaVec::with_capacity_in(2, self);
+         expressions.push(first_expression);
+         while self.eat(Kind::Comma) {
+@@ -1676,6 +1739,7 @@
+     /// - Next token is `/` (division or regex literal)
+     /// - Next token cannot start an expression (`)`, `}`, `;`, etc.)
+     fn is_unambiguous_await(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(165);
+         let token = self.lexer.peek_token();
+ 
+         // Line break after await makes it ambiguous (could be ASI)
+@@ -1702,6 +1766,7 @@
+     /// ``AwaitExpression`[Yield]` :
+     ///     await `UnaryExpression`[?Yield, +Await]
+     fn parse_await_expression(&mut self, lhs_start: u32) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(166);
+         // Case 1: In await context (async function, module top-level, unambiguous mode top-level)
+         // Always parse as await expression
+         if self.ctx.has_await() {
+@@ -1749,6 +1814,7 @@
+     }
+ 
+     fn parse_decorated_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(167);
+         let start = self.cur_start();
+         let decorators = self.parse_decorators();
+         let modifiers = self.parse_modifiers(false, false);
+@@ -1760,6 +1826,7 @@
+     }
+ 
+     pub(crate) fn parse_decorators(&mut self) -> ArenaVec<'a, Decorator<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(168);
+         if self.at(Kind::At) {
+             let mut decorators = ArenaVec::with_capacity_in(1, self);
+             while self.at(Kind::At) {
+@@ -1776,6 +1843,7 @@
+     ///   ( `Expression`[+In, ?Yield, ?Await] )
+     ///   `DecoratorCallExpression`
+     pub(crate) fn parse_decorator(&mut self) -> Decorator<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(169);
+         let start = self.cur_start();
+         self.bump_any(); // bump @
+         let expr = self.context_add(Context::Decorator, Self::parse_lhs_expression_or_higher);
+@@ -1783,6 +1851,7 @@
+     }
+ 
+     fn is_yield_expression(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(170);
+         if self.at(Kind::Yield) {
+             if self.ctx.has_yield() {
+                 return true;
+--- a/vendor/oxc-parser/src/js/function.rs
++++ b/vendor/oxc-parser/src/js/function.rs
+@@ -11,16 +11,19 @@
+ 
+ impl FunctionKind {
+     pub(crate) fn is_id_required(self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(171);
+         matches!(self, Self::Declaration)
+     }
+ 
+     pub(crate) fn is_expression(self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(172);
+         self == Self::Expression
+     }
+ }
+ 
+ impl<'a, C: Config> ParserImpl<'a, C> {
+     pub(crate) fn at_function_with_async(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(173);
+         self.at(Kind::Function)
+             || self.at(Kind::Async) && {
+                 let token = self.lexer.peek_token();
+@@ -29,6 +32,7 @@
+     }
+ 
+     pub(crate) fn parse_function_body(&mut self) -> ArenaBox<'a, FunctionBody<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(174);
+         let start = self.cur_start();
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LCurly);
+@@ -47,6 +51,7 @@
+         func_kind: FunctionKind,
+         params_kind: FormalParameterKind,
+     ) -> (Option<ArenaBox<'a, TSThisParameter<'a>>>, ArenaBox<'a, FormalParameters<'a>>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(175);
+         let start = self.cur_start();
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LParen);
+@@ -72,6 +77,7 @@
+         func_kind: FunctionKind,
+         opening_span: Span,
+     ) -> (ArenaVec<'a, FormalParameter<'a>>, Option<ArenaBox<'a, FormalParameterRest<'a>>>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(176);
+         let mut list = ArenaVec::new_in(self);
+         let rest = self.parse_formal_parameters_list_into(&mut list, func_kind, opening_span);
+         (list, rest)
+@@ -85,6 +91,7 @@
+         func_kind: FunctionKind,
+         opening_span: Span,
+     ) -> Option<ArenaBox<'a, FormalParameterRest<'a>>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(177);
+         let mut rest: Option<ArenaBox<'a, FormalParameterRest<'a>>> = None;
+         let mut first = true;
+         let mut has_optional = false;
+@@ -180,6 +187,7 @@
+         start: u32,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> FormalParameter<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(178);
+         let modifiers = self.parse_modifiers(false, false);
+         if self.is_ts {
+             let allowed_modifiers = if func_kind == FunctionKind::Constructor {
+@@ -276,6 +284,7 @@
+         param_kind: FormalParameterKind,
+         modifiers: &Modifiers,
+     ) -> ArenaBox<'a, Function<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(179);
+         let ctx = self.ctx;
+         // `new.target` is allowed in a function's parameters and body (but not arrow
+         // functions, which are parsed via `parse_function_body` directly).
+@@ -385,6 +394,7 @@
+         r#async: bool,
+         stmt_ctx: StatementContext,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(180);
+         let func_kind = FunctionKind::Declaration;
+         let decl = self.parse_function_impl(start, r#async, func_kind);
+         if stmt_ctx.is_single_statement() {
+@@ -411,6 +421,7 @@
+         r#async: bool,
+         func_kind: FunctionKind,
+     ) -> ArenaBox<'a, Function<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(181);
+         self.expect(Kind::Function);
+         let generator = self.eat(Kind::Star).then_some(self.prev_token_end - 1);
+         let id = self.parse_function_id(func_kind, r#async, generator.is_some());
+@@ -433,6 +444,7 @@
+         func_kind: FunctionKind,
+         modifiers: &Modifiers,
+     ) -> ArenaBox<'a, Function<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(182);
+         let r#async = modifiers.contains(ModifierKind::Async);
+         self.expect(Kind::Function);
+         let generator = self.eat(Kind::Star).then_some(self.prev_token_end - 1);
+@@ -454,6 +466,7 @@
+         start: u32,
+         r#async: bool,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(183);
+         let func_kind = FunctionKind::Expression;
+         self.expect(Kind::Function);
+ 
+@@ -485,6 +498,7 @@
+         generator: Option<u32>,
+         func_kind: FunctionKind,
+     ) -> ArenaBox<'a, Function<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(184);
+         let start = self.cur_start();
+         self.parse_function(
+             start,
+@@ -502,6 +516,7 @@
+     /// yield [no `LineTerminator` here] `AssignmentExpression`
+     /// yield [no `LineTerminator` here] * `AssignmentExpression`
+     pub(crate) fn parse_yield_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(185);
+         let start = self.cur_start();
+         self.bump_any(); // advance `yield`
+ 
+@@ -542,6 +557,7 @@
+         r#async: bool,
+         generator: bool,
+     ) -> Option<BindingIdentifier<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(186);
+         let kind = self.cur_kind();
+         if kind.is_binding_identifier() {
+             let mut ctx = self.ctx;
+--- a/vendor/oxc-parser/src/js/grammar.rs
++++ b/vendor/oxc-parser/src/js/grammar.rs
+@@ -12,6 +12,7 @@
+ 
+ impl<'a, C: Config> CoverGrammar<'a, Expression<'a>, C> for AssignmentTarget<'a> {
+     fn cover(expr: Expression<'a>, p: &mut ParserImpl<'a, C>) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(187);
+         match expr {
+             Expression::ArrayExpression(array_expr) => {
+                 let pat = ArrayAssignmentTarget::cover(array_expr.unbox(), p);
+@@ -28,6 +29,7 @@
+ 
+ impl<'a, C: Config> CoverGrammar<'a, Expression<'a>, C> for SimpleAssignmentTarget<'a> {
+     fn cover(expr: Expression<'a>, p: &mut ParserImpl<'a, C>) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(188);
+         match expr {
+             Expression::Identifier(ident) => {
+                 SimpleAssignmentTarget::AssignmentTargetIdentifier(ident)
+@@ -97,6 +99,7 @@
+     // would otherwise carry this body's large stack frame + callee-saved spills on every call.
+     #[inline(never)]
+     fn cover(expr: ArrayExpression<'a>, p: &mut ParserImpl<'a, C>) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(189);
+         let len = expr.elements.len();
+         let mut elements = ArenaVec::with_capacity_in(len, p);
+         let mut rest = None;
+@@ -143,6 +146,7 @@
+ 
+ impl<'a, C: Config> CoverGrammar<'a, Expression<'a>, C> for AssignmentTargetMaybeDefault<'a> {
+     fn cover(expr: Expression<'a>, p: &mut ParserImpl<'a, C>) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(190);
+         match expr {
+             Expression::AssignmentExpression(assignment_expr) => {
+                 if assignment_expr.operator != AssignmentOperator::Assign {
+@@ -165,6 +169,7 @@
+     for AssignmentTargetWithDefault<'a>
+ {
+     fn cover(expr: AssignmentExpression<'a>, p: &mut ParserImpl<'a, C>) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(191);
+         AssignmentTargetWithDefault::new(expr.span, expr.left, expr.right, p)
+     }
+ }
+@@ -174,6 +179,7 @@
+     // inlining this large body into the hot `AssignmentTarget::cover` dispatcher.
+     #[inline(never)]
+     fn cover(expr: ObjectExpression<'a>, p: &mut ParserImpl<'a, C>) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(192);
+         let len = expr.properties.len();
+         let mut properties = ArenaVec::with_capacity_in(len, p);
+         let mut rest = None;
+@@ -215,6 +221,7 @@
+ 
+ impl<'a, C: Config> CoverGrammar<'a, ObjectProperty<'a>, C> for AssignmentTargetProperty<'a> {
+     fn cover(property: ObjectProperty<'a>, p: &mut ParserImpl<'a, C>) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(193);
+         if property.shorthand {
+             let binding = match property.key {
+                 PropertyKey::StaticIdentifier(ident) => {
+--- a/vendor/oxc-parser/src/js/module.rs
++++ b/vendor/oxc-parser/src/js/module.rs
+@@ -34,6 +34,7 @@
+         start: u32,
+         phase: Option<ImportPhase>,
+     ) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(194);
+         self.expect(Kind::LParen);
+         if self.eat(Kind::RParen) {
+             let error = diagnostics::import_requires_a_specifier(self.end_span(start));
+@@ -62,6 +63,7 @@
+ 
+     /// An argument of `ImportCall`. Spread elements are not allowed.
+     fn parse_import_argument(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(195);
+         if self.at(Kind::Dot3) {
+             let error = diagnostics::dynamic_import_argument_spread(self.cur_token().span());
+             return self.fatal_error(error);
+@@ -75,6 +77,7 @@
+         start: u32,
+         should_record_module_record: bool,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(196);
+         let token_after_import = self.cur_token();
+         let mut identifier_after_import: Option<BindingIdentifier<'_>> =
+             if self.cur_kind().is_binding_identifier() {
+@@ -280,6 +283,7 @@
+         default_specifier: Option<BindingIdentifier<'a>>,
+         import_kind: ImportOrExportKind,
+     ) -> ArenaVec<'a, ImportDeclarationSpecifier<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(197);
+         // If there is a default specifier, create a Vec with the default specifier in it,
+         // otherwise, create an empty Vec.
+         let mut specifiers = if default_specifier.is_some() {
+@@ -346,6 +350,7 @@
+ 
+     // import * as name from "module-name"
+     fn parse_import_namespace_specifier(&mut self) -> ImportDeclarationSpecifier<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(198);
+         let start = self.cur_start();
+         self.bump_any(); // advance `*`
+         self.expect(Kind::As);
+@@ -360,6 +365,7 @@
+         specifiers: &mut ArenaVec<'a, ImportDeclarationSpecifier<'a>>,
+         import_kind: ImportOrExportKind,
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(199);
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LCurly);
+         self.context_remove(self.ctx, |p| {
+@@ -376,6 +382,7 @@
+ 
+     /// [Import Attributes](https://tc39.es/proposal-import-attributes)
+     fn parse_import_attributes(&mut self) -> Option<ArenaBox<'a, WithClause<'a>>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(200);
+         let keyword_kind = self.cur_kind();
+         let keyword = match keyword_kind {
+             Kind::With => WithClauseKeyword::With,
+@@ -410,6 +417,7 @@
+     }
+ 
+     fn parse_import_attribute(&mut self) -> ImportAttribute<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(201);
+         let start = self.cur_start();
+         let key = match self.cur_kind() {
+             Kind::Str => ImportAttributeKey::StringLiteral(self.parse_literal_string()),
+@@ -429,6 +437,7 @@
+         &mut self,
+         start: u32,
+     ) -> ArenaBox<'a, TSExportAssignment<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(202);
+         self.expect(Kind::Eq);
+         let expression = self.parse_assignment_expression_or_higher();
+         self.asi();
+@@ -442,6 +451,7 @@
+         &mut self,
+         start: u32,
+     ) -> ArenaBox<'a, TSNamespaceExportDeclaration<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(203);
+         self.expect(Kind::As);
+         self.expect(Kind::Namespace);
+         let id = self.parse_identifier_name();
+@@ -454,6 +464,7 @@
+ 
+     /// Check the parse goal and placement of the `import` / `export` declaration at the current token.
+     pub(crate) fn check_module_declaration(&mut self, stmt_ctx: StatementContext) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(204);
+         // TypeScript cannot tell script from module by syntax,
+         // and permits module declarations in namespaces and ambient modules.
+         if self.is_ts {
+@@ -475,6 +486,7 @@
+         mut decorators: ArenaVec<'a, Decorator<'a>>,
+         stmt_ctx: StatementContext,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(205);
+         self.check_module_declaration(stmt_ctx);
+         self.bump_any(); // bump `export`
+         // `export` is unambiguously module syntax (ECMA-262 §16.2.3): commit to the
+@@ -582,6 +594,7 @@
+     //   ModuleExportName
+     //   ModuleExportName as ModuleExportName
+     fn parse_export_named_specifiers(&mut self, start: u32) -> ModuleDeclaration<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(206);
+         let export_kind = self.parse_import_or_export_kind();
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LCurly);
+@@ -666,6 +679,7 @@
+         start: u32,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> ArenaBox<'a, ExportDeclaration<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(207);
+         let decl_start = self.cur_start();
+         let reserved_ctx = self.ctx;
+         let modifiers =
+@@ -689,6 +703,7 @@
+         start: u32,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> ArenaBox<'a, ExportDefaultDeclaration<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(208);
+         let default_keyword_span = self.cur_token().span();
+         self.advance(Kind::Default);
+         let declaration = self.parse_export_default_declaration_kind(decorators);
+@@ -705,6 +720,7 @@
+         &mut self,
+         mut decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> ExportDefaultDeclarationKind<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(209);
+         let decl_start = self.cur_start();
+ 
+         // export default /* @__NO_SIDE_EFFECTS__ */ ...
+@@ -825,6 +841,7 @@
+         &mut self,
+         start: u32,
+     ) -> ArenaBox<'a, ExportAllDeclaration<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(210);
+         let export_kind = self.parse_import_or_export_kind();
+         self.bump_any(); // bump `star`
+         let exported = self.eat(Kind::As).then(|| self.parse_module_export_name());
+@@ -848,6 +865,7 @@
+         &mut self,
+         parent_import_kind: ImportOrExportKind,
+     ) -> ImportDeclarationSpecifier<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(211);
+         match self.parse_import_or_export_specifier(ImportOrExport::Import, parent_import_kind) {
+             ImportOrExportSpecifier::Import(specifier) => {
+                 ImportDeclarationSpecifier::ImportSpecifier(self.alloc(specifier))
+@@ -861,6 +879,7 @@
+         specifier_type: ImportOrExport,
+         parent_kind: ImportOrExportKind,
+     ) -> ImportOrExportSpecifier<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(212);
+         let specifier_start = self.cur_start();
+         let type_or_name_token = self.cur_token();
+         let type_or_name_token_kind = type_or_name_token.kind();
+@@ -995,6 +1014,7 @@
+     //   IdentifierName
+     //   StringLiteral
+     pub(crate) fn parse_module_export_name(&mut self) -> ModuleExportName<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(213);
+         match self.cur_kind() {
+             Kind::Str => {
+                 let literal = self.parse_literal_string();
+@@ -1015,6 +1035,7 @@
+     ///
+     /// Not `name.clone()` - `clone` copies `node_id` and the ID cells, bypassing the AST builder.
+     fn duplicate_module_export_name(&self, name: &ModuleExportName<'a>) -> ModuleExportName<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(214);
+         match name {
+             ModuleExportName::IdentifierName(ident) => {
+                 ModuleExportName::new_identifier_name(ident.span, ident.name, self)
+@@ -1035,6 +1056,7 @@
+     }
+ 
+     fn parse_import_or_export_kind(&mut self) -> ImportOrExportKind {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(215);
+         if !self.is_ts {
+             return ImportOrExportKind::Value;
+         }
+@@ -1082,6 +1104,7 @@
+         &mut self,
+         parent_export_kind: ImportOrExportKind,
+     ) -> ExportSpecifier<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(216);
+         match self.parse_import_or_export_specifier(ImportOrExport::Export, parent_export_kind) {
+             ImportOrExportSpecifier::Export(specifier) => specifier,
+             ImportOrExportSpecifier::Import(_) => unreachable!(),
+@@ -1089,6 +1112,7 @@
+     }
+ 
+     fn can_parse_module_export_name(&self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(217);
+         self.cur_kind().is_identifier_name() || self.at(Kind::Str)
+     }
+ }
+@@ -1102,6 +1126,7 @@
+     use crate::Parser;
+     #[test]
+     fn test_parse_import_declaration() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(218);
+         let src = "import foo from 'bar';";
+         parse_and_assert_import_declarations(src, |declarations| {
+             assert_eq!(declarations.len(), 1);
+@@ -1411,6 +1436,7 @@
+     // https://github.com/oxc-project/oxc/issues/11505
+     #[test]
+     fn test_type_from_js_file() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(219);
+         let src = "import type from '../type.js'";
+         let source_type = SourceType::default().with_typescript(false);
+         let allocator = Allocator::default();
+@@ -1436,6 +1462,7 @@
+         // takes a function which accepts the list of statements
+         f: fn(Vec<&oxc_ast::ast::Statement<'_>>) -> (),
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(220);
+         let source_type = SourceType::default().with_typescript(true);
+         let allocator = Allocator::default();
+         let ret = Parser::new(&allocator, src, source_type).parse();
+@@ -1453,6 +1480,7 @@
+         src: &'static str,
+         f: fn(Vec<&oxc_ast::ast::Statement<'_>>) -> (),
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(221);
+         let source_type = SourceType::default().with_typescript(true);
+         let allocator = Allocator::default();
+         let ret = Parser::new(&allocator, src, source_type).parse();
+@@ -1465,6 +1493,7 @@
+         // takes a function which accepts the list of statements
+         f: fn(Vec<&ArenaBox<'_, oxc_ast::ast::ImportDeclaration<'_>>>) -> (),
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(222);
+         let source_type = SourceType::default().with_typescript(true);
+         let allocator = Allocator::default();
+         let ret = Parser::new(&allocator, src, source_type).parse();
+--- a/vendor/oxc-parser/src/js/object.rs
++++ b/vendor/oxc-parser/src/js/object.rs
+@@ -17,6 +17,7 @@
+     ///     { `PropertyDefinitionList`[?Yield, ?Await] }
+     ///     { `PropertyDefinitionList`[?Yield, ?Await] , }
+     pub(crate) fn parse_object_expression(&mut self) -> ArenaBox<'a, ObjectExpression<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(223);
+         let start = self.cur_start();
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LCurly);
+@@ -41,6 +42,7 @@
+     }
+ 
+     fn parse_object_expression_property(&mut self) -> ObjectPropertyKind<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(224);
+         match self.cur_kind() {
+             Kind::Dot3 => ObjectPropertyKind::SpreadProperty(self.parse_spread_element()),
+             _ => ObjectPropertyKind::ObjectProperty(self.parse_object_literal_element()),
+@@ -49,6 +51,7 @@
+ 
+     /// `PropertyDefinition`[Yield, Await]
+     fn parse_object_literal_element(&mut self) -> ArenaBox<'a, ObjectProperty<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(225);
+         let start = self.cur_start();
+ 
+         let modifiers = self.parse_modifiers(
+@@ -144,6 +147,7 @@
+     /// `PropertyDefinition`[Yield, Await] :
+     ///   ... `AssignmentExpression`[+In, ?Yield, ?Await]
+     pub(crate) fn parse_spread_element(&mut self) -> ArenaBox<'a, SpreadElement<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(226);
+         let start = self.cur_start();
+         self.bump_any(); // advance `...`
+         let argument = self.parse_assignment_expression_or_higher();
+@@ -158,6 +162,7 @@
+         key: PropertyKey<'a>,
+         computed: bool,
+     ) -> ArenaBox<'a, ObjectProperty<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(227);
+         self.expect(Kind::Colon);
+         let value = self.parse_assignment_expression_or_higher();
+         ObjectProperty::boxed(
+@@ -176,6 +181,7 @@
+     ///    `LiteralPropertyName`
+     ///    `ComputedPropertyName`[?Yield, ?Await]
+     pub(crate) fn parse_property_name(&mut self) -> (PropertyKey<'a>, bool) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(228);
+         let mut computed = false;
+         let key = match self.cur_kind() {
+             Kind::Str => PropertyKey::from(self.parse_literal_expression()),
+@@ -203,6 +209,7 @@
+ 
+     /// `ComputedPropertyName`[Yield, Await] : [ `AssignmentExpression`[+In, ?Yield, ?Await] ]
+     pub(crate) fn parse_computed_property_name(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(229);
+         self.bump_any(); // advance `[`
+ 
+         let expression = self.context_add(Context::In, Self::parse_assignment_expression_or_higher);
+@@ -220,6 +227,7 @@
+         kind: PropertyKind,
+         modifiers: &Modifiers,
+     ) -> ArenaBox<'a, ObjectProperty<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(230);
+         let (key, computed) = self.parse_property_name();
+         let function = self.parse_method(false, None, FunctionKind::ObjectMethod);
+         match kind {
+--- a/vendor/oxc-parser/src/js/operator.rs
++++ b/vendor/oxc-parser/src/js/operator.rs
+@@ -41,11 +41,13 @@
+ 
+ #[inline]
+ pub fn kind_to_precedence(kind: Kind) -> Option<Precedence> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(231);
+     PRECEDENCE_TABLE[kind as usize]
+ }
+ 
+ #[inline]
+ pub fn map_binary_operator(kind: Kind) -> BinaryOperator {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(232);
+     match kind {
+         Kind::Eq2 => BinaryOperator::Equality,
+         Kind::Neq => BinaryOperator::Inequality,
+@@ -75,6 +77,7 @@
+ 
+ #[inline]
+ pub fn map_unary_operator(kind: Kind) -> UnaryOperator {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(233);
+     match kind {
+         Kind::Minus => UnaryOperator::UnaryNegation,
+         Kind::Plus => UnaryOperator::UnaryPlus,
+@@ -89,6 +92,7 @@
+ 
+ #[inline]
+ pub fn map_logical_operator(kind: Kind) -> LogicalOperator {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(234);
+     match kind {
+         Kind::Pipe2 => LogicalOperator::Or,
+         Kind::Amp2 => LogicalOperator::And,
+@@ -99,6 +103,7 @@
+ 
+ #[inline]
+ pub fn map_update_operator(kind: Kind) -> UpdateOperator {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(235);
+     match kind {
+         Kind::Plus2 => UpdateOperator::Increment,
+         Kind::Minus2 => UpdateOperator::Decrement,
+@@ -108,6 +113,7 @@
+ 
+ #[inline]
+ pub fn map_assignment_operator(kind: Kind) -> AssignmentOperator {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(236);
+     match kind {
+         Kind::Eq => AssignmentOperator::Assign,
+         Kind::PlusEq => AssignmentOperator::Addition,
+--- a/vendor/oxc-parser/src/js/statement.rs
++++ b/vendor/oxc-parser/src/js/statement.rs
+@@ -15,6 +15,7 @@
+     // The InputElementHashbangOrRegExp goal is used at the start of a Script
+     // or Module.
+     pub(crate) fn parse_hashbang(&mut self) -> Option<Hashbang<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(237);
+         if self.cur_kind() == Kind::HashbangComment {
+             let start = self.cur_start();
+             self.bump_any();
+@@ -34,6 +35,7 @@
+         &mut self,
+         in_ts_namespace_body: bool,
+     ) -> (ArenaVec<'a, Directive<'a>>, ArenaVec<'a, Statement<'a>>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(238);
+         let mut directives = ArenaVec::new_in(self);
+         let mut statements = ArenaVec::new_in(self);
+ 
+@@ -133,6 +135,7 @@
+         &mut self,
+         stmt_ctx: StatementContext,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(239);
+         let no_side_effects_comments =
+             self.lexer.trivia_builder.previous_token_no_side_effects_comments();
+ 
+@@ -208,6 +211,7 @@
+     }
+ 
+     fn set_pure_on_function_stmt(stmt: &mut Statement<'a>) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(240);
+         match stmt {
+             Statement::FunctionDeclaration(func) => {
+                 func.pure = true;
+@@ -252,6 +256,7 @@
+     }
+ 
+     fn parse_expression_or_labeled_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(241);
+         let start = self.cur_start();
+         let expr = self.parse_expr();
+         if let Expression::Identifier(ident) = &expr {
+@@ -268,6 +273,7 @@
+ 
+     /// Section 14.2 Block Statement
+     pub(crate) fn parse_block(&mut self) -> ArenaBox<'a, BlockStatement<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(242);
+         let start = self.cur_start();
+         let body = self.parse_normal_list(Kind::LCurly, Kind::RCurly, |p| {
+             p.parse_statement_list_item(StatementContext::StatementList)
+@@ -276,6 +282,7 @@
+     }
+ 
+     pub(crate) fn parse_block_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(243);
+         let block = self.parse_block();
+         Statement::BlockStatement(block)
+     }
+@@ -287,6 +294,7 @@
+         kind: VariableDeclarationKind,
+         stmt_ctx: StatementContext,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(244);
+         let decl = self.parse_variable_declaration(
+             start,
+             kind,
+@@ -303,6 +311,7 @@
+ 
+     /// Section 14.4 Empty Statement
+     fn parse_empty_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(245);
+         let start = self.cur_start();
+         self.bump_any(); // bump `;`
+         Statement::new_empty_statement(self.end_span(start), self)
+@@ -314,12 +323,14 @@
+         start: u32,
+         expression: Expression<'a>,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(246);
+         self.asi();
+         Statement::new_expression_statement(self.end_span(start), expression, self)
+     }
+ 
+     /// Section 14.6 If Statement
+     fn parse_if_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(247);
+         let start = self.cur_start();
+         self.bump_any(); // bump `if`
+         let test = self.parse_paren_expression();
+@@ -331,6 +342,7 @@
+ 
+     /// Section 14.7.2 Do-While Statement
+     fn parse_do_while_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(248);
+         let start = self.cur_start();
+         self.bump_any(); // advance `do`
+         let body = self.parse_statement_list_item(StatementContext::Do);
+@@ -342,6 +354,7 @@
+ 
+     /// Section 14.7.3 While Statement
+     fn parse_while_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(249);
+         let start = self.cur_start();
+         self.bump_any(); // bump `while`
+         let test = self.parse_paren_expression();
+@@ -351,6 +364,7 @@
+ 
+     /// Section 14.7.4 For Statement
+     fn parse_for_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(250);
+         let for_start = self.cur_start();
+         self.bump_any(); // bump `for`
+ 
+@@ -506,6 +520,7 @@
+         decl_kind: VariableDeclarationKind,
+         r#await: bool,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(251);
+         let init_declaration = self.context_remove(Context::In, |p| {
+             p.parse_variable_declaration(
+                 decl_start,
+@@ -519,6 +534,7 @@
+     }
+ 
+     pub(crate) fn is_using_declaration(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(252);
+         let token = self.lexer.peek_token();
+         let kind = token.kind();
+         (kind.is_binding_identifier() || kind == Kind::LCurly) && !token.is_on_new_line()
+@@ -530,6 +546,7 @@
+         parenthesis_opening_span: Span,
+         r#await: bool,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(253);
+         let using_decl =
+             self.context_remove(Context::In, |p| p.parse_using_declaration(StatementContext::For));
+ 
+@@ -555,6 +572,7 @@
+         init_declaration: ArenaBox<'a, VariableDeclaration<'a>>,
+         r#await: bool,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(254);
+         let kind = self.cur_kind();
+         if matches!(kind, Kind::In | Kind::Of) {
+             self.check_for_in_or_of_variable_declaration(&init_declaration, kind);
+@@ -587,6 +605,7 @@
+         declaration: &VariableDeclaration<'a>,
+         kind: Kind,
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(255);
+         debug_assert!(matches!(kind, Kind::In | Kind::Of));
+         let is_for_in = kind == Kind::In;
+ 
+@@ -619,6 +638,7 @@
+         init: Option<ForStatementInit<'a>>,
+         r#await: bool,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(256);
+         self.expect(Kind::Semicolon);
+         if let Some(ForStatementInit::VariableDeclaration(decl)) = &init {
+             for d in &decl.declarations {
+@@ -651,6 +671,7 @@
+         r#await: bool,
+         left: ForStatementLeft<'a>,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(257);
+         self.bump_any(); // bump `in`
+         let right = self.parse_expr();
+         self.expect_closing(Kind::RParen, parenthesis_opening_span);
+@@ -671,6 +692,7 @@
+         r#await: bool,
+         left: ForStatementLeft<'a>,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(258);
+         self.bump_any(); // bump `of`
+         let right = self.parse_assignment_expression_or_higher();
+         self.expect_closing(Kind::RParen, parenthesis_opening_span);
+@@ -682,6 +704,7 @@
+ 
+     /// Section 14.8 Continue Statement
+     fn parse_continue_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(259);
+         let start = self.cur_start();
+         self.bump_any(); // bump `continue`
+         let label =
+@@ -692,6 +715,7 @@
+ 
+     /// Section 14.9 Break Statement
+     fn parse_break_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(260);
+         let start = self.cur_start();
+         self.bump_any(); // bump `break`
+         let label =
+@@ -705,6 +729,7 @@
+     ///   return ;
+     ///   return [no `LineTerminator` here] Expression[+In, ?Yield, ?Await] ;
+     fn parse_return_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(261);
+         let start = self.cur_start();
+         self.bump_any(); // advance `return`
+         let argument = if self.eat(Kind::Semicolon) || self.can_insert_semicolon() {
+@@ -730,6 +755,7 @@
+ 
+     /// Section 14.11 With Statement
+     fn parse_with_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(262);
+         let start = self.cur_start();
+         self.bump_any(); // bump `with`
+         let object = self.parse_paren_expression();
+@@ -740,6 +766,7 @@
+ 
+     /// Section 14.12 Switch Statement
+     fn parse_switch_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(263);
+         let start = self.cur_start();
+         self.bump_any(); // advance `switch`
+         let discriminant = self.parse_paren_expression();
+@@ -765,6 +792,7 @@
+     }
+ 
+     pub(crate) fn parse_switch_case(&mut self) -> SwitchCase<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(264);
+         let start = self.cur_start();
+         let test = match self.cur_kind() {
+             Kind::Default => {
+@@ -813,6 +841,7 @@
+ 
+     /// Section 14.14 Throw Statement
+     fn parse_throw_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(265);
+         let start = self.cur_start();
+         self.bump_any(); // advance `throw`
+         if self.cur_token().is_on_new_line() {
+@@ -829,6 +858,7 @@
+ 
+     /// Section 14.15 Try Statement
+     fn parse_try_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(266);
+         let start = self.cur_start();
+         self.bump_any(); // bump `try`
+ 
+@@ -847,6 +877,7 @@
+     }
+ 
+     fn parse_catch_clause(&mut self) -> ArenaBox<'a, CatchClause<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(267);
+         let start = self.cur_start();
+         self.bump_any(); // advance `catch`
+         let pattern = if self.eat(Kind::LParen) {
+@@ -873,6 +904,7 @@
+ 
+     /// Section 14.16 Debugger Statement
+     fn parse_debugger_statement(&mut self) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(268);
+         let start = self.cur_start();
+         self.bump_any();
+         self.asi();
+@@ -881,6 +913,7 @@
+ 
+     /// Parse const declaration or `const enum`.
+     fn parse_const_statement(&mut self, stmt_ctx: StatementContext) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(269);
+         let start = self.cur_start();
+         self.bump_any();
+         if self.is_ts && self.at(Kind::Enum) {
+@@ -893,6 +926,7 @@
+ 
+     /// Parse import statement or import expression.
+     fn parse_import_statement(&mut self, stmt_ctx: StatementContext) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(270);
+         let start = self.cur_start();
+         if matches!(self.lexer.peek_token().kind(), Kind::Dot | Kind::LParen) {
+             // Parse the whole expression `import.meta.url`.
+@@ -906,6 +940,7 @@
+ 
+     /// Parse statements that start with `sync`.
+     fn parse_async_statement(&mut self, start: u32, stmt_ctx: StatementContext) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(271);
+         let token = self.lexer.peek_token();
+         if token.kind() == Kind::Function && !token.is_on_new_line() {
+             self.bump_any(); // bump `async`
+@@ -919,6 +954,7 @@
+ 
+     /// Parse statements that start with `@`.
+     fn parse_decorated_statement(&mut self, stmt_ctx: StatementContext) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(272);
+         let start = self.cur_start();
+         let decorators = self.parse_decorators();
+         let kind = self.cur_kind();
+--- a/vendor/oxc-parser/src/jsx/mod.rs
++++ b/vendor/oxc-parser/src/jsx/mod.rs
+@@ -17,12 +17,14 @@
+ 
+ impl<'a> Dummy<'a> for JSXClosing<'a> {
+     fn dummy(allocator: &'a Allocator) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(273);
+         JSXClosing::Fragment(Dummy::dummy(allocator))
+     }
+ }
+ 
+ impl<'a, C: Config> ParserImpl<'a, C> {
+     pub(crate) fn parse_jsx_expression(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(274);
+         let start = self.cur_start();
+         self.bump_any(); // bump `<`
+         let kind = self.cur_kind();
+@@ -51,6 +53,7 @@
+         start: u32,
+         in_jsx_child: bool,
+     ) -> ArenaBox<'a, JSXFragment<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(275);
+         self.expect_jsx_child(Kind::RAngle);
+         let opening_fragment = JSXOpeningFragment::new(self.end_span(start), self);
+         let (children, closing) = self.parse_jsx_children_and_closing(in_jsx_child);
+@@ -79,6 +82,7 @@
+         start: u32,
+         in_jsx_child: bool,
+     ) -> ArenaBox<'a, JSXElement<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(276);
+         let (opening_element, self_closing) = self.parse_jsx_opening_element(start, in_jsx_child);
+         let (children, closing_element) = if self_closing {
+             (ArenaVec::new_in(self), None)
+@@ -119,6 +123,7 @@
+         ArenaBox<'a, JSXOpeningElement<'a>>,
+         bool, // `true` if self-closing
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(277);
+         let name = self.parse_jsx_element_name();
+         // <Component<TsType> for tsx
+         let type_arguments = if self.is_ts { self.try_parse_type_arguments() } else { None };
+@@ -139,6 +144,7 @@
+     ///   `JSXNamespacedName`
+     ///   `JSXMemberExpression`
+     fn parse_jsx_element_name(&mut self) -> JSXElementName<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(278);
+         let start = self.cur_start();
+         let (identifier, contains_dash) = self.parse_jsx_identifier();
+ 
+@@ -206,6 +212,7 @@
+         start: u32,
+         object: &JSXIdentifier<'a>,
+     ) -> ArenaBox<'a, JSXMemberExpression<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(279);
+         let mut object = if object.name == "this" {
+             JSXMemberExpressionObject::new_this_expression(object.span, self)
+         } else {
+@@ -251,6 +258,7 @@
+         &mut self,
+         in_jsx_child: bool,
+     ) -> (ArenaVec<'a, JSXChild<'a>>, JSXClosing<'a>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(280);
+         let mut children = ArenaVec::new_in(self);
+         let closing = self.parse_jsx_children_and_closing_into(&mut children, in_jsx_child);
+         (children, closing)
+@@ -263,6 +271,7 @@
+         children: &mut ArenaVec<'a, JSXChild<'a>>,
+         in_jsx_child: bool,
+     ) -> JSXClosing<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(281);
+         loop {
+             if self.fatal_error.is_some() {
+                 // Return dummy closing fragment on fatal error
+@@ -334,6 +343,7 @@
+         open_angle_start: u32,
+         in_jsx_child: bool,
+     ) -> JSXClosing<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(282);
+         if self.at(Kind::RAngle) {
+             // Closing fragment: </>
+             if in_jsx_child {
+@@ -364,6 +374,7 @@
+         start: u32,
+         in_jsx_child: bool,
+     ) -> ArenaBox<'a, JSXExpressionContainer<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(283);
+         let expr = if self.at(Kind::RCurly) {
+             if in_jsx_child {
+                 self.expect_jsx_child(Kind::RCurly);
+@@ -405,6 +416,7 @@
+     /// `JSXChildExpression` :
+     ///   { ... `AssignmentExpression` }
+     fn parse_jsx_spread_child(&mut self, start: u32) -> ArenaBox<'a, JSXSpreadChild<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(284);
+         let expr = self.parse_expr();
+         self.expect_jsx_child(Kind::RCurly);
+         JSXSpreadChild::boxed(self.end_span(start), expr, self)
+@@ -414,6 +426,7 @@
+     ///   `JSXSpreadAttribute` `JSXAttributes_opt`
+     ///   `JSXAttribute` `JSXAttributes_opt`
+     fn parse_jsx_attributes(&mut self) -> ArenaVec<'a, JSXAttributeItem<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(285);
+         let mut attributes = ArenaVec::new_in(self);
+         loop {
+             let kind = self.cur_kind();
+@@ -436,6 +449,7 @@
+     /// `JSXAttribute` :
+     ///   `JSXAttributeName` `JSXAttributeInitializer_opt`
+     fn parse_jsx_attribute(&mut self) -> ArenaBox<'a, JSXAttribute<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(286);
+         let start = self.cur_start();
+         let name = self.parse_jsx_attribute_name();
+         let value = if self.at(Kind::Eq) {
+@@ -450,6 +464,7 @@
+     /// `JSXSpreadAttribute` :
+     ///   { ... `AssignmentExpression` }
+     fn parse_jsx_spread_attribute(&mut self) -> ArenaBox<'a, JSXSpreadAttribute<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(287);
+         let start = self.cur_start();
+         self.bump_any(); // bump `{`
+         self.expect(Kind::Dot3);
+@@ -462,6 +477,7 @@
+     ///   `JSXIdentifier`
+     ///   `JSXNamespacedName`
+     fn parse_jsx_attribute_name(&mut self) -> JSXAttributeName<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(288);
+         let start = self.cur_start();
+         let (identifier, _) = self.parse_jsx_identifier();
+ 
+@@ -479,6 +495,7 @@
+     }
+ 
+     fn parse_jsx_attribute_value(&mut self) -> JSXAttributeValue<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(289);
+         match self.cur_kind() {
+             Kind::Str => {
+                 let str_lit = self.parse_literal_string();
+@@ -511,6 +528,7 @@
+         JSXIdentifier<'a>, // JSX identifier
+         bool,              // `true` if contains `-`, or if parsing failed (see below)
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(290);
+         let start = self.cur_start();
+         let kind = self.cur_kind();
+         if kind != Kind::Ident && !kind.is_any_keyword() {
+@@ -529,6 +547,7 @@
+     }
+ 
+     fn parse_jsx_text(&mut self) -> ArenaBox<'a, JSXText<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(291);
+         let span = self.cur_token().span();
+         let raw = Str::from(self.cur_src());
+         let value = Str::from(self.cur_string());
+@@ -537,6 +556,7 @@
+     }
+ 
+     fn jsx_element_name_eq(lhs: &JSXElementName<'a>, rhs: &JSXElementName<'a>) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(292);
+         match (lhs, rhs) {
+             (JSXElementName::Identifier(lhs), JSXElementName::Identifier(rhs)) => {
+                 lhs.name == rhs.name
+@@ -560,6 +580,7 @@
+         lhs: &JSXMemberExpression<'a>,
+         rhs: &JSXMemberExpression<'a>,
+     ) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(293);
+         if lhs.property.name != rhs.property.name {
+             return false;
+         }
+--- a/vendor/oxc-parser/src/lexer/mod.rs
++++ b/vendor/oxc-parser/src/lexer/mod.rs
+@@ -248,11 +248,13 @@
+ 
+         self.tokens.truncate(checkpoint.tokens_len);
+         self.source.set_position(checkpoint.source_position);
++        oxc_allocator::mantle_guard::lexer_rewind(self.offset());
+         self.trivia_builder.set_pure_comments(checkpoint.pure_comments);
+         self.trivia_builder.set_no_side_effects_comments(checkpoint.no_side_effects_comments);
+     }
+ 
+     pub fn peek_token(&mut self) -> Token {
++        oxc_allocator::mantle_guard::lexer_peek();
+         let checkpoint = self.checkpoint();
+         let token = self.next_token();
+         self.rewind(checkpoint);
+@@ -277,6 +279,7 @@
+     /// Read next token in file.
+     /// Use `first_token` for first token, and this method for all further tokens.
+     pub fn next_token(&mut self) -> Token {
++        oxc_allocator::mantle_guard::token(self.offset());
+         let kind = self.read_next_token();
+         self.finish_next(kind)
+     }
+--- a/vendor/oxc-parser/src/lib.rs
++++ b/vendor/oxc-parser/src/lib.rs
+@@ -265,6 +265,7 @@
+ 
+ impl Default for ParseOptions {
+     fn default() -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(294);
+         Self {
+             #[cfg(feature = "regular_expression")]
+             parse_regular_expression: false,
+@@ -295,6 +296,7 @@
+     /// - `source_text`: Source code to parse
+     /// - `source_type`: Source type (e.g. JavaScript, TypeScript, JSX, ESM Module, Script)
+     pub fn new(allocator: &'a Allocator, source_text: &'a str, source_type: SourceType) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(295);
+         let options = ParseOptions::default();
+         Self { allocator, source_text, source_type, options, config: NoTokensParserConfig }
+     }
+@@ -304,6 +306,7 @@
+     /// Set parse options
+     #[must_use]
+     pub fn with_options(mut self, options: ParseOptions) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(296);
+         self.options = options;
+         self
+     }
+@@ -313,6 +316,7 @@
+     /// See [`ParserConfig`] for more details.
+     #[must_use]
+     pub fn with_config<Config: ParserConfig>(self, config: Config) -> Parser<'a, Config> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(297);
+         Parser {
+             allocator: self.allocator,
+             source_text: self.source_text,
+@@ -345,6 +349,7 @@
+     impl UniquePromise {
+         #[inline]
+         fn new() -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(298);
+             Self(())
+         }
+ 
+@@ -353,6 +358,7 @@
+         /// as it allows circumventing safety invariants of the parser.
+         #[cfg(any(test, feature = "benchmarking"))]
+         pub fn new_for_tests_and_benchmarks() -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(299);
+             Self(())
+         }
+     }
+@@ -375,6 +381,7 @@
+         // call to `Any::type_id` and folds the comparison), leaving each monomorphization
+         // as a single call into the matching helper.
+         pub fn parse(self) -> ParserReturn<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(300);
+             let config: &dyn Any = &self.config;
+             if config.is::<NoTokensParserConfig>() {
+                 parse_with_no_tokens_config(
+@@ -436,6 +443,7 @@
+         // # Implementation note
+         // Dispatches via `Any`, same as `parse` does.
+         pub fn parse_expression(self) -> Result<Expression<'a>, Diagnostics> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(301);
+             let config: &dyn Any = &self.config;
+             if config.is::<NoTokensParserConfig>() {
+                 parse_expression_with_no_tokens_config(
+@@ -507,6 +515,7 @@
+         source_type: SourceType,
+         options: ParseOptions,
+     ) -> ParserReturn<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(302);
+         ParserImpl::<NoTokensParserConfig>::new(
+             allocator,
+             source_text,
+@@ -525,6 +534,7 @@
+         source_type: SourceType,
+         options: ParseOptions,
+     ) -> ParserReturn<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(303);
+         ParserImpl::<TokensParserConfig>::new(
+             allocator,
+             source_text,
+@@ -544,6 +554,7 @@
+         options: ParseOptions,
+         config: RuntimeParserConfig,
+     ) -> ParserReturn<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(304);
+         ParserImpl::<RuntimeParserConfig>::new(
+             allocator,
+             source_text,
+@@ -562,6 +573,7 @@
+         source_type: SourceType,
+         options: ParseOptions,
+     ) -> Result<Expression<'a>, Diagnostics> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(305);
+         ParserImpl::<NoTokensParserConfig>::new(
+             allocator,
+             source_text,
+@@ -580,6 +592,7 @@
+         source_type: SourceType,
+         options: ParseOptions,
+     ) -> Result<Expression<'a>, Diagnostics> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(306);
+         ParserImpl::<TokensParserConfig>::new(
+             allocator,
+             source_text,
+@@ -599,6 +612,7 @@
+         options: ParseOptions,
+         config: RuntimeParserConfig,
+     ) -> Result<Expression<'a>, Diagnostics> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(307);
+         ParserImpl::<RuntimeParserConfig>::new(
+             allocator,
+             source_text,
+@@ -678,6 +692,7 @@
+         config: C,
+         unique: UniquePromise,
+     ) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(308);
+         Self {
+             options,
+             lexer: Lexer::new(allocator, source_text, source_type, config.lexer_config(), unique),
+@@ -702,6 +717,7 @@
+     /// Recoverable errors are stored inside `errors`.
+     #[inline]
+     pub fn parse(mut self) -> ParserReturn<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(309);
+         let mut program = self.parse_program();
+         let mut has_fatal_error = false;
+ 
+@@ -790,6 +806,7 @@
+     }
+ 
+     pub fn parse_expression(mut self) -> Result<Expression<'a>, Diagnostics> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(310);
+         // initialize cur_token and prev_token by moving onto the first token
+         self.bump_any();
+         let expr = self.parse_expr();
+@@ -815,6 +832,7 @@
+ 
+     #[expect(clippy::cast_possible_truncation)]
+     fn parse_program(&mut self) -> Program<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(311);
+         // Initialize by moving onto the first token.
+         // Checks for hashbang comment.
+         self.token = self.lexer.first_token();
+@@ -857,6 +875,7 @@
+     /// `await / x / u` (identifier with divisions). If ESM syntax is detected,
+     /// we need to reparse them with the await context enabled.
+     fn reparse_potential_top_level_awaits(&mut self, statements: &mut ArenaVec<'a, Statement<'a>>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(312);
+         let original_tokens =
+             if self.lexer.config.tokens() { Some(self.lexer.take_tokens()) } else { None };
+         let original = original_tokens.as_ref().map_or(&[][..], |tokens| tokens.as_slice());
+@@ -953,6 +972,7 @@
+     }
+ 
+     fn default_context(source_type: SourceType, options: ParseOptions) -> Context {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(313);
+         let mut ctx = Context::default().and_ambient(source_type.is_typescript_definition());
+         if source_type.is_module() {
+             // for [top-level-await](https://tc39.es/proposal-top-level-await/)
+@@ -972,6 +992,7 @@
+     /// Check for Flow declaration if the file cannot be parsed.
+     /// The declaration must be [on the first line before any code](https://flow.org/en/docs/usage/#toc-prepare-your-code-for-flow)
+     fn flow_error(&mut self) -> Option<ParserDiagnostic<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(314);
+         if !self.source_type.is_javascript() {
+             return None;
+         }
+@@ -985,6 +1006,7 @@
+     }
+ 
+     fn check_unfinished_errors(&mut self) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(315);
+         use oxc_span::GetSpan;
+         // PropertyDefinition : cover_initialized_name
+         // It is a Syntax Error if any source text is matched by this production.
+@@ -997,6 +1019,7 @@
+     /// Original parsing error is not real - `Lexer::new` substituted "\0" as the source text.
+     #[cold]
+     fn overlong_error(&self) -> Option<ParserDiagnostic<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(316);
+         if self.source_text.len() > MAX_LEN {
+             return Some(diagnostics::overlong_source());
+         }
+@@ -1005,6 +1028,7 @@
+ 
+     #[inline]
+     fn alloc<T>(&self, value: T) -> ArenaBox<'a, T> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(317);
+         ArenaBox::new_in(value, self)
+     }
+ }
+@@ -1038,6 +1062,7 @@
+ 
+     #[test]
+     fn parse_program_smoke_test() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(320);
+         let allocator = Allocator::default();
+         let source_type = SourceType::default();
+         let source = "";
+@@ -1049,6 +1074,7 @@
+ 
+     #[test]
+     fn parse_expression_smoke_test() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(321);
+         let allocator = Allocator::default();
+         let source_type = SourceType::default();
+         let source = "a";
+@@ -1058,6 +1084,7 @@
+ 
+     #[test]
+     fn parse_expression_rejects_trailing_tokens() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(322);
+         let allocator = Allocator::default();
+         let source_type = SourceType::default();
+         for source in ["a b", "a;", "let x = 1"] {
+@@ -1067,6 +1094,7 @@
+ 
+     #[test]
+     fn flow_error() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(323);
+         let allocator = Allocator::default();
+         let source_type = SourceType::default();
+         let sources = [
+@@ -1089,6 +1117,7 @@
+ 
+     #[test]
+     fn ts_module_declaration() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(324);
+         let allocator = Allocator::default();
+         let source_type = SourceType::from_path(Path::new("module.ts")).unwrap();
+         let source =
+@@ -1129,6 +1158,7 @@
+ 
+     #[test]
+     fn directives() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(325);
+         let allocator = Allocator::default();
+         let source_type = SourceType::default();
+         let sources = [
+@@ -1145,6 +1175,7 @@
+ 
+     #[test]
+     fn v8_intrinsics() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(326);
+         let allocator = Allocator::default();
+         let source_type = SourceType::default();
+         {
+@@ -1194,6 +1225,7 @@
+ 
+     #[test]
+     fn comments() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(327);
+         let allocator = Allocator::default();
+         let source_type = SourceType::default().with_typescript(true);
+         let sources = [
+@@ -1214,6 +1246,7 @@
+ 
+     #[test]
+     fn hashbang() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(328);
+         let allocator = Allocator::default();
+         let source_type = SourceType::default();
+         let source = "#!/usr/bin/node\n;";
+@@ -1223,6 +1256,7 @@
+ 
+     #[test]
+     fn unambiguous() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(329);
+         let allocator = Allocator::default();
+         let source_type = SourceType::unambiguous();
+         assert!(source_type.is_unambiguous());
+@@ -1241,6 +1275,7 @@
+ 
+     #[test]
+     fn binary_file() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(330);
+         let allocator = Allocator::default();
+         let source_type = SourceType::default();
+ 
+@@ -1258,6 +1293,7 @@
+ 
+     #[test]
+     fn memory_leak() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(331);
+         let allocator = Allocator::default();
+         let source_type = SourceType::default();
+         let sources = ["2n", ";'1234567890123456789012345678901234567890'"];
+@@ -1274,6 +1310,7 @@
+     #[cfg(not(miri))]
+     #[test]
+     fn overlong_source() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(332);
+         use std::{
+             alloc::{self, Layout},
+             ptr::NonNull,
+@@ -1298,6 +1335,7 @@
+             };
+ 
+             fn new() -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(333);
+                 // SAFETY: `LAYOUT` is valid and non-zero size.
+                 let ptr = unsafe { alloc::alloc_zeroed(Self::LAYOUT) };
+                 let Some(ptr) = NonNull::new(ptr) else {
+@@ -1307,6 +1345,7 @@
+             }
+ 
+             fn as_str(&self) -> &str {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(334);
+                 // SAFETY: `self.ptr` is pointer to start of `LEN` initialized and zeroed bytes.
+                 // A slice consisting entirely of zeros is valid UTF-8.
+                 unsafe {
+@@ -1348,6 +1387,7 @@
+     #[cfg(not(miri))]
+     #[test]
+     fn legal_length_source() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(335);
+         // Build a string MAX_LEN bytes long which doesn't take too long to parse
+         let head = "const x = 1;\n/*";
+         let foot = "*/\nconst y = 2;\n";
+@@ -1368,6 +1408,7 @@
+     // must not take the real token before it with it.
+     #[test]
+     fn tokens_when_lexing_ends_in_error() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(336);
+         let allocator = Allocator::default();
+         let ret = Parser::new(&allocator, "foo();\n'unterminated", SourceType::default())
+             .with_config(config::TokensParserConfig)
+@@ -1395,6 +1436,7 @@
+ 
+     #[test]
+     fn tokens_after_unambiguous_await_reparse() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(337);
+         for source in [
+             "await /x/u; export {};",
+             // Reparsing merges `/a/`, but splits `/b/g`, increasing the token count.
+@@ -1428,6 +1470,7 @@
+     // overwrite an unrelated token in the collected stream.
+     #[test]
+     fn tokens_when_template_substitution_fails() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(338);
+         let allocator = Allocator::default();
+         let ret = Parser::new(&allocator, "`${}`", SourceType::default())
+             .with_config(config::TokensParserConfig)
+--- a/vendor/oxc-parser/src/modifiers.rs
++++ b/vendor/oxc-parser/src/modifiers.rs
+@@ -96,11 +96,13 @@
+ 
+         #[inline]
+         pub fn contains(&self, target: ModifierKind) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(339);
+             self.kinds.contains(target)
+         }
+ 
+         #[inline]
+         pub fn kinds(&self) -> ModifierKinds {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(340);
+             self.kinds
+         }
+ 
+@@ -108,6 +110,7 @@
+         ///
+         /// Order follows discriminant order (not source order).
+         pub fn iter(&self) -> impl Iterator<Item = Modifier> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(341);
+             self.kinds.iter().map(|kind| {
+                 // SAFETY: Bits in `kinds` are set and the corresponding offset in `offsets` are initialized together
+                 // (in `add` method). `kinds.iter()` only yields kinds whose bit is set. So `offsets[kind as usize]`
+@@ -119,6 +122,7 @@
+ 
+         /// Look up a specific modifier by [`ModifierKind`].
+         pub fn get(&self, kind: ModifierKind) -> Option<Modifier> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(342);
+             if self.kinds.contains(kind) {
+                 // SAFETY: Bits in `kinds` are set and the corresponding offset in `offsets` are initialized together
+                 // (in `add` method). Here, bit for `kind` is set, so `offsets[kind as usize]` must be initialized.
+@@ -131,36 +135,43 @@
+ 
+         #[inline]
+         pub fn contains_async(&self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(343);
+             self.kinds.contains(ModifierKind::Async)
+         }
+ 
+         #[inline]
+         pub fn contains_const(&self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(344);
+             self.kinds.contains(ModifierKind::Const)
+         }
+ 
+         #[inline]
+         pub fn contains_declare(&self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(345);
+             self.kinds.contains(ModifierKind::Declare)
+         }
+ 
+         #[inline]
+         pub fn contains_abstract(&self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(346);
+             self.kinds.contains(ModifierKind::Abstract)
+         }
+ 
+         #[inline]
+         pub fn contains_readonly(&self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(347);
+             self.kinds.contains(ModifierKind::Readonly)
+         }
+ 
+         #[inline]
+         pub fn contains_override(&self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(348);
+             self.kinds.contains(ModifierKind::Override)
+         }
+ 
+         #[inline]
+         pub fn contains_accessibility(&self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(349);
+             self.kinds.intersects(ModifierKinds::new([
+                 ModifierKind::Private,
+                 ModifierKind::Protected,
+@@ -170,12 +181,14 @@
+ 
+         #[inline]
+         pub fn accessibility(&self) -> Option<TSAccessibility> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(350);
+             self.kinds.accessibility()
+         }
+     }
+ 
+     impl Debug for Modifiers {
+         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(351);
+             f.debug_list().entries(self.iter()).finish()
+         }
+     }
+@@ -228,6 +241,7 @@
+     /// `value` must be a valid discriminant for [`ModifierKind`].
+     #[inline]
+     unsafe fn from_usize_unchecked(value: usize) -> Self {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(352);
+         debug_assert!(Self::VARIANTS.iter().any(|&kind| kind as usize == value));
+         // SAFETY: Caller guarantees `value` is a valid discriminant for `ModifierKind`
+         #[expect(clippy::cast_possible_truncation)]
+@@ -268,6 +282,7 @@
+     type Error = ();
+ 
+     fn try_from(kind: Kind) -> Result<Self, Self::Error> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(353);
+         match kind {
+             Kind::Abstract => Ok(Self::Abstract),
+             Kind::Declare => Ok(Self::Declare),
+@@ -291,6 +306,7 @@
+ 
+ impl Display for ModifierKind {
+     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(354);
+         f.write_str(self.as_str())
+     }
+ }
+@@ -381,6 +397,7 @@
+ 
+         /// Iterate over all present [`ModifierKind`]s.
+         pub fn iter(self) -> impl Iterator<Item = ModifierKind> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(355);
+             let mut remaining = self.0;
+             iter::from_fn(move || {
+                 // Exit if there are no more bits set
+@@ -402,6 +419,7 @@
+         /// <https://godbolt.org/z/zc8WEs5o5>
+         #[inline]
+         pub fn accessibility(self) -> Option<TSAccessibility> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(356);
+             // Check that `Private`, `Protected`, and `Public` have discriminants in a tightly packed range
+             // i.e. they are one after another
+             const MIN_DISCRIMINANT: usize = min(
+@@ -472,6 +490,7 @@
+ 
+     impl Display for ModifierKinds {
+         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(357);
+             for (i, kind) in self.iter().enumerate() {
+                 if i != 0 {
+                     f.write_str(", ")?;
+@@ -484,6 +503,7 @@
+ 
+     impl Debug for ModifierKinds {
+         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(358);
+             f.debug_list().entries(self.iter()).finish()
+         }
+     }
+@@ -492,6 +512,7 @@
+ 
+ impl<C: Config> ParserImpl<'_, C> {
+     pub(crate) fn eat_modifiers_before_declaration(&mut self) -> Modifiers {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(359);
+         let mut modifiers = Modifiers::empty();
+         while let Some(modifier_kind) = self.get_modifier() {
+             let modifier = Modifier::new(self.cur_start(), modifier_kind);
+@@ -503,6 +524,7 @@
+     }
+ 
+     fn get_modifier(&mut self) -> Option<ModifierKind> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(360);
+         let cur_kind = self.cur_kind();
+         let modifier_kind = ModifierKind::try_from(cur_kind).ok()?;
+         // Peek the token after the modifier keyword to decide whether the keyword really is a
+@@ -522,6 +544,7 @@
+     }
+ 
+     fn modifier(&mut self, kind: Kind, start: u32) -> Modifier {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(361);
+         let modifier_kind = ModifierKind::try_from(kind).unwrap_or_else(|()| {
+             self.set_unexpected();
+             ModifierKind::Abstract // Dummy value
+@@ -534,6 +557,7 @@
+         permit_const_as_modifier: bool,
+         stop_on_start_of_class_static_block: bool,
+     ) -> Modifiers {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(362);
+         let mut modifiers = Modifiers::empty();
+ 
+         while let Some(modifier) = self.try_parse_modifier(
+@@ -554,6 +578,7 @@
+         permit_const_as_modifier: bool,
+         stop_on_start_of_class_static_block: bool,
+     ) -> Option<Modifier> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(363);
+         let start = self.cur_start();
+         let kind = self.cur_kind();
+ 
+@@ -592,6 +617,7 @@
+     }
+ 
+     pub(crate) fn parse_contextual_modifier(&mut self, kind: Kind) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(364);
+         if self.at(kind) && self.next_token_can_follow_modifier() {
+             self.bump_any();
+             true
+@@ -601,6 +627,7 @@
+     }
+ 
+     fn parse_any_contextual_modifier(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(365);
+         if self.cur_kind().is_modifier_kind() && self.next_token_can_follow_modifier() {
+             self.bump_any();
+             true
+@@ -618,6 +645,7 @@
+     /// but `lookahead`'s rewind always discarded it, and the real error still fires on the
+     /// non-speculative bump performed by the caller once this returns `true`.
+     pub(crate) fn next_token_can_follow_modifier(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(366);
+         let cur_kind = self.cur_kind();
+         let next = self.lexer.peek_token();
+         let next_kind = next.kind();
+@@ -631,11 +659,13 @@
+     }
+ 
+     fn next_token_is_on_same_line_and_can_follow_modifier(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(367);
+         let next = self.lexer.peek_token();
+         !next.is_on_new_line() && Self::can_follow_modifier(next.kind())
+     }
+ 
+     fn can_follow_modifier(kind: Kind) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(368);
+         match kind {
+             Kind::PrivateIdentifier | Kind::LBrack | Kind::LCurly | Kind::Star | Kind::Dot3 => true,
+             kind => kind.is_identifier_or_keyword(),
+@@ -643,6 +673,7 @@
+     }
+ 
+     fn can_follow_get_or_set_keyword(kind: Kind) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(369);
+         kind == Kind::LBrack || kind == Kind::PrivateIdentifier || kind.is_literal_property_name()
+     }
+ }
+@@ -723,6 +754,7 @@
+ impl<'a, C: Config> ParserImpl<'a, C> {
+     #[inline]
+     fn check_modifier(&mut self, existing_kinds: ModifierKinds, modifier: Modifier) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(370);
+         // Do a quick check that this modifier is not illegal in this position.
+         //
+         // This is just 2 instructions:
+@@ -743,6 +775,7 @@
+     #[cold]
+     #[inline(never)]
+     fn illegal_modifier_error(&mut self, existing_kinds: ModifierKinds, modifier: Modifier) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(371);
+         const ACCESSIBILITY_KINDS: ModifierKinds = ModifierKinds::new([
+             ModifierKind::Public,
+             ModifierKind::Private,
+@@ -824,6 +857,7 @@
+             #[cold]
+             #[inline(never)]
+             fn collect_disallowed(modifiers: &Modifiers, allowed: ModifierKinds) -> Vec<Modifier> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(372);
+                 // Sort modifiers to produce errors in source code order
+                 let mut disallowed_modifiers = modifiers
+                     .iter()
+@@ -844,6 +878,7 @@
+             ) where
+                 F: Fn(Modifier, Option<ModifierKinds>) -> ParserDiagnostic<'a>,
+             {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(373);
+                 let disallowed_modifiers = collect_disallowed(modifiers, allowed);
+ 
+                 debug_assert!(!disallowed_modifiers.is_empty());
+@@ -872,11 +907,13 @@
+ 
+     #[test]
+     fn accessibility_none() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(374);
+         assert_eq!(ModifierKinds::none().accessibility(), None);
+     }
+ 
+     #[test]
+     fn accessibility_non_accessibility_modifiers() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(375);
+         for kind in ModifierKind::VARIANTS {
+             if matches!(
+                 kind,
+@@ -890,6 +927,7 @@
+ 
+     #[test]
+     fn accessibility_single() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(376);
+         assert_eq!(
+             ModifierKinds::new([ModifierKind::Private]).accessibility(),
+             Some(TSAccessibility::Private),
+@@ -906,6 +944,7 @@
+ 
+     #[test]
+     fn accessibility_with_other_modifiers() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(377);
+         let kinds = ModifierKinds::new([ModifierKind::Static, ModifierKind::Public]);
+         assert_eq!(kinds.accessibility(), Some(TSAccessibility::Public));
+ 
+@@ -919,6 +958,7 @@
+ 
+     #[test]
+     fn accessibility_multiple_accessibility_modifiers() {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(378);
+         // Multiple accessibility modifiers is a syntax error, but the function should still
+         // return a deterministic result. Priority: Public > Protected > Private.
+         let kinds = ModifierKinds::new([ModifierKind::Private, ModifierKind::Protected]);
+--- a/vendor/oxc-parser/src/ts/statement.rs
++++ b/vendor/oxc-parser/src/ts/statement.rs
+@@ -23,6 +23,7 @@
+         start: u32,
+         modifiers: &Modifiers,
+     ) -> Declaration<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(379);
+         self.bump_any(); // bump `enum`
+         let id = self.parse_binding_identifier();
+         self.check_reserved_type_name(&id, "Enum");
+@@ -45,6 +46,7 @@
+     }
+ 
+     pub(crate) fn parse_ts_enum_body(&mut self) -> TSEnumBody<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(380);
+         let start = self.cur_start();
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LCurly);
+@@ -59,6 +61,7 @@
+     }
+ 
+     pub(crate) fn parse_ts_enum_member(&mut self) -> TSEnumMember<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(381);
+         let start = self.cur_start();
+         let id = self.parse_ts_enum_member_name();
+         let initializer = if self.eat(Kind::Eq) {
+@@ -70,6 +73,7 @@
+     }
+ 
+     fn parse_ts_enum_member_name(&mut self) -> TSEnumMemberName<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(382);
+         match self.cur_kind() {
+             Kind::Str => {
+                 let literal = self.parse_literal_string();
+@@ -113,6 +117,7 @@
+     pub(crate) fn parse_ts_type_annotation(
+         &mut self,
+     ) -> Option<ArenaBox<'a, TSTypeAnnotation<'a>>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(383);
+         if !self.is_ts {
+             return None;
+         }
+@@ -130,6 +135,7 @@
+         start: u32,
+         modifiers: &Modifiers,
+     ) -> Declaration<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(384);
+         self.expect(Kind::Type);
+ 
+         let id = self.parse_binding_identifier();
+@@ -203,6 +209,7 @@
+         id: &BindingIdentifier<'a>,
+         syntax_name: &'static str,
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(385);
+         if matches!(
+             id.name.as_str(),
+             "any"
+@@ -226,6 +233,7 @@
+         start: u32,
+         modifiers: &Modifiers,
+     ) -> Declaration<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(386);
+         let id = self.parse_binding_identifier();
+         self.check_reserved_type_name(&id, "Interface");
+         let type_parameters = self.parse_ts_type_parameters_with_variance();
+@@ -269,10 +277,12 @@
+         Option<ArenaVec<'a, TSInterfaceHeritage<'a>>>,
+         Option<(Span, ArenaVec<'a, TSClassImplements<'a>>)>,
+     ) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(387);
+         self.parse_heritage_clause(Self::parse_ts_interface_extends_clause)
+     }
+ 
+     fn parse_ts_interface_extends_clause(&mut self) -> ArenaVec<'a, TSInterfaceHeritage<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(388);
+         let extends_span = self.cur_token().span();
+         self.bump_any(); // bump `extends`
+ 
+@@ -329,6 +339,7 @@
+     }
+ 
+     fn parse_ts_interface_heritage_type_name(&mut self, start: u32) -> TSTypeName<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(389);
+         let left = if self.at(Kind::This) {
+             self.bump_any();
+             TSTypeName::new_this_expression(self.end_span(start), self)
+@@ -340,6 +351,7 @@
+     }
+ 
+     fn parse_invalid_ts_interface_heritage_type_name(&mut self) -> TSTypeName<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(390);
+         let expression = self.parse_assignment_expression_or_higher();
+         let expression_span = expression.span();
+         self.error(diagnostics::interface_extend(expression_span));
+@@ -347,6 +359,7 @@
+     }
+ 
+     fn parse_ts_interface_body(&mut self) -> ArenaBox<'a, TSInterfaceBody<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(391);
+         let start = self.cur_start();
+         let body_list =
+             self.parse_normal_list(Kind::LCurly, Kind::RCurly, Self::parse_ts_type_signature);
+@@ -354,6 +367,7 @@
+     }
+ 
+     pub(crate) fn parse_ts_type_signature(&mut self) -> TSSignature<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(392);
+         let start = self.cur_start();
+         let kind = self.cur_kind();
+ 
+@@ -403,10 +417,12 @@
+     }
+ 
+     pub(crate) fn is_index_signature(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(393);
+         self.at(Kind::LBrack) && self.lookahead(Self::is_unambiguously_index_signature)
+     }
+ 
+     fn is_unambiguously_index_signature(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(394);
+         self.bump_any();
+         if self.at(Kind::Dot3) {
+             return true;
+@@ -438,6 +454,7 @@
+         start: u32,
+         modifiers: &Modifiers,
+     ) -> Declaration<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(395);
+         let kind = if self.eat(Kind::Namespace) {
+             TSNamespaceDeclarationKind::Namespace
+         } else {
+@@ -459,6 +476,7 @@
+         start: u32,
+         modifiers: &Modifiers,
+     ) -> ArenaBox<'a, TSExternalModuleDeclaration<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(396);
+         let id = self.parse_literal_string();
+         if !self.ctx.has_ambient() {
+             self.error(diagnostics::quoted_module_name_only_allowed_in_ambient_module(id.span()));
+@@ -491,6 +509,7 @@
+     /// is set, so the body is never iterated a second time. External modules
+     /// (`declare module "x" {}`) never set the flag, so they remain unrestricted.
+     pub(crate) fn check_namespace_body_statement(&mut self, stmt: &Statement<'a>) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(397);
+         match stmt {
+             Statement::ExportDefaultDeclaration(decl) => {
+                 self.error(diagnostics::default_export_in_namespace(decl.span));
+@@ -540,6 +559,7 @@
+         &mut self,
+         in_ts_namespace_body: bool,
+     ) -> ArenaBox<'a, TSModuleBlock<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(398);
+         let start = self.cur_start();
+         self.expect(Kind::LCurly);
+         // Remove TopLevel context for module block
+@@ -556,6 +576,7 @@
+         kind: TSNamespaceDeclarationKind,
+         modifiers: &Modifiers,
+     ) -> ArenaBox<'a, TSNamespaceDeclaration<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(399);
+         let id = self.parse_binding_identifier();
+         let body = if self.eat(Kind::Dot) {
+             let start = self.cur_start();
+@@ -588,6 +609,7 @@
+         start: u32,
+         modifiers: &Modifiers,
+     ) -> ArenaBox<'a, TSGlobalDeclaration<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(400);
+         let keyword_start = self.cur_start();
+         self.expect(Kind::Global);
+         let keyword_span = self.end_span(keyword_start);
+@@ -617,6 +639,7 @@
+         start: u32,
+         stmt_ctx: StatementContext,
+     ) -> Statement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(401);
+         let reserved_ctx = self.ctx;
+         let modifiers = self.eat_modifiers_before_declaration();
+         if let Some(modifier) = modifiers.get(ModifierKind::Declare)
+@@ -646,6 +669,7 @@
+         modifiers: &Modifiers,
+         decorators: ArenaVec<'a, Decorator<'a>>,
+     ) -> Declaration<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(402);
+         let kind = self.cur_kind();
+         if kind != Kind::Class {
+             for decorator in &decorators {
+@@ -758,6 +782,7 @@
+         start: u32,
+         modifiers: &Modifiers,
+     ) -> ArenaBox<'a, Function<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(403);
+         let r#async = modifiers.contains(ModifierKind::Async);
+         self.expect(Kind::Function);
+         let generator = self.eat(Kind::Star).then_some(self.prev_token_end - 1);
+@@ -775,6 +800,7 @@
+     }
+ 
+     pub(crate) fn parse_ts_type_assertion(&mut self) -> Expression<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(404);
+         let start = self.cur_start();
+         self.expect(Kind::LAngle);
+         let type_annotation = self.parse_ts_type();
+@@ -796,6 +822,7 @@
+         identifier: BindingIdentifier<'a>,
+         start: u32,
+     ) -> Declaration<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(405);
+         self.expect(Kind::Eq);
+ 
+         let reference_start = self.cur_start();
+@@ -837,6 +864,7 @@
+     ///
+     /// Unlike `parse_ts_type_name`, this does not allow `this` as the identifier.
+     fn parse_ts_module_reference(&mut self, start: u32) -> TSModuleReference<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(406);
+         // Check for invalid `this` keyword
+         if self.at(Kind::This) {
+             let this_span = self.cur_token().span();
+@@ -869,6 +897,7 @@
+     }
+ 
+     pub(crate) fn parse_ts_this_parameter(&mut self) -> ArenaBox<'a, TSThisParameter<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(407);
+         let start = self.cur_start();
+         self.bump_any();
+         let this_span = self.end_span(start);
+@@ -878,6 +907,7 @@
+     }
+ 
+     pub(crate) fn at_start_of_ts_declaration(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(408);
+         // Fast path: the single-keyword declaration forms are decided by `cur_kind` plus at most one
+         // peeked token, so resolve them here instead of paying for the full `lookahead` (checkpoint +
+         // speculative sub-parse + rewind). Each arm mirrors the matching arm of
+@@ -914,6 +944,7 @@
+ 
+     /// Check if the parser is at a start of a ts declaration
+     fn at_start_of_ts_declaration_worker(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(409);
+         loop {
+             match self.cur_kind() {
+                 Kind::Var | Kind::Let | Kind::Const | Kind::Function | Kind::Class | Kind::Enum => {
+--- a/vendor/oxc-parser/src/ts/types.rs
++++ b/vendor/oxc-parser/src/ts/types.rs
+@@ -13,6 +13,7 @@
+ 
+ impl<'a, C: Config> ParserImpl<'a, C> {
+     pub(crate) fn parse_ts_type(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(410);
+         if self.is_start_of_function_type_or_constructor_type() {
+             return self.parse_function_or_constructor_type();
+         }
+@@ -44,6 +45,7 @@
+     }
+ 
+     fn parse_function_or_constructor_type(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(411);
+         let start = self.cur_start();
+         let r#abstract = self.eat(Kind::Abstract);
+         let is_constructor_type = self.eat(Kind::New);
+@@ -84,6 +86,7 @@
+     }
+ 
+     fn is_start_of_function_type_or_constructor_type(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(412);
+         match self.cur_kind() {
+             Kind::LAngle | Kind::New => true,
+             Kind::Abstract => self.lexer.peek_token().kind() == Kind::New,
+@@ -123,6 +126,7 @@
+     }
+ 
+     fn skip_parameter_start(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(413);
+         // Skip modifiers
+         if self.cur_kind().is_modifier_kind() {
+             self.parse_modifiers(false, false);
+@@ -145,12 +149,14 @@
+     pub(crate) fn parse_ts_type_parameters(
+         &mut self,
+     ) -> Option<ArenaBox<'a, TSTypeParameterDeclaration<'a>>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(414);
+         self.parse_ts_type_parameters_impl(false).0
+     }
+ 
+     pub(crate) fn parse_ts_type_parameters_with_variance(
+         &mut self,
+     ) -> Option<ArenaBox<'a, TSTypeParameterDeclaration<'a>>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(415);
+         self.parse_ts_type_parameters_impl(true).0
+     }
+ 
+@@ -159,6 +165,7 @@
+     pub(crate) fn parse_ts_type_parameters_with_trailing_comma(
+         &mut self,
+     ) -> (Option<ArenaBox<'a, TSTypeParameterDeclaration<'a>>>, bool) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(416);
+         self.parse_ts_type_parameters_impl(false)
+     }
+ 
+@@ -166,6 +173,7 @@
+         &mut self,
+         allow_variance: bool,
+     ) -> (Option<ArenaBox<'a, TSTypeParameterDeclaration<'a>>>, bool) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(417);
+         if !self.is_ts {
+             return (None, false);
+         }
+@@ -188,6 +196,7 @@
+     }
+ 
+     pub(crate) fn parse_ts_implements_clause(&mut self) -> ArenaVec<'a, TSClassImplements<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(418);
+         self.expect(Kind::Implements);
+         let first = self.parse_ts_implement_name();
+         let mut implements = ArenaVec::from_value_in(first, self);
+@@ -198,6 +207,7 @@
+     }
+ 
+     fn parse_ts_type_parameter(&mut self, allow_variance: bool) -> TSTypeParameter<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(419);
+         let start = self.cur_start();
+ 
+         let modifiers = self.parse_modifiers(true, false);
+@@ -239,10 +249,12 @@
+     }
+ 
+     fn parse_intersection_type_or_higher(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(420);
+         self.parse_union_type_or_intersection_type(Kind::Amp, Self::parse_type_operator_or_higher)
+     }
+ 
+     fn parse_union_type_or_higher(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(421);
+         self.parse_union_type_or_intersection_type(
+             Kind::Pipe,
+             Self::parse_intersection_type_or_higher,
+@@ -257,6 +269,7 @@
+     where
+         F: Fn(&mut Self) -> TSType<'a>,
+     {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(422);
+         let start = self.cur_start();
+         let has_leading_operator = self.eat(kind);
+         /* hasLeadingOperator && parseFunctionOrConstructorTypeToError(isUnionType) ||*/
+@@ -280,6 +293,7 @@
+     }
+ 
+     fn parse_type_operator_or_higher(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(423);
+         match self.cur_kind() {
+             Kind::KeyOf => self.parse_type_operator(TSTypeOperatorOperator::Keyof),
+             Kind::Unique => self.parse_type_operator(TSTypeOperatorOperator::Unique),
+@@ -293,6 +307,7 @@
+     }
+ 
+     fn parse_type_operator(&mut self, operator: TSTypeOperatorOperator) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(424);
+         let start = self.cur_start();
+         self.bump_any(); // bump operator
+         let operator_span = self.end_span(start);
+@@ -307,6 +322,7 @@
+     }
+ 
+     fn parse_infer_type(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(425);
+         let start = self.cur_start();
+         self.bump_any(); // bump `infer`
+         let type_parameter = self.parse_type_parameter_of_infer_type();
+@@ -314,6 +330,7 @@
+     }
+ 
+     fn parse_type_parameter_of_infer_type(&mut self) -> ArenaBox<'a, TSTypeParameter<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(426);
+         let start = self.cur_start();
+         let name = self.parse_binding_identifier();
+         self.check_reserved_type_name(&name, "Type parameter");
+@@ -333,6 +350,7 @@
+     ///     belongs to an enclosing conditional (`infer T extends U ? A : B`).
+     ///     In this case the parsed constraint is rewound.
+     fn parse_constraint_of_infer_type(&mut self) -> Option<TSType<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(427);
+         if !self.at(Kind::Extends) {
+             return None;
+         }
+@@ -356,6 +374,7 @@
+     }
+ 
+     fn parse_postfix_type_or_higher(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(428);
+         let start = self.cur_start();
+         let mut ty = self.parse_non_array_type();
+ 
+@@ -409,6 +428,7 @@
+     }
+ 
+     fn parse_non_array_type(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(429);
+         match self.cur_kind() {
+             Kind::Any
+             | Kind::Unknown
+@@ -506,6 +526,7 @@
+     }
+ 
+     fn parse_keyword_type(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(430);
+         let start = self.cur_start();
+         match self.cur_kind() {
+             Kind::Any => {
+@@ -557,6 +578,7 @@
+     }
+ 
+     fn is_start_of_type(&mut self, in_start_of_parameter: bool) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(431);
+         match self.cur_kind() {
+             kind if kind.is_number() => true,
+             Kind::Any
+@@ -604,6 +626,7 @@
+     }
+ 
+     fn is_start_of_mapped_type(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(432);
+         self.bump_any();
+         let kind = self.cur_kind();
+         if kind == Kind::Plus || kind == Kind::Minus {
+@@ -622,6 +645,7 @@
+     }
+ 
+     fn is_start_of_parenthesized_or_function_type(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(433);
+         self.bump_any();
+         self.at(Kind::RParen)
+             || self.is_start_of_parameter(/* is_js_doc_parameter */ false)
+@@ -629,6 +653,7 @@
+     }
+ 
+     fn is_start_of_parameter(&mut self, is_js_doc_parameter: bool) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(434);
+         let kind = self.cur_kind();
+         kind == Kind::Dot3
+             || kind.is_binding_identifier_or_private_identifier_or_pattern()
+@@ -638,6 +663,7 @@
+     }
+ 
+     fn parse_mapped_type(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(435);
+         let start = self.cur_start();
+         self.expect(Kind::LCurly);
+         let mut readonly = None;
+@@ -695,6 +721,7 @@
+     }
+ 
+     fn parse_type_literal(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(436);
+         let start = self.cur_start();
+         let member_list =
+             self.parse_normal_list(Kind::LCurly, Kind::RCurly, Self::parse_ts_type_signature);
+@@ -702,6 +729,7 @@
+     }
+ 
+     fn parse_type_query(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(437);
+         let start = self.cur_start();
+         self.bump_any(); // `bump `typeof`
+         let (entity_name, type_arguments) = if self.at(Kind::Import) {
+@@ -725,6 +753,7 @@
+         start: u32,
+         this_ty: ArenaBox<'a, TSThisType>,
+     ) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(438);
+         self.bump_any(); // bump `is`
+         let ty = self.parse_ts_type();
+         let type_annotation = Some(TSTypeAnnotation::boxed(ty.span(), ty, self));
+@@ -738,12 +767,14 @@
+     }
+ 
+     fn parse_this_type_node(&mut self) -> ArenaBox<'a, TSThisType> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(439);
+         let start = self.cur_start();
+         self.bump_any(); // bump `this`
+         TSThisType::boxed(self.end_span(start), self)
+     }
+ 
+     fn parse_ts_type_constraint(&mut self) -> Option<TSType<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(440);
+         if !self.at(Kind::Extends) {
+             return None;
+         }
+@@ -752,6 +783,7 @@
+     }
+ 
+     fn parse_ts_default_type(&mut self) -> Option<TSType<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(441);
+         if !self.at(Kind::Eq) {
+             return None;
+         }
+@@ -760,6 +792,7 @@
+     }
+ 
+     fn parse_template_type(&mut self, tagged: bool) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(442);
+         let start = self.cur_start();
+         let mut types = ArenaVec::new_in(self);
+         let mut quasis = ArenaVec::new_in(self);
+@@ -798,6 +831,7 @@
+     }
+ 
+     fn parse_asserts_type_predicate(&mut self, asserts_start: u32) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(443);
+         let parameter_name = if self.at(Kind::This) {
+             TSTypePredicateName::This(self.parse_this_type_node())
+         } else {
+@@ -820,6 +854,7 @@
+     }
+ 
+     pub(crate) fn parse_type_reference(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(444);
+         let start = self.cur_start();
+         let type_name = self.parse_ts_type_name();
+         let type_parameters = self.parse_type_arguments_of_type_reference();
+@@ -827,6 +862,7 @@
+     }
+ 
+     fn parse_ts_implement_name(&mut self) -> TSClassImplements<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(445);
+         let start = self.cur_start();
+         let type_name = self.parse_ts_type_name();
+         let type_parameters = self.parse_type_arguments_of_type_reference();
+@@ -834,6 +870,7 @@
+     }
+ 
+     pub(crate) fn parse_ts_type_name(&mut self) -> TSTypeName<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(446);
+         let start = self.cur_start();
+         let left = if self.at(Kind::This) {
+             self.bump_any();
+@@ -850,6 +887,7 @@
+         start: u32,
+         mut left_name: TSTypeName<'a>,
+     ) -> TSTypeName<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(447);
+         while self.eat(Kind::Dot) {
+             let right = self.parse_identifier_name();
+             left_name =
+@@ -861,6 +899,7 @@
+     pub(crate) fn try_parse_type_arguments(
+         &mut self,
+     ) -> Option<ArenaBox<'a, TSTypeParameterInstantiation<'a>>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(448);
+         if self.re_lex_ts_l_angle() {
+             let start = self.cur_start();
+             let opening_span = self.cur_token().span();
+@@ -887,6 +926,7 @@
+     pub(crate) fn parse_type_arguments_of_type_reference(
+         &mut self,
+     ) -> Option<ArenaBox<'a, TSTypeParameterInstantiation<'a>>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(449);
+         if !self.cur_token().is_on_new_line() && self.re_lex_ts_l_angle() {
+             let start = self.cur_start();
+             let opening_span = self.cur_token().span();
+@@ -914,6 +954,7 @@
+     pub(crate) fn parse_type_arguments_in_expression(
+         &mut self,
+     ) -> Option<ArenaBox<'a, TSTypeParameterInstantiation<'a>>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(450);
+         // A type-argument list can only open with `<`, or `<<` for nested generics like
+         // `f<<T>() => U>()`. This mirrors TypeScript's `reScanLessThanToken`, which re-scans only
+         // `<`/`<<`. `<=`/`<<=` can never open one — splitting off the leading `<` leaves a `=`, and
+@@ -953,6 +994,7 @@
+     }
+ 
+     fn can_follow_type_arguments_in_expr(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(451);
+         match self.cur_kind() {
+             Kind::LParen | Kind::NoSubstitutionTemplate | Kind::TemplateHead => true,
+             Kind::LAngle | Kind::RAngle | Kind::Plus | Kind::Minus => false,
+@@ -965,6 +1007,7 @@
+     }
+ 
+     fn parse_tuple_type(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(452);
+         let start = self.cur_start();
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LBrack);
+@@ -1000,6 +1043,7 @@
+     }
+ 
+     pub(super) fn parse_tuple_element(&mut self) -> TSTupleElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(453);
+         let start = self.cur_start();
+         let is_rest_type = self.eat(Kind::Dot3);
+ 
+@@ -1051,12 +1095,14 @@
+     }
+ 
+     fn is_next_token_colon_or_question_colon(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(454);
+         self.bump_any();
+         self.bump(Kind::Question);
+         self.at(Kind::Colon)
+     }
+ 
+     fn convert_type_to_tuple_element(&self, ty: TSType<'a>) -> TSTupleElement<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(455);
+         if let TSType::JSDocNullableType(ty) = ty {
+             if ty.postfix {
+                 TSTupleElement::new_ts_optional_type(ty.span, ty.unbox().type_annotation, self)
+@@ -1069,6 +1115,7 @@
+     }
+ 
+     fn parse_parenthesized_type(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(456);
+         let start = self.cur_start();
+         self.bump_any(); // bump `(`
+         let ty = self.parse_ts_type();
+@@ -1081,6 +1128,7 @@
+     }
+ 
+     fn parse_literal_type(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(457);
+         let start = self.cur_start();
+         let expression = self.parse_literal_expression();
+         let span = self.end_span(start);
+@@ -1095,6 +1143,7 @@
+     }
+ 
+     fn parse_literal_type_negative(&mut self, start: u32) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(458);
+         let literal_expr = self.parse_literal_expression();
+         let span = self.end_span(start);
+         let literal =
+@@ -1103,6 +1152,7 @@
+     }
+ 
+     fn parse_ts_import_type(&mut self) -> ArenaBox<'a, TSImportType<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(459);
+         let start = self.cur_start();
+         self.expect(Kind::Import);
+         self.expect(Kind::LParen);
+@@ -1131,6 +1181,7 @@
+     }
+ 
+     fn parse_ts_import_type_qualifier(&mut self) -> TSImportTypeQualifier<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(460);
+         let start = self.cur_start();
+         let ident = self.parse_identifier_name();
+         let mut left = TSImportTypeQualifier::new_identifier(ident.span, ident.name, self);
+@@ -1150,6 +1201,7 @@
+     /// If the value is an object literal, it must have only static key-value pairs
+     /// (no computed keys, no spread elements).
+     fn parse_ts_import_type_options(&mut self) -> ArenaBox<'a, ObjectExpression<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(461);
+         let start = self.cur_start();
+         self.expect(Kind::LCurly);
+ 
+@@ -1199,6 +1251,7 @@
+     /// Parse TypeScript import type attributes object: `{ type: "json" }`
+     /// Only allows static key-value pairs (no computed keys, no spread elements).
+     fn parse_ts_import_type_attributes(&mut self) -> ArenaBox<'a, ObjectExpression<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(462);
+         let start = self.cur_start();
+         self.expect(Kind::LCurly);
+ 
+@@ -1283,6 +1336,7 @@
+     pub(crate) fn parse_ts_return_type_annotation(
+         &mut self,
+     ) -> Option<ArenaBox<'a, TSTypeAnnotation<'a>>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(463);
+         if !self.at(Kind::Colon) {
+             return None;
+         }
+@@ -1292,11 +1346,13 @@
+     }
+ 
+     fn parse_return_type(&mut self, separator: Kind) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(464);
+         self.expect(separator);
+         self.context_remove(Context::DisallowConditionalTypes, Self::parse_type_or_type_predicate)
+     }
+ 
+     fn parse_type_or_type_predicate(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(465);
+         let start = self.cur_start();
+         let type_predicate_variable = self.parse_type_predicate_prefix();
+ 
+@@ -1318,6 +1374,7 @@
+     /// Returns `None` (without consuming anything) when the current token is
+     /// not followed by `is` on the same line.
+     fn parse_type_predicate_prefix(&mut self) -> Option<TSTypePredicateName<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(466);
+         if !self.cur_kind().is_identifier_name() {
+             return None;
+         }
+@@ -1339,6 +1396,7 @@
+         &mut self,
+         kind: CallOrConstructorSignature,
+     ) -> TSSignature<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(467);
+         let start = self.cur_start();
+         if kind == CallOrConstructorSignature::Constructor {
+             self.expect(Kind::New);
+@@ -1380,6 +1438,7 @@
+         start: u32,
+         kind: TSMethodSignatureKind,
+     ) -> TSSignature<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(468);
+         let (key, computed) = self.parse_property_name();
+         let (this_param, params) =
+             self.parse_formal_parameters(FunctionKind::Declaration, FormalParameterKind::Signature);
+@@ -1438,6 +1497,7 @@
+         start: u32,
+         modifiers: &Modifiers,
+     ) -> TSSignature<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(469);
+         let (key, computed) = self.parse_property_name();
+         let optional = self.eat(Kind::Question);
+ 
+@@ -1487,6 +1547,7 @@
+         start: u32,
+         modifiers: &Modifiers,
+     ) -> ArenaBox<'a, TSIndexSignature<'a>> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(470);
+         let opening_span = self.cur_token().span();
+         self.expect(Kind::LBrack);
+         let mut parameter_count = 0;
+@@ -1557,6 +1618,7 @@
+     }
+ 
+     fn parse_type_member_semicolon(&mut self) {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(471);
+         // We allow type members to be separated by commas or (possibly ASI) semicolons.
+         // First check if it was a comma.  If so, we're done with the member.
+         if self.eat(Kind::Comma) {
+@@ -1567,6 +1629,7 @@
+     }
+ 
+     fn parse_ts_index_signature_name(&mut self) -> TSIndexSignatureName<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(472);
+         let start = self.cur_start();
+         self.check_identifier(self.cur_kind(), self.ctx);
+         let name = self.parse_identifier_name().name;
+@@ -1583,6 +1646,7 @@
+     }
+ 
+     fn parse_js_doc_unknown_or_nullable_type(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(473);
+         let start = self.cur_start();
+         self.bump_any(); // bump `?`
+         if matches!(
+@@ -1601,6 +1665,7 @@
+     }
+ 
+     fn parse_js_doc_non_nullable_type(&mut self) -> TSType<'a> {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(474);
+         let start = self.cur_start();
+         self.bump_any(); // bump `!`
+         let ty = self.parse_non_array_type();
+@@ -1613,6 +1678,7 @@
+     }
+ 
+     fn is_binary_operator(&self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(475);
+         if self.ctx.has_in() && self.at(Kind::In) {
+             return false;
+         }
+@@ -1620,6 +1686,7 @@
+     }
+ 
+     fn is_start_of_expression(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(476);
+         if self.is_start_of_left_hand_side_expression() {
+             return true;
+         }
+@@ -1633,6 +1700,7 @@
+     }
+ 
+     fn is_start_of_left_hand_side_expression(&mut self) -> bool {
++        let _mantle_depth = oxc_allocator::mantle_guard::enter(477);
+         match self.cur_kind() {
+             kind if kind.is_literal() => true,
+             kind if kind.is_template_start_of_tagged_template() => true,
+--- a/vendor/oxc-allocator/src/arena/alloc_impl.rs
++++ b/vendor/oxc-allocator/src/arena/alloc_impl.rs
+@@ -66,6 +66,7 @@
+     // Only `pub(super)` to expose it for unit tests
+     #[inline(always)]
+     pub(super) fn try_alloc_layout_fast(&self, layout: Layout) -> Option<NonNull<u8>> {
++        crate::mantle_guard::allocation(layout.size().saturating_add(layout.align()));
+         let cursor_ptr = self.cursor_ptr.get().as_ptr();
+         let start_ptr = self.start_ptr.get().as_ptr();
+ 
+--- a/vendor/oxc-allocator/src/lib.rs
++++ b/vendor/oxc-allocator/src/lib.rs
+@@ -40,6 +40,8 @@
+ mod address;
+ mod alloc;
+ mod allocator;
++#[doc(hidden)]
++pub mod mantle_guard;
+ mod allocator_api2;
+ #[cfg(feature = "bitset")]
+ mod bitset;
+--- a/vendor/oxc-allocator/src/mantle_guard.rs
++++ b/vendor/oxc-allocator/src/mantle_guard.rs
+@@ -0,0 +1,237 @@
++//! Mantle's scoped compiler quotas. See tools/prepare-js-parser.py.
++use std::cell::RefCell;
++
++// Generated from pristine, checksum-pinned parser sources. IDs are stable for
++// this table hash, including sites excluded from a particular parser build.
++include!("mantle_sites.rs");
++pub const MAX_PROFILE_SITES: usize = 1024;
++
++#[derive(Clone, Copy, Debug)]
++pub struct Limits {
++    pub depth: usize,
++    pub tokens: usize,
++    pub calls: usize,
++    pub arena_bytes: usize,
++}
++#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
++pub struct Counters {
++    pub calls: usize,
++    pub token_quota_units: usize,
++    pub arena_bytes: usize,
++    pub peak_depth: usize,
++}
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum RejectionKind {
++    Depth,
++    Calls,
++    Tokens,
++    Arena,
++}
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Rejection {
++    pub kind: RejectionKind,
++    pub site: Option<usize>,
++    pub requested_bytes: usize,
++}
++#[derive(Debug, PartialEq, Eq)]
++pub struct Profile {
++    pub counters: Counters,
++    pub calls_by_site: [u64; MAX_PROFILE_SITES],
++    pub rejection: Option<Rejection>,
++    pub lexer_peeks: u64,
++    pub lexer_rewinds: u64,
++    /// Lexer cursor observations, not an exact diagnostic span. Lookahead can
++    /// advance and rewind this cursor without committing a parser token.
++    pub last_lexer_offset: u32,
++    pub furthest_lexer_offset: u32,
++}
++impl Profile {
++    fn new() -> Self {
++        Self {
++            counters: Counters::default(),
++            calls_by_site: [0; MAX_PROFILE_SITES],
++            rejection: None,
++            lexer_peeks: 0,
++            lexer_rewinds: 0,
++            last_lexer_offset: 0,
++            furthest_lexer_offset: 0,
++        }
++    }
++}
++struct State {
++    limits: Limits,
++    depth: usize,
++    counters: Counters,
++    profile: Option<Box<Profile>>,
++}
++thread_local! { static CURRENT: RefCell<Option<State>> = const { RefCell::new(None) }; }
++#[derive(Debug)]
++pub struct Exceeded(pub &'static str);
++pub fn fail(message: &'static str) -> ! {
++    std::panic::resume_unwind(Box::new(Exceeded(message)))
++}
++pub struct Scope(Option<State>);
++impl Scope {
++    pub fn new(limits: Limits) -> Self {
++        Self::with_profile(limits, false)
++    }
++    pub fn with_profile(limits: Limits, enabled: bool) -> Self {
++        Self(CURRENT.with(|s| {
++            s.replace(Some(State {
++                limits,
++                depth: 0,
++                counters: Counters::default(),
++                profile: enabled.then(|| Box::new(Profile::new())),
++            }))
++        }))
++    }
++    /// Call after quota unwinding and before this scope is dropped.
++    pub fn take_profile(&self) -> Option<Box<Profile>> {
++        CURRENT.with(|s| {
++            let mut s = s.borrow_mut();
++            let state = s.as_mut()?;
++            let mut profile = state.profile.take()?;
++            profile.counters = state.counters;
++            Some(profile)
++        })
++    }
++}
++impl Drop for Scope {
++    fn drop(&mut self) {
++        CURRENT.with(|s| {
++            s.replace(self.0.take());
++        });
++    }
++}
++/// Cheap aggregate phase snapshot; does not copy the histogram.
++pub fn counters() -> Counters {
++    CURRENT.with(|s| {
++        s.borrow()
++            .as_ref()
++            .map_or(Counters::default(), |s| s.counters)
++    })
++}
++pub struct Depth(bool);
++pub fn enter(site: usize) -> Depth {
++    let (active, failure) = CURRENT.with(|s| {
++        let mut s = s.borrow_mut();
++        let Some(state) = s.as_mut() else {
++            return (false, None);
++        };
++        // Keep the original quota ordering and accepted-entry boundaries.
++        let failure = if state.depth >= state.limits.depth {
++            Some((
++                RejectionKind::Depth,
++                "JavaScript parser recursion limit exceeded",
++            ))
++        } else if state.counters.calls >= state.limits.calls {
++            Some((
++                RejectionKind::Calls,
++                "JavaScript parser work limit exceeded",
++            ))
++        } else {
++            None
++        };
++        if let Some((kind, message)) = failure {
++            if let Some(profile) = state.profile.as_mut() {
++                profile.rejection = Some(Rejection {
++                    kind,
++                    site: Some(site),
++                    requested_bytes: 0,
++                });
++            }
++            return (true, Some(message));
++        }
++        state.depth += 1;
++        state.counters.calls += 1;
++        if let Some(profile) = state.profile.as_mut() {
++            // The generator rejects tables larger than this fixed array.
++            profile.calls_by_site[site] += 1;
++            state.counters.peak_depth = state.counters.peak_depth.max(state.depth);
++        }
++        (true, None)
++    });
++    if let Some(message) = failure {
++        fail(message);
++    }
++    Depth(active)
++}
++impl Drop for Depth {
++    fn drop(&mut self) {
++        if self.0 {
++            CURRENT.with(|s| {
++                if let Some(state) = s.borrow_mut().as_mut() {
++                    state.depth -= 1;
++                }
++            });
++        }
++    }
++}
++pub fn token(offset: u32) {
++    let exhausted = CURRENT.with(|s| {
++        let mut s = s.borrow_mut();
++        if let Some(state) = s.as_mut() {
++            if let Some(profile) = state.profile.as_mut() {
++                profile.last_lexer_offset = offset;
++                profile.furthest_lexer_offset = profile.furthest_lexer_offset.max(offset);
++            }
++            if state.counters.token_quota_units >= state.limits.tokens {
++                if let Some(profile) = state.profile.as_mut() {
++                    profile.rejection = Some(Rejection {
++                        kind: RejectionKind::Tokens,
++                        site: None,
++                        requested_bytes: 0,
++                    });
++                }
++                return true;
++            }
++            state.counters.token_quota_units += 1;
++        }
++        false
++    });
++    if exhausted {
++        fail("JavaScript token limit exceeded");
++    }
++}
++pub fn lexer_peek() {
++    CURRENT.with(|s| {
++        if let Some(profile) = s.borrow_mut().as_mut().and_then(|s| s.profile.as_mut()) {
++            profile.lexer_peeks += 1;
++        }
++    });
++}
++pub fn lexer_rewind(offset: u32) {
++    CURRENT.with(|s| {
++        if let Some(profile) = s.borrow_mut().as_mut().and_then(|s| s.profile.as_mut()) {
++            profile.lexer_rewinds += 1;
++            profile.last_lexer_offset = offset;
++        }
++    });
++}
++pub fn allocation(bytes: usize) {
++    let exhausted = CURRENT.with(|s| {
++        let mut s = s.borrow_mut();
++        if let Some(state) = s.as_mut() {
++            if bytes
++                > state
++                    .limits
++                    .arena_bytes
++                    .saturating_sub(state.counters.arena_bytes)
++            {
++                if let Some(profile) = state.profile.as_mut() {
++                    profile.rejection = Some(Rejection {
++                        kind: RejectionKind::Arena,
++                        site: None,
++                        requested_bytes: bytes,
++                    });
++                }
++                return true;
++            }
++            state.counters.arena_bytes += bytes;
++        }
++        false
++    });
++    if exhausted {
++        fail("JavaScript compiler arena allocation limit exceeded");
++    }
++}
+--- a/vendor/oxc-allocator/src/mantle_sites.rs
++++ b/vendor/oxc-allocator/src/mantle_sites.rs
+@@ -0,0 +1,963 @@
++pub const SITE_TABLE_SHA256: &str = "8960525d91b74761f06dc973b7e1fb59561d153379420d49dd04e0c19a71665c";
++pub const SITES: [&str; 478] = [
++    "cursor.rs::cur_start#1",
++    "cursor.rs::end_span#1",
++    "cursor.rs::cur_token#1",
++    "cursor.rs::cur_kind#1",
++    "cursor.rs::cur_src#1",
++    "cursor.rs::token_source#1",
++    "cursor.rs::cur_string#1",
++    "cursor.rs::cur_template_string#1",
++    "cursor.rs::at#1",
++    "cursor.rs::report_escaped_keyword#1",
++    "cursor.rs::advance#1",
++    "cursor.rs::advance_for_jsx_child#1",
++    "cursor.rs::eat#1",
++    "cursor.rs::bump#1",
++    "cursor.rs::bump_any#1",
++    "cursor.rs::asi#1",
++    "cursor.rs::can_insert_semicolon#1",
++    "cursor.rs::handle_expect_failure#1",
++    "cursor.rs::expect_without_advance#1",
++    "cursor.rs::expect#1",
++    "cursor.rs::expect_closing#1",
++    "cursor.rs::expect_conditional_alternative#1",
++    "cursor.rs::expect_jsx_child#1",
++    "cursor.rs::advance_for_jsx_attribute_value#1",
++    "cursor.rs::read_regex#1",
++    "cursor.rs::re_lex_template_substitution_tail#1",
++    "cursor.rs::continue_lex_jsx_identifier#1",
++    "cursor.rs::re_lex_right_angle#1",
++    "cursor.rs::re_lex_ts_l_angle#1",
++    "cursor.rs::re_lex_ts_r_angle#1",
++    "cursor.rs::checkpoint#1",
++    "cursor.rs::checkpoint_with_error_recovery#1",
++    "cursor.rs::rewind#1",
++    "cursor.rs::lookahead#1",
++    "cursor.rs::context_add#1",
++    "cursor.rs::context_remove#1",
++    "cursor.rs::context#1",
++    "cursor.rs::parse_normal_list#1",
++    "cursor.rs::parse_normal_list_into#1",
++    "cursor.rs::parse_normal_list_breakable#1",
++    "cursor.rs::parse_normal_list_breakable_into#1",
++    "cursor.rs::parse_delimited_list#1",
++    "cursor.rs::parse_delimited_list_into#1",
++    "cursor.rs::parse_delimited_list_with_rest#1",
++    "cursor.rs::parse_delimited_list_with_rest_into#1",
++    "js/arrow.rs::try_parse_parenthesized_arrow_function_expression#1",
++    "js/arrow.rs::try_parse_async_simple_arrow_function_expression#1",
++    "js/arrow.rs::is_parenthesized_arrow_function_expression#1",
++    "js/arrow.rs::is_parenthesized_arrow_function_expression_worker#1",
++    "js/arrow.rs::is_un_parenthesized_async_arrow_function_worker#1",
++    "js/arrow.rs::parse_simple_arrow_function_expression#1",
++    "js/arrow.rs::parse_parenthesized_arrow_function_head#1",
++    "js/arrow.rs::parse_arrow_function_expression_body#1",
++    "js/arrow.rs::parse_parenthesized_arrow_function_expression#1",
++    "js/arrow.rs::parse_possible_parenthesized_arrow_function_expression#1",
++    "js/binding.rs::parse_binding_pattern_with_initializer#1",
++    "js/binding.rs::parse_binding_pattern#1",
++    "js/binding.rs::parse_binding_pattern_with_type_annotation#1",
++    "js/binding.rs::parse_binding_pattern_kind#1",
++    "js/binding.rs::parse_binding_pattern_identifier#1",
++    "js/binding.rs::parse_object_binding_pattern#1",
++    "js/binding.rs::parse_array_binding_pattern#1",
++    "js/binding.rs::parse_array_binding_element#1",
++    "js/binding.rs::parse_rest_element#1",
++    "js/binding.rs::parse_rest_element_for_formal_parameter#1",
++    "js/binding.rs::parse_binding_property#1",
++    "js/binding.rs::parse_initializer#1",
++    "js/class.rs::parse_class_statement#1",
++    "js/class.rs::parse_class_declaration#1",
++    "js/class.rs::parse_class_expression#1",
++    "js/class.rs::parse_class#1",
++    "js/class.rs::parse_heritage_clause#1",
++    "js/class.rs::parse_class_heritage_clause#1",
++    "js/class.rs::parse_class_extends_clause#1",
++    "js/class.rs::parse_class_body#1",
++    "js/class.rs::parse_class_element#1",
++    "js/class.rs::parse_class_element_impl#1",
++    "js/class.rs::verify_class_element_modifiers#1",
++    "js/class.rs::parse_class_element_name#1",
++    "js/class.rs::parse_class_static_block#1",
++    "js/class.rs::parse_class_accessor_property#1",
++    "js/class.rs::parse_accessor_declaration#1",
++    "js/class.rs::parse_constructor_declaration#1",
++    "js/class.rs::parse_constructor_name#1",
++    "js/class.rs::parse_property_or_method_declaration#1",
++    "js/class.rs::parse_method_declaration#1",
++    "js/class.rs::parse_property_declaration#1",
++    "js/class.rs::check_getter#1",
++    "js/class.rs::check_setter#1",
++    "js/class.rs::abstract_member_name#1",
++    "js/class.rs::check_method_definition#1",
++    "js/class.rs::check_method_definition_accessor#1",
++    "js/class.rs::check_method_definition_method#1",
++    "js/class.rs::check_method_definition_constructor#1",
++    "js/declaration.rs::parse_let#1",
++    "js/declaration.rs::is_using_statement#1",
++    "js/declaration.rs::parse_using_statement#1",
++    "js/declaration.rs::get_variable_declaration_kind#1",
++    "js/declaration.rs::parse_variable_declaration#1",
++    "js/declaration.rs::parse_variable_declarator#1",
++    "js/declaration.rs::check_missing_initializer#1",
++    "js/declaration.rs::parse_using_declaration#1",
++    "js/expression.rs::is_import_expression_or_member_access_on_import_expression#1",
++    "js/expression.rs::parse_paren_expression#1",
++    "js/expression.rs::parse_expr#1",
++    "js/expression.rs::parse_identifier_expression#1",
++    "js/expression.rs::parse_identifier_reference#1",
++    "js/expression.rs::parse_binding_identifier#1",
++    "js/expression.rs::parse_label_identifier#1",
++    "js/expression.rs::parse_identifier_name#1",
++    "js/expression.rs::parse_identifier_kind#1",
++    "js/expression.rs::ident#1",
++    "js/expression.rs::check_identifier#1",
++    "js/expression.rs::check_identifier_with_span#1",
++    "js/expression.rs::parse_private_identifier#1",
++    "js/expression.rs::parse_private_in_expression#1",
++    "js/expression.rs::parse_primary_expression#1",
++    "js/expression.rs::parse_parenthesized_expression#1",
++    "js/expression.rs::parse_this_expression#1",
++    "js/expression.rs::parse_literal_expression#1",
++    "js/expression.rs::parse_literal_boolean#1",
++    "js/expression.rs::parse_literal_null#1",
++    "js/expression.rs::parse_literal_number#1",
++    "js/expression.rs::parse_literal_bigint#1",
++    "js/expression.rs::parse_literal_regexp#1",
++    "js/expression.rs::parse_regex_pattern#1",
++    "js/expression.rs::parse_literal_string#1",
++    "js/expression.rs::parse_array_expression#1",
++    "js/expression.rs::parse_array_expression_element#1",
++    "js/expression.rs::parse_elision#1",
++    "js/expression.rs::parse_template_literal#1",
++    "js/expression.rs::parse_template_literal_expression#1",
++    "js/expression.rs::parse_tagged_template#1",
++    "js/expression.rs::parse_template_element#1",
++    "js/expression.rs::parse_import_meta_or_call#1",
++    "js/expression.rs::parse_v8_intrinsic_expression#1",
++    "js/expression.rs::parse_v8_intrinsic_argument#1",
++    "js/expression.rs::parse_lhs_expression_or_higher#1",
++    "js/expression.rs::parse_lhs_expression_or_higher_impl#1",
++    "js/expression.rs::with_pure_comments#1",
++    "js/expression.rs::map_to_chain_expression#1",
++    "js/expression.rs::parse_super#1",
++    "js/expression.rs::error_if_unparenthesized_instantiation_expression#1",
++    "js/expression.rs::parse_member_expression_rest#1",
++    "js/expression.rs::parse_tagged_template_rest#1",
++    "js/expression.rs::parse_static_member_expression#1",
++    "js/expression.rs::parse_computed_member_expression#1",
++    "js/expression.rs::parse_new_expression#1",
++    "js/expression.rs::parse_call_expression_rest#1",
++    "js/expression.rs::parse_call_arguments#1",
++    "js/expression.rs::parse_call_argument#1",
++    "js/expression.rs::parse_update_expression#1",
++    "js/expression.rs::parse_unary_expression_or_higher#1",
++    "js/expression.rs::parse_simple_unary_expression#1",
++    "js/expression.rs::parse_jsx_in_non_jsx_error#1",
++    "js/expression.rs::parse_unary_expression#1",
++    "js/expression.rs::parse_binary_expression_or_higher#1",
++    "js/expression.rs::parse_binary_expression_rest#1",
++    "js/expression.rs::parse_conditional_expression_rest#1",
++    "js/expression.rs::parse_assignment_expression_or_higher#1",
++    "js/expression.rs::parse_assignment_expression_or_higher_impl#1",
++    "js/expression.rs::set_pure_on_call_or_new_expr#1",
++    "js/expression.rs::set_pure_on_function_expr#1",
++    "js/expression.rs::parse_assignment_expression_recursive#1",
++    "js/expression.rs::parse_sequence_expression#1",
++    "js/expression.rs::is_unambiguous_await#1",
++    "js/expression.rs::parse_await_expression#1",
++    "js/expression.rs::parse_decorated_expression#1",
++    "js/expression.rs::parse_decorators#1",
++    "js/expression.rs::parse_decorator#1",
++    "js/expression.rs::is_yield_expression#1",
++    "js/function.rs::is_id_required#1",
++    "js/function.rs::is_expression#1",
++    "js/function.rs::at_function_with_async#1",
++    "js/function.rs::parse_function_body#1",
++    "js/function.rs::parse_formal_parameters#1",
++    "js/function.rs::parse_formal_parameters_list#1",
++    "js/function.rs::parse_formal_parameters_list_into#1",
++    "js/function.rs::parse_formal_parameter_with_decorators#1",
++    "js/function.rs::parse_function#1",
++    "js/function.rs::parse_function_declaration#1",
++    "js/function.rs::parse_function_impl#1",
++    "js/function.rs::parse_ts_function_impl#1",
++    "js/function.rs::parse_function_expression#1",
++    "js/function.rs::parse_method#1",
++    "js/function.rs::parse_yield_expression#1",
++    "js/function.rs::parse_function_id#1",
++    "js/grammar.rs::cover#1",
++    "js/grammar.rs::cover#2",
++    "js/grammar.rs::cover#3",
++    "js/grammar.rs::cover#4",
++    "js/grammar.rs::cover#5",
++    "js/grammar.rs::cover#6",
++    "js/grammar.rs::cover#7",
++    "js/module.rs::parse_import_expression#1",
++    "js/module.rs::parse_import_argument#1",
++    "js/module.rs::parse_import_declaration#1",
++    "js/module.rs::parse_import_declaration_specifiers#1",
++    "js/module.rs::parse_import_namespace_specifier#1",
++    "js/module.rs::parse_import_specifiers_into#1",
++    "js/module.rs::parse_import_attributes#1",
++    "js/module.rs::parse_import_attribute#1",
++    "js/module.rs::parse_ts_export_assignment_declaration#1",
++    "js/module.rs::parse_ts_export_namespace#1",
++    "js/module.rs::check_module_declaration#1",
++    "js/module.rs::parse_export_declaration#1",
++    "js/module.rs::parse_export_named_specifiers#1",
++    "js/module.rs::parse_exported_declaration#1",
++    "js/module.rs::parse_export_default_declaration#1",
++    "js/module.rs::parse_export_default_declaration_kind#1",
++    "js/module.rs::parse_export_all_declaration#1",
++    "js/module.rs::parse_import_specifier#1",
++    "js/module.rs::parse_import_or_export_specifier#1",
++    "js/module.rs::parse_module_export_name#1",
++    "js/module.rs::duplicate_module_export_name#1",
++    "js/module.rs::parse_import_or_export_kind#1",
++    "js/module.rs::parse_export_specifier#1",
++    "js/module.rs::can_parse_module_export_name#1",
++    "js/module.rs::test_parse_import_declaration#1",
++    "js/module.rs::test_type_from_js_file#1",
++    "js/module.rs::parse_and_assert_statements#1",
++    "js/module.rs::parse_and_assert_statements_with_error#1",
++    "js/module.rs::parse_and_assert_import_declarations#1",
++    "js/object.rs::parse_object_expression#1",
++    "js/object.rs::parse_object_expression_property#1",
++    "js/object.rs::parse_object_literal_element#1",
++    "js/object.rs::parse_spread_element#1",
++    "js/object.rs::parse_property_definition_assignment#1",
++    "js/object.rs::parse_property_name#1",
++    "js/object.rs::parse_computed_property_name#1",
++    "js/object.rs::parse_method_getter_setter#1",
++    "js/operator.rs::kind_to_precedence#1",
++    "js/operator.rs::map_binary_operator#1",
++    "js/operator.rs::map_unary_operator#1",
++    "js/operator.rs::map_logical_operator#1",
++    "js/operator.rs::map_update_operator#1",
++    "js/operator.rs::map_assignment_operator#1",
++    "js/statement.rs::parse_hashbang#1",
++    "js/statement.rs::parse_directives_and_statements#1",
++    "js/statement.rs::parse_statement_list_item#1",
++    "js/statement.rs::set_pure_on_function_stmt#1",
++    "js/statement.rs::parse_expression_or_labeled_statement#1",
++    "js/statement.rs::parse_block#1",
++    "js/statement.rs::parse_block_statement#1",
++    "js/statement.rs::parse_variable_statement#1",
++    "js/statement.rs::parse_empty_statement#1",
++    "js/statement.rs::parse_expression_statement#1",
++    "js/statement.rs::parse_if_statement#1",
++    "js/statement.rs::parse_do_while_statement#1",
++    "js/statement.rs::parse_while_statement#1",
++    "js/statement.rs::parse_for_statement#1",
++    "js/statement.rs::parse_variable_declaration_for_statement#1",
++    "js/statement.rs::is_using_declaration#1",
++    "js/statement.rs::parse_using_declaration_for_statement#1",
++    "js/statement.rs::parse_any_for_loop#1",
++    "js/statement.rs::check_for_in_or_of_variable_declaration#1",
++    "js/statement.rs::parse_for_loop#1",
++    "js/statement.rs::parse_for_in_loop#1",
++    "js/statement.rs::parse_for_of_loop#1",
++    "js/statement.rs::parse_continue_statement#1",
++    "js/statement.rs::parse_break_statement#1",
++    "js/statement.rs::parse_return_statement#1",
++    "js/statement.rs::parse_with_statement#1",
++    "js/statement.rs::parse_switch_statement#1",
++    "js/statement.rs::parse_switch_case#1",
++    "js/statement.rs::parse_throw_statement#1",
++    "js/statement.rs::parse_try_statement#1",
++    "js/statement.rs::parse_catch_clause#1",
++    "js/statement.rs::parse_debugger_statement#1",
++    "js/statement.rs::parse_const_statement#1",
++    "js/statement.rs::parse_import_statement#1",
++    "js/statement.rs::parse_async_statement#1",
++    "js/statement.rs::parse_decorated_statement#1",
++    "jsx/mod.rs::dummy#1",
++    "jsx/mod.rs::parse_jsx_expression#1",
++    "jsx/mod.rs::parse_jsx_fragment#1",
++    "jsx/mod.rs::parse_jsx_element#1",
++    "jsx/mod.rs::parse_jsx_opening_element#1",
++    "jsx/mod.rs::parse_jsx_element_name#1",
++    "jsx/mod.rs::parse_jsx_member_expression#1",
++    "jsx/mod.rs::parse_jsx_children_and_closing#1",
++    "jsx/mod.rs::parse_jsx_children_and_closing_into#1",
++    "jsx/mod.rs::parse_jsx_closing_inline#1",
++    "jsx/mod.rs::parse_jsx_expression_container#1",
++    "jsx/mod.rs::parse_jsx_spread_child#1",
++    "jsx/mod.rs::parse_jsx_attributes#1",
++    "jsx/mod.rs::parse_jsx_attribute#1",
++    "jsx/mod.rs::parse_jsx_spread_attribute#1",
++    "jsx/mod.rs::parse_jsx_attribute_name#1",
++    "jsx/mod.rs::parse_jsx_attribute_value#1",
++    "jsx/mod.rs::parse_jsx_identifier#1",
++    "jsx/mod.rs::parse_jsx_text#1",
++    "jsx/mod.rs::jsx_element_name_eq#1",
++    "jsx/mod.rs::jsx_member_expression_eq#1",
++    "lib.rs::default#1",
++    "lib.rs::new#1",
++    "lib.rs::with_options#1",
++    "lib.rs::with_config#1",
++    "lib.rs::new#2",
++    "lib.rs::new_for_tests_and_benchmarks#1",
++    "lib.rs::parse#1",
++    "lib.rs::parse_expression#1",
++    "lib.rs::parse_with_no_tokens_config#1",
++    "lib.rs::parse_with_tokens_config#1",
++    "lib.rs::parse_with_runtime_config#1",
++    "lib.rs::parse_expression_with_no_tokens_config#1",
++    "lib.rs::parse_expression_with_tokens_config#1",
++    "lib.rs::parse_expression_with_runtime_config#1",
++    "lib.rs::new#3",
++    "lib.rs::parse#2",
++    "lib.rs::parse_expression#2",
++    "lib.rs::parse_program#1",
++    "lib.rs::reparse_potential_top_level_awaits#1",
++    "lib.rs::default_context#1",
++    "lib.rs::flow_error#1",
++    "lib.rs::check_unfinished_errors#1",
++    "lib.rs::overlong_error#1",
++    "lib.rs::alloc#1",
++    "lib.rs::allocator#1",
++    "lib.rs::builder#1",
++    "lib.rs::parse_program_smoke_test#1",
++    "lib.rs::parse_expression_smoke_test#1",
++    "lib.rs::parse_expression_rejects_trailing_tokens#1",
++    "lib.rs::flow_error#2",
++    "lib.rs::ts_module_declaration#1",
++    "lib.rs::directives#1",
++    "lib.rs::v8_intrinsics#1",
++    "lib.rs::comments#1",
++    "lib.rs::hashbang#1",
++    "lib.rs::unambiguous#1",
++    "lib.rs::binary_file#1",
++    "lib.rs::memory_leak#1",
++    "lib.rs::overlong_source#1",
++    "lib.rs::new#4",
++    "lib.rs::as_str#1",
++    "lib.rs::legal_length_source#1",
++    "lib.rs::tokens_when_lexing_ends_in_error#1",
++    "lib.rs::tokens_after_unambiguous_await_reparse#1",
++    "lib.rs::tokens_when_template_substitution_fails#1",
++    "modifiers.rs::contains#1",
++    "modifiers.rs::kinds#1",
++    "modifiers.rs::iter#1",
++    "modifiers.rs::get#1",
++    "modifiers.rs::contains_async#1",
++    "modifiers.rs::contains_const#1",
++    "modifiers.rs::contains_declare#1",
++    "modifiers.rs::contains_abstract#1",
++    "modifiers.rs::contains_readonly#1",
++    "modifiers.rs::contains_override#1",
++    "modifiers.rs::contains_accessibility#1",
++    "modifiers.rs::accessibility#1",
++    "modifiers.rs::fmt#1",
++    "modifiers.rs::from_usize_unchecked#1",
++    "modifiers.rs::try_from#1",
++    "modifiers.rs::fmt#2",
++    "modifiers.rs::iter#2",
++    "modifiers.rs::accessibility#2",
++    "modifiers.rs::fmt#3",
++    "modifiers.rs::fmt#4",
++    "modifiers.rs::eat_modifiers_before_declaration#1",
++    "modifiers.rs::get_modifier#1",
++    "modifiers.rs::modifier#1",
++    "modifiers.rs::parse_modifiers#1",
++    "modifiers.rs::try_parse_modifier#1",
++    "modifiers.rs::parse_contextual_modifier#1",
++    "modifiers.rs::parse_any_contextual_modifier#1",
++    "modifiers.rs::next_token_can_follow_modifier#1",
++    "modifiers.rs::next_token_is_on_same_line_and_can_follow_modifier#1",
++    "modifiers.rs::can_follow_modifier#1",
++    "modifiers.rs::can_follow_get_or_set_keyword#1",
++    "modifiers.rs::check_modifier#1",
++    "modifiers.rs::illegal_modifier_error#1",
++    "modifiers.rs::collect_disallowed#1",
++    "modifiers.rs::report#1",
++    "modifiers.rs::accessibility_none#1",
++    "modifiers.rs::accessibility_non_accessibility_modifiers#1",
++    "modifiers.rs::accessibility_single#1",
++    "modifiers.rs::accessibility_with_other_modifiers#1",
++    "modifiers.rs::accessibility_multiple_accessibility_modifiers#1",
++    "ts/statement.rs::parse_ts_enum_declaration#1",
++    "ts/statement.rs::parse_ts_enum_body#1",
++    "ts/statement.rs::parse_ts_enum_member#1",
++    "ts/statement.rs::parse_ts_enum_member_name#1",
++    "ts/statement.rs::parse_ts_type_annotation#1",
++    "ts/statement.rs::parse_ts_type_alias_declaration#1",
++    "ts/statement.rs::check_reserved_type_name#1",
++    "ts/statement.rs::parse_ts_interface_declaration#1",
++    "ts/statement.rs::parse_ts_interface_heritage_clause#1",
++    "ts/statement.rs::parse_ts_interface_extends_clause#1",
++    "ts/statement.rs::parse_ts_interface_heritage_type_name#1",
++    "ts/statement.rs::parse_invalid_ts_interface_heritage_type_name#1",
++    "ts/statement.rs::parse_ts_interface_body#1",
++    "ts/statement.rs::parse_ts_type_signature#1",
++    "ts/statement.rs::is_index_signature#1",
++    "ts/statement.rs::is_unambiguously_index_signature#1",
++    "ts/statement.rs::parse_ts_module_declaration#1",
++    "ts/statement.rs::parse_ambient_external_module_declaration#1",
++    "ts/statement.rs::check_namespace_body_statement#1",
++    "ts/statement.rs::parse_ts_module_block#1",
++    "ts/statement.rs::parse_module_or_namespace_declaration#1",
++    "ts/statement.rs::parse_ts_global_declaration#1",
++    "ts/statement.rs::parse_ts_declaration_statement#1",
++    "ts/statement.rs::parse_declaration#1",
++    "ts/statement.rs::parse_ts_declare_function#1",
++    "ts/statement.rs::parse_ts_type_assertion#1",
++    "ts/statement.rs::parse_ts_import_equals_declaration#1",
++    "ts/statement.rs::parse_ts_module_reference#1",
++    "ts/statement.rs::parse_ts_this_parameter#1",
++    "ts/statement.rs::at_start_of_ts_declaration#1",
++    "ts/statement.rs::at_start_of_ts_declaration_worker#1",
++    "ts/types.rs::parse_ts_type#1",
++    "ts/types.rs::parse_function_or_constructor_type#1",
++    "ts/types.rs::is_start_of_function_type_or_constructor_type#1",
++    "ts/types.rs::skip_parameter_start#1",
++    "ts/types.rs::parse_ts_type_parameters#1",
++    "ts/types.rs::parse_ts_type_parameters_with_variance#1",
++    "ts/types.rs::parse_ts_type_parameters_with_trailing_comma#1",
++    "ts/types.rs::parse_ts_type_parameters_impl#1",
++    "ts/types.rs::parse_ts_implements_clause#1",
++    "ts/types.rs::parse_ts_type_parameter#1",
++    "ts/types.rs::parse_intersection_type_or_higher#1",
++    "ts/types.rs::parse_union_type_or_higher#1",
++    "ts/types.rs::parse_union_type_or_intersection_type#1",
++    "ts/types.rs::parse_type_operator_or_higher#1",
++    "ts/types.rs::parse_type_operator#1",
++    "ts/types.rs::parse_infer_type#1",
++    "ts/types.rs::parse_type_parameter_of_infer_type#1",
++    "ts/types.rs::parse_constraint_of_infer_type#1",
++    "ts/types.rs::parse_postfix_type_or_higher#1",
++    "ts/types.rs::parse_non_array_type#1",
++    "ts/types.rs::parse_keyword_type#1",
++    "ts/types.rs::is_start_of_type#1",
++    "ts/types.rs::is_start_of_mapped_type#1",
++    "ts/types.rs::is_start_of_parenthesized_or_function_type#1",
++    "ts/types.rs::is_start_of_parameter#1",
++    "ts/types.rs::parse_mapped_type#1",
++    "ts/types.rs::parse_type_literal#1",
++    "ts/types.rs::parse_type_query#1",
++    "ts/types.rs::parse_this_type_predicate#1",
++    "ts/types.rs::parse_this_type_node#1",
++    "ts/types.rs::parse_ts_type_constraint#1",
++    "ts/types.rs::parse_ts_default_type#1",
++    "ts/types.rs::parse_template_type#1",
++    "ts/types.rs::parse_asserts_type_predicate#1",
++    "ts/types.rs::parse_type_reference#1",
++    "ts/types.rs::parse_ts_implement_name#1",
++    "ts/types.rs::parse_ts_type_name#1",
++    "ts/types.rs::parse_ts_qualified_type_name#1",
++    "ts/types.rs::try_parse_type_arguments#1",
++    "ts/types.rs::parse_type_arguments_of_type_reference#1",
++    "ts/types.rs::parse_type_arguments_in_expression#1",
++    "ts/types.rs::can_follow_type_arguments_in_expr#1",
++    "ts/types.rs::parse_tuple_type#1",
++    "ts/types.rs::parse_tuple_element#1",
++    "ts/types.rs::is_next_token_colon_or_question_colon#1",
++    "ts/types.rs::convert_type_to_tuple_element#1",
++    "ts/types.rs::parse_parenthesized_type#1",
++    "ts/types.rs::parse_literal_type#1",
++    "ts/types.rs::parse_literal_type_negative#1",
++    "ts/types.rs::parse_ts_import_type#1",
++    "ts/types.rs::parse_ts_import_type_qualifier#1",
++    "ts/types.rs::parse_ts_import_type_options#1",
++    "ts/types.rs::parse_ts_import_type_attributes#1",
++    "ts/types.rs::parse_ts_return_type_annotation#1",
++    "ts/types.rs::parse_return_type#1",
++    "ts/types.rs::parse_type_or_type_predicate#1",
++    "ts/types.rs::parse_type_predicate_prefix#1",
++    "ts/types.rs::parse_signature_member#1",
++    "ts/types.rs::parse_getter_setter_signature_member#1",
++    "ts/types.rs::parse_property_or_method_signature#1",
++    "ts/types.rs::parse_index_signature_declaration#1",
++    "ts/types.rs::parse_type_member_semicolon#1",
++    "ts/types.rs::parse_ts_index_signature_name#1",
++    "ts/types.rs::parse_js_doc_unknown_or_nullable_type#1",
++    "ts/types.rs::parse_js_doc_non_nullable_type#1",
++    "ts/types.rs::is_binary_operator#1",
++    "ts/types.rs::is_start_of_expression#1",
++    "ts/types.rs::is_start_of_left_hand_side_expression#1",
++];
++pub const METERING_POLICY: &str = "oxc-0.153.0-constant-getters-v1";
++pub const METERING_POLICY_SHA256: &str = "67b247bfb5ae4f12c3c787a5a6f9ca7427f9bab9ba5f1d0968ac2cff28635017";
++pub const SITE_GUARDED: [bool; 478] = [
++    false,
++    false,
++    false,
++    false,
++    true,
++    false,
++    true,
++    true,
++    false,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    false,
++    false,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++    true,
++];

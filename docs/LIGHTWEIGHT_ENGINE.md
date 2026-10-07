@@ -1,9 +1,10 @@
 # Mantle lightweight engine prototype
 
 The user selected a new Rustscript-first engine in October 2026. This replaces
-Servo as the active implementation path. Existing websites and a future
-JavaScript-to-Rustscript translator remain goals; the current browser accepts a
-small, explicit HTML/CSS/Rustscript subset. It does not run JavaScript or WALA.
+Servo as the active implementation path. The current browser accepts a small, explicit HTML/CSS/Rustscript subset plus
+an experimental JavaScript frontend targeting the same VM. General website and
+WALA compatibility remain unproven. [JAVASCRIPT.md](JAVASCRIPT.md) records the
+JavaScript semantics, bounds and HTML5test acceptance work.
 The earlier Servo and page-WASM work remains separate feasibility evidence.
 
 ## Build and run
@@ -78,7 +79,18 @@ These entry points are serialized on the main thread and are not page APIs.
 ## Supported document subset
 
 HTML parsing uses html5ever recovery and recognizes containers, headings,
-paragraphs, spans, links, PNG images, buttons, labels and `input type=text`.
+paragraphs, spans, links, PNG images, buttons, labels, checkboxes and text-like
+inputs (`text`, `search`, `tel`, `url`, `email`). Values are document-owned,
+sanitized by type and separate from default-value attributes. Email and URL
+type mismatch, required/empty values, multiple email lists and custom validation
+messages are implemented. Telephone strings intentionally have no universal
+format constraint. Read-only and disabled states are enforced at the native
+event boundary, including disabled fieldsets and their first-legend exception.
+`validity` currently exposes `valueMissing`, `typeMismatch`, `customError` and
+`valid`; `willValidate`, `validationMessage` and `setCustomValidity` are available.
+Pattern/length constraints, form submission, synchronous `invalid` dispatch,
+`checkValidity`/`reportValidity` and JavaScript selection APIs remain unsupported.
+Unsupported pattern/length constraints produce explicit diagnostics/errors.
 Text uses system fonts and CoreText Unicode shaping. Inputs are nonpainting
 `NSView` responders implementing `NSTextInputClient`, with UTF-16 selection,
 grapheme-safe editing, composition, clipboard operations, bounded undo and
@@ -88,14 +100,18 @@ responders. Controls retain identity across redraws, and accessible labels use `
 `label`, text or placeholder. This is an accessibility foundation, not a full
 accessibility conformance result.
 
-One external `<script type="application/rustscript" src="app.rts">` owns the
-document script. Multiple scripts, inline scripts, JavaScript and HTML event
-handler attributes are diagnosed and not executed. Unknown HTML elements get a
+A typed Rustscript document accepts one external
+`<script type="application/rustscript" src="app.rts">`. The separate JavaScript
+realm supports ordered inline/external classic scripts and dynamically inserted
+classic scripts. Authored HTML event-handler attributes and parser-inserted
+async/defer scripts remain explicit unsupported cases. Unknown HTML elements get a
 generic block fallback with diagnostics. Password and other unsupported input
-types are omitted rather than exposed as ordinary text fields.
+types are omitted rather than exposed as ordinary text fields. Their IDL `type`
+falls back to `text`, and does not claim support for specialized controls.
 
 Supported CSS includes tag/class/id/universal and descendant selectors, selector
-lists, specificity and source order, `!important`, style attributes, block/flex/none display,
+lists, child/sibling combinators, `:checked`, specificity and source order,
+`!important`, style attributes, block/flex/none and basic table display,
 width/height and minimum/maximum dimensions, margin/padding, solid background
 and text colors, uniform solid borders/radii, font size/weight/family, inherited
 text alignment/direction/line-height, box sizing, flex
@@ -122,12 +138,13 @@ failure behavior and the distinction from full CSS math conformance.
 
 Root vertical scrolling uses NSScrollView. `overflow:hidden` clips GPU content
 and responder hit regions; nested `auto`/`scroll` is clipped with a diagnostic,
-not an independent scrolling container. Full inline formatting, grid, tables,
-positioning, generated content, responsive media rules, pseudo-classes, form
-submission, dynamic DOM creation and web platform APIs are not implemented.
+not an independent scrolling container. Basic tables, relative/absolute positioning,
+visibility, width media queries and document-owned DOM mutation are implemented.
+Full inline formatting, grid, full table formatting, fixed/sticky positioning,
+generated content, other pseudo-classes and form submission remain unsupported.
 Mixed inline content currently uses separate flow boxes with a diagnostic.
-Images use explicit HTML/CSS dimensions or a 320×180 default, not decoded
-intrinsic-size reflow. Page controls use the document's colors and fonts with
+Images use explicit HTML/CSS dimensions, admitted PNG intrinsic dimensions when
+provided, or a 320×180 fallback before metadata arrives. Page controls use the document's colors and fonts with
 GPU focus/selection indicators; browser chrome keeps native AppKit appearance.
 
 ## Document scripting and lifecycle
@@ -173,7 +190,7 @@ including decoded traversal and symlink checks. There is no file URL loading.
 
 | Resource | Bound |
 | --- | --- |
-| Native HTML response | 1 MiB, UTF-8 |
+| Native HTML response | 1 MiB encoded network body; bounded BOM/HTTP/meta decoding to at most 2 MiB UTF-8 |
 | Standalone engine HTML / retained DOM text and attributes | 2 MiB |
 | Document nodes / depth / external resources | 10,000 / 128 / 256 |
 | CSS total, including inline styles | 256 KiB |
@@ -268,7 +285,7 @@ Small-size legibility, antialiasing, complex scripts, selection, caret rendering
 clipping and Retina scale changes remain visual acceptance criteria. Compare
 installed size, CPU/GPU memory, startup and idle CPU against the recorded
 baseline; the port does not itself establish a performance improvement or alter
-the future JavaScript translator and typed Rustscript page host.
+the JavaScript frontend and typed Rustscript page host.
 
 The canonical acceptance document is `fixtures/browser/text-fill/index.html`.
 It compares gradient and PNG fills against solid text, tests 12–96 px sizes and
@@ -310,11 +327,11 @@ measurements are labeled separately and do not verify surface performance.
 Reports record VM frame calls, GPU submissions and resource statistics before
 and after idle. Startup samples with zero idle duration are not CPU-idle tests.
 
-The JavaScript translation bridge remains a separate future front end. It must
-preserve or explicitly reject dynamic JavaScript behavior and async timing;
-translation alone will not supply DOM APIs, layout compatibility or third-party
-packages. Start with differential tests for a declared JavaScript subset and
-keep translated code within the same document host/lifecycle limits.
+The JavaScript translation frontend uses pinned, bounded Oxc parsing and a
+verified dynamic instruction lane in the same VM. Differential tests compare
+supported semantics with Node. Unsupported behavior remains explicit; translation
+alone does not supply absent browser APIs or third-party services. Consult
+[JAVASCRIPT.md](JAVASCRIPT.md) and STATUS.md before making compatibility claims.
 
 The old page-WASM native-import proof, WALA compatibility and real browser
 permission isolation remain unproven. This native Rustscript page VM is a new

@@ -10,7 +10,8 @@ provides historical context: `text-align` appeared inside media queries on 71%
 of sampled pages, alongside frequently adjusted layout and font properties.
 That specific measurement is not an overall property ranking. This pass closes
 the visible alignment gap and adds the font, line-height, and relative-length
-behavior needed to use those basics together. It does not implement media queries.
+behavior needed to use those basics together. The JavaScript/checklist continuation
+adds bounded width-based media queries and the basic table/control features below.
 
 ## Text and dimensions
 
@@ -48,9 +49,15 @@ The specifications guiding these behaviors are
 
 | Feature | Implemented subset |
 | --- | --- |
-| Cascade | Embedded/external/inline author styles; source order, specificity, and `!important`; inherited text properties |
-| Selectors | Type, class, ID, universal, compounds, descendants, comma-separated lists |
-| Display | `block`, `flex`, `none`; generic block fallback for unsupported element layouts |
+| Cascade | Embedded/external/inline author styles; source order, specificity, and `!important`; inherited text properties; live inline style-element text/attributes and attachment order |
+| Selectors | Type, class, ID, universal, compounds, descendant/child/adjacent/general-sibling combinators, `:checked`, comma-separated lists |
+| Display | `block`, `inline-block`, atomic `inline` runs, `flex`, `none`, basic table/row-group/row/cell values. Inline-blocks use shrink-to-fit widths and wrap as indivisible boxes among inline siblings. |
+| Inline alignment | Containing-block `text-align` positions line runs; collapsed inter-element whitespace; horizontal margins and independent inner block layout; `vertical-align: top`, `bottom`, and a reported line-box-bottom fallback for `baseline`. |
+| Floats | `float: left/right/none` and `clear: left/right/both/none` use the pinned layout engine’s block float algorithm. Inline-block contents of floats work; line-by-line text exclusion around floats remains unsupported and diagnostic. |
+| Tables | Shared column widths, wrapping, row groups and positive column spans, capped at 256 columns; no full CSS table conformance |
+| Visibility | Inherited `visible`/`hidden`; hidden boxes keep their layout geometry |
+| Position | Basic `static`, `relative`, `absolute` and physical offsets; no fixed/sticky positioning |
+| Media queries | Bounded width/min-width/max-width conditions; unsupported conditions remain diagnostic |
 | Box sizing | `content-box`, `border-box` |
 | Flex | Row/column and reverse directions; nowrap/wrap; grow/shrink/basis; one/two-value gap; basic cross/main-axis alignment |
 | Colors | `color`, solid `background`/`background-color`, `border-color`; three/four/six/eight-digit hex; black, white, red, green, blue, gray/grey, transparent |
@@ -64,8 +71,10 @@ CSS images or fonts. The parser and cascade retain the resource limits in
 
 ## Explicit gaps and verification
 
-Full inline layout, grid, table layout, positioning, floats, pseudo-classes and
-pseudo-elements, custom properties/`var()`, media/feature queries, general CSS-wide
+Full inline fragmentation, accurate font-baseline alignment, line-by-line float/text
+exclusion, grid, full table formatting, fixed/sticky positioning,
+pseudo-classes other than `:checked`, pseudo-elements, custom properties/`var()`,
+media conditions beyond the supported widths, feature queries, general CSS-wide
 keyword support, shadows, transforms, transitions, animations, text decoration, and
 general whitespace/text-overflow controls remain outside this pass. Background
 images, gradients, and background-clipped text remain future GPU work. Ordinary
@@ -88,3 +97,21 @@ display-list data. Native checks must separately verify CoreText line geometry
 and GPU pixels at 1×/2× scales, plus input selection/caret geometry. A visible
 window or a screenshot alone does not establish all of those checks. Actual
 results and remaining blockers belong in [STATUS.md](STATUS.md).
+
+
+Inline layout is deliberately bounded: it keeps each existing shaped text run
+atomic, so text spanning differently styled descendants does not yet fragment
+across line boxes as it would in a complete browser. Bidirectional text shaping
+inside each run remains native; ordering among mixed-direction runs is not a
+full Unicode bidi formatting context. Baseline metrics are absent from the
+current two-value native measurement callback, so inline baseline alignment
+reports its bottom-edge fallback. `vertical-align: middle`, length/percentage
+alignment, and general whitespace controls remain unsupported.
+
+Anonymous line boxes exist only in the layout tree. DOM identity, paint order,
+clipping, hit testing, and queried element bounds continue to use the original
+elements. Inline layout has a 100,000 child-measure/layout-work ceiling in
+addition to the existing text-measurement and DOM bounds. Inline and floated
+siblings are excluded from the relative-geometry independence shortcut, since
+wrapping and float placement can couple their geometry. The unchanged HTML5test
+logo/columns use inline-block; its navigation uses actual floats and clear rules.

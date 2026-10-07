@@ -15,8 +15,9 @@ contract and [RUSTSCRIPT.md](RUSTSCRIPT.md) for the language.
 
 This explicit product revision supersedes the earlier Servo-first/no-engine-
 rewrite restriction and permits the new macOS shell before the old Gate A
-passes. Ordinary JavaScript websites, WALA and a future JavaScript-to-Rustscript
-translation front end remain goals, not present compatibility claims. Maintain
+passes. An experimental JavaScript-to-Rustscript frontend now shares the VM
+through a verified dynamic instruction lane. Ordinary website and WALA
+compatibility remain goals, not established compatibility claims. Maintain
 an explicit supported subset and measure installed bytes, physical footprint,
 launch time and idle CPU. No universal 10× performance claim is established.
 
@@ -50,12 +51,13 @@ The active architecture is the new Mantle engine:
 
 The current scope is a macOS window and an iPhone prototype sharing one Xcode
 project, Rust engine and Apple text/GPU helpers. UIKit owns the iPhone scene,
-chrome and touch scrolling; full mobile text input remains pending. See [IOS.md](IOS.md).
+chrome and touch scrolling; the new mobile text input implementation awaits
+physical interaction validation. See [IOS.md](IOS.md).
 The original Mac scope includes HTTPS/bundled documents, counter/form/
 scroll fixtures, system fonts and PNGs. Browser dependencies and supported
-features stay explicit. The JavaScript translation bridge may later target the
-typed compiler boundary, with semantic differential tests and explicit rejection
-of unsupported behavior. It is not a substitute for implementing missing web APIs.
+features stay explicit. The JavaScript frontend targets a separate compatibility
+lane in the existing VM, with semantic differential tests and explicit rejection
+of unsupported behavior; authored Rustscript retains its strict type system. It is not a substitute for implementing missing web APIs.
 
 All page pixels, including editable text, selection and caret, pass through the
 GPU renderer. AppKit retains native browser chrome and scrolling services. Swift

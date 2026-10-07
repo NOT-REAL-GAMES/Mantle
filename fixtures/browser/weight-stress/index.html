@@ -3,10 +3,11 @@
 body { margin: 0; padding: 32px; background: #f1f5f4; color: #183c36; font-family: system-ui; }
 h1 { font-size: 30px; font-weight: 450; }
 p { font-size: 16px; line-height: 1.5; }
-#stress { padding: 20px; border: 1px solid #aacabc; border-radius: 10px; background: white; font-size: 48px; line-height: 1.4; font-weight: 400; font-weight: calc({ let x = erel().x; if(x < 0) { x = 0; } if(x > 1) { x = 1; } let p = x * 10; let lo = p - p % 1; let hi = lo + 1; if(hi > 10) { hi = 10; } let t = css.time() * 100; let tick = t - t % 1; let a = 100 + 800 * css.random(7, tick, lo); let b = 100 + 800 * css.random(7, tick, hi); return a + (b - a) * (p - lo); }); }
+a { display: block; }
+#stress { padding: 20px; border: 1px solid #aacabc; border-radius: 10px; background: white; font-size: 48px; line-height: 1.4; font-weight: 400; font-weight: calc({ let x = erel().x; if(x < 0) { x = 0; } if(x > 1) { x = 1; } let p = x * 10; let lo = p - p % 1; let hi = lo + 1; if(hi > 10) { hi = 10; } let t = css.time() * 240; let tick = t - t % 1; let a = 100 + 800 * css.random(7, tick, lo); let b = 100 + 800 * css.random(7, tick, hi); return a + (b - a) * (p - lo); }); }
 </style></head><body>
-<h1>Eleven stops. 100 updates per second.</h1>
-<p>Every 0.01 seconds, weights at 0%, 10%, …, 100% are randomized between 100 and 900. Neighboring stops interpolate across reference-shaped text.</p>
+<h1>Eleven stops. 240 updates per second.</h1>
+<p>Every 1/240 second (about 4.17 ms), weights at 0%, 10%, …, 100% are randomized between 100 and 900. Neighboring stops interpolate across reference-shaped text.</p>
 <p id="stress">Variable weight: 0123456789</p>
 <p>Seed 7 makes this stress test reproducible. The text keeps its reference layout while the GPU fills changing font outlines.</p>
 <p><a href="mantle://fixture/spatial/index.html">Back to spatial type</a></p>

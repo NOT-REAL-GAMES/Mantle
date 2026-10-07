@@ -31,7 +31,8 @@ final class Canvas: NSView {
     private(set) var lastError: String?
     private var observers: [NSObjectProtocol] = []
     private var animationTimer: Timer?
-    private var animationSeconds = 0.0
+    private var animationElapsed = 0.0
+    private var animationSeconds: Double { spatialAnimationTime(animationElapsed) }
     private var animationStamp: Double?
     override var isFlipped: Bool { true }
     override func draw(_ dirtyRect: NSRect) {}
@@ -54,7 +55,7 @@ final class Canvas: NSView {
         renderer = nil // The retained surface/layer is released after the renderer.
     }
     func clear() {
-        suspendAnimation(); animationSeconds = 0
+        suspendAnimation(); animationElapsed = 0
         window?.makeFirstResponder(nil)
         for input in controls.values.compactMap({ $0 as? GPUTextInput }) { input.shutdown() }
         controls.removeAll()
@@ -119,10 +120,24 @@ final class Canvas: NSView {
         }
         invalidate()
     }
+    private static func isAction(_ item: PaintItem) -> Bool {
+        item.clickable || ["button", "link", "input", "checkbox"].contains(item.kind)
+    }
+    private func pointerTarget(at point: CGPoint) -> PaintItem? {
+        scene?.items.reversed().first { item in
+            item.rect.contains(point) && (item.clippingRect?.contains(point) ?? true)
+        }
+    }
+    private func activate(_ item: PaintItem) {
+        guard item.disabled != true else { return }
+        browser?.sendEvent(item.id, "click", "", "")
+        if item.kind == "link", !item.href.isEmpty { browser?.navigate(item.href) }
+    }
     func install(_ scene: Scene, viewport: NSSize) {
         self.scene = scene
         frame.size = NSSize(width: max(1, viewport.width), height: max(viewport.height, CGFloat(scene.contentHeight)))
-        itemsByID = Dictionary(uniqueKeysWithValues: scene.items.filter { ["button", "link", "input"].contains($0.kind) }.map { ($0.id, $0) })
+        let actionItems = scene.items.filter { Self.isAction($0) && $0.kind != "text" }
+        itemsByID = Dictionary(actionItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         actionTextRects.removeAll(keepingCapacity: true)
         for id in Array(controls.keys) where itemsByID[id] == nil {
             if window?.firstResponder === controls[id] { window?.makeFirstResponder(self) }
@@ -130,7 +145,13 @@ final class Canvas: NSView {
             controls.removeValue(forKey: id)?.removeFromSuperview()
             wrappers.removeValue(forKey: id)?.removeFromSuperview()
         }
-        for item in scene.items where ["button", "link", "input"].contains(item.kind) {
+        for item in actionItems {
+            if let existing = controls[item.id], (existing is GPUTextInput) != (item.kind == "input") {
+                if window?.firstResponder === existing { window?.makeFirstResponder(self) }
+                (existing as? GPUTextInput)?.shutdown()
+                controls.removeValue(forKey: item.id)?.removeFromSuperview()
+                wrappers.removeValue(forKey: item.id)?.removeFromSuperview()
+            }
             let view: NSView
             if let existing = controls[item.id] { view = existing }
             else {
@@ -150,8 +171,12 @@ final class Canvas: NSView {
                     action.nodeID = item.id
                     action.onActivate = { [weak self] in
                         guard let self, let current = self.itemsByID[item.id] else { return }
-                        self.browser?.sendEvent(current.id, "click", "", "")
-                        if current.kind == "link", !current.href.isEmpty { self.browser?.navigate(current.href) }
+                        self.activate(current)
+                    }
+                    action.onActivateAt = { [weak self, weak action] point in
+                        guard let self, let action,
+                              let target = self.pointerTarget(at: self.convert(point, from: action)) else { return }
+                        self.activate(target)
                     }
                     action.onInvalidate = { [weak self] in self?.invalidate() }
                     view = action
@@ -163,31 +188,44 @@ final class Canvas: NSView {
                 addSubview(wrapper)
                 wrapper.addSubview(view)
             }
+            if let wrapper = wrappers[item.id] { addSubview(wrapper, positioned: .above, relativeTo: nil) }
             let visible = item.clippingRect.map { item.rect.intersection($0) } ?? item.rect
             let rectangle = visible.isEmpty || visible.isNull ? NSRect(origin: item.rect.origin, size: .zero) : visible
             wrappers[item.id]?.frame = rectangle
             wrappers[item.id]?.isHidden = rectangle.isEmpty
             view.frame = NSRect(x: item.x - rectangle.minX, y: item.y - rectangle.minY, width: max(0, item.width), height: max(0, item.height))
             if let input = view as? GPUTextInput {
+                input.inputType = item.inputType ?? "text"
+                input.multiple = item.multiple == true
+                input.readOnly = item.readOnly == true
+                input.disabled = item.disabled == true
                 input.style = item.textStyle
                 let content = item.textRect
                 input.contentInsets = NSEdgeInsets(top: max(0, content.minY - item.y), left: max(0, content.minX - item.x),
                     bottom: max(0, item.rect.maxY - content.maxY), right: max(0, item.rect.maxX - content.maxX))
                 input.updateValue(item.text)
                 input.setAccessibilityLabel(item.label ?? "Text input")
+                input.setAccessibilityPlaceholderValue(item.placeholder ?? "")
+                input.setAccessibilityHelp(item.required == true ? "Required" : nil)
                 input.refreshCaretActivity()
             } else if let action = view as? GPUActionControl {
+                action.disabled = item.disabled == true
+                if action.disabled && action.isFocused { window?.makeFirstResponder(nil) }
                 let style = item.textStyle
                 action.font = style.font
                 action.title = item.text
-                let content = item.textRect
-                let measured = style.measure(text: item.text, maxWidth: content.width)
-                actionTextRects[item.id] = CGRect(x: content.minX, y: content.minY + max(0, (content.height - measured.height) / 2), width: content.width, height: measured.height)
-                action.setAccessibilityRole(item.kind == "link" ? .link : .button)
+                if ["button", "link"].contains(item.kind) {
+                    let content = item.textRect
+                    let measured = style.measure(text: item.text, maxWidth: content.width)
+                    actionTextRects[item.id] = CGRect(x: content.minX, y: content.minY + max(0, (content.height - measured.height) / 2), width: content.width, height: measured.height)
+                }
+                action.isCheckbox = item.kind == "checkbox"
+                action.checked = item.checked
+                action.setAccessibilityRole(item.kind == "checkbox" ? .checkBox : (item.kind == "link" ? .link : .button))
                 action.setAccessibilityLabel(item.label ?? item.text)
             }
         }
-        let ordered = scene.items.filter { ["button", "link", "input"].contains($0.kind) }.compactMap { controls[$0.id] }
+        let ordered = actionItems.compactMap { controls[$0.id] }
         for pair in zip(ordered, ordered.dropFirst()) { pair.0.nextKeyView = pair.1 }
         ordered.last?.nextKeyView = browser?.address
         browser?.address.nextKeyView = ordered.first
@@ -198,8 +236,11 @@ final class Canvas: NSView {
         guard let scene else { return }
         setAccessibilityRole(.group)
         setAccessibilityLabel(scene.title.isEmpty ? "Document" : scene.title)
+        var exposedActions = Set<UInt64>()
         let entries: [Any] = scene.items.compactMap { item -> Any? in
-            if let control = controls[item.id], ["button", "link", "input"].contains(item.kind) { return control }
+            if let control = controls[item.id], Self.isAction(item) {
+                return exposedActions.insert(item.id).inserted ? control : nil
+            }
             guard item.kind == "text", !item.text.isEmpty else { return nil }
             let element = NSAccessibilityElement()
             element.setAccessibilityRole(.staticText); element.setAccessibilityLabel(item.text)
@@ -266,10 +307,10 @@ final class Canvas: NSView {
         } == true
         guard visibleAnimation else { suspendAnimation(); return }
         let now = ProcessInfo.processInfo.systemUptime
-        if let previous = animationStamp { animationSeconds += min(0.25, max(0, now - previous)) }
+        if let previous = animationStamp { animationElapsed += max(0, now - previous) }
         animationStamp = now
         animationTimer?.invalidate()
-        animationTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 100.0, repeats: false) { [weak self] _ in self?.invalidate(animationOnly: true) }
+        animationTimer = Timer.scheduledTimer(withTimeInterval: spatialAnimationTickInterval, repeats: false) { [weak self] _ in self?.invalidate(animationOnly: true) }
     }
     @discardableResult
     func renderNow(scaleOverride: CGFloat? = nil, effectTimeOverride: Double? = nil, animationOnly: Bool = false) -> Bool {
@@ -304,7 +345,7 @@ final class Canvas: NSView {
                 let weightProvider: (([CGPoint]) throws -> [CGFloat])? = item.spatialWeight ? { points in
                     try browser.spatialWeights(node: item.id, points: points)
                 } : nil
-                if ["box", "button", "input"].contains(item.kind) {
+                if ["box", "button", "input", "checkbox"].contains(item.kind) {
                     commands.append(gpuCommand(rect: item.rect, clip: clip, color: item.background, border: item.borderColor, borderWidth: item.borderWidth, radius: item.radius))
                 }
                 if item.kind == "text" {
@@ -320,6 +361,14 @@ final class Canvas: NSView {
                         }
                     }
                     else { commands.append(gpuCommand(rect: item.rect, clip: clip, color: [0.94,0.94,0.94,1])) }
+                } else if item.kind == "checkbox" {
+                    if item.checked {
+                        commands.append(gpuCommand(rect: item.rect.insetBy(dx: 2, dy: 2), clip: clip,
+                            color: [0.12, 0.43, 0.9, 1], radius: max(1, item.radius - 1)))
+                        try glyphs.append(text: "✓", font: .systemFont(ofSize: max(8, item.height - 3), weight: .bold),
+                            rect: item.rect.insetBy(dx: 2, dy: 1), clip: clip.intersection(item.rect),
+                            color: [1, 1, 1, 1], scale: scale, commands: &commands)
+                    }
                 } else if let input = controls[item.id] as? GPUTextInput, item.kind == "input" {
                     let origin = item.rect.origin
                     let localClip = input.textClipRect.offsetBy(dx: origin.x, dy: origin.y).intersection(clip)
@@ -328,7 +377,13 @@ final class Canvas: NSView {
                         commands.append(gpuCommand(rect: item.rect.insetBy(dx: -2, dy: -2), clip: clip, color: [0,0,0,0], border: [0.24,0.52,0.94,0.8], borderWidth: 2, radius: max(3, item.radius)))
                         for selection in input.selectionRects() { commands.append(gpuCommand(rect: selection.offsetBy(dx: origin.x, dy: origin.y), clip: localClip, color: [0.35,0.65,1,0.45])) }
                     }
-                    try glyphs.append(line: input.textLine, baseline: CGPoint(x: origin.x + input.textOrigin.x, y: origin.y + input.textOrigin.y), clip: localClip, color: item.color, scale: scale, sourceText: input.displayValue, weightProvider: weightProvider, commands: &commands)
+                    if input.displayValue.isEmpty, let placeholder = item.placeholder, !placeholder.isEmpty {
+                        let line = CTLineCreateWithAttributedString(NSAttributedString(string: placeholder, attributes: item.textStyle.attributes))
+                        let offset = item.textStyle.singleLineOffset(line: line, width: max(1, input.textClipRect.width - 1))
+                        try glyphs.append(line: line, baseline: CGPoint(x: origin.x + input.textClipRect.minX + offset, y: origin.y + input.textOrigin.y), clip: localClip, color: [0.45,0.45,0.45,1], scale: scale, sourceText: placeholder, commands: &commands)
+                    } else {
+                        try glyphs.append(line: input.textLine, baseline: CGPoint(x: origin.x + input.textOrigin.x, y: origin.y + input.textOrigin.y), clip: localClip, color: item.color, scale: scale, sourceText: input.displayValue, weightProvider: weightProvider, commands: &commands)
+                    }
                     for marked in input.markedRects() {
                         let underline = CGRect(x: marked.minX + origin.x, y: marked.maxY + origin.y - 1, width: marked.width, height: 1)
                         commands.append(gpuCommand(rect: underline, clip: localClip, color: item.color))
@@ -340,6 +395,12 @@ final class Canvas: NSView {
                     if action.isPressed { commands.append(gpuCommand(rect: item.rect, clip: clip, color: [0,0,0,0.08], radius: item.radius)) }
                     try glyphs.append(text: item.text, font: action.font, rect: textRect, clip: clip.intersection(item.rect), color: item.color, scale: scale, style: style, weightProvider: weightProvider, commands: &commands)
                     if action.isFocused { commands.append(gpuCommand(rect: item.rect, clip: clip, color: [0,0,0,0], border: [0.24,0.52,0.94,1], borderWidth: 2, radius: max(3, item.radius))) }
+                }
+                if let action = controls[item.id] as? GPUActionControl,
+                   !["text", "button", "link"].contains(item.kind) {
+                    if action.isPressed { commands.append(gpuCommand(rect: item.rect, clip: clip, color: [0, 0, 0, 0.08], radius: item.radius)) }
+                    if action.isFocused { commands.append(gpuCommand(rect: item.rect, clip: clip,
+                        color: [0, 0, 0, 0], border: [0.24, 0.52, 0.94, 1], borderWidth: 2, radius: max(3, item.radius))) }
                 }
             }
             try glyphs.endFrame()
@@ -365,7 +426,8 @@ final class Canvas: NSView {
             return false
         }
     }
-    var statistics: [String: Any] { ["renderer": renderer?.statistics ?? [:], "text": glyphs?.statistics ?? [:], "effects": browser?.spatialStatistics ?? [:]] }
+    var statistics: [String: Any] { ["renderer": renderer?.statistics ?? [:], "text": glyphs?.statistics ?? [:], "effects": browser?.spatialStatistics ?? [:],
+        "logicalClockHz": spatialAnimationUpdatesPerSecond, "animationSeconds": animationSeconds] }
     func cacheChecks() -> [[String: Any]] {
         guard let renderer else { return [["name": "glyph_cache_gpu_available", "passed": false]] }
         return GPUTextCache.runCacheChecks(renderer: renderer)

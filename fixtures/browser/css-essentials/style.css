@@ -6,6 +6,7 @@ main { width: 90vw; max-width: 56rem; margin: 1.5rem auto; }
 h1 { font-size: 2rem; line-height: 1.2; margin: 0.5rem 0; }
 h2 { font-size: 1.125rem; line-height: normal; margin: 0 0 0.65rem; }
 p { margin: 0.4rem 0; }
+a, label, input { display: block; }
 .card { padding: 1em 1.25em; margin: 0.85rem 0; border: 1px solid #bed4cb; border-radius: 10px; background: white; }
 .alignment { padding: 0.35em 0.6em; background: #edf4f1; border-radius: 4px; }
 .center { text-align: center; }

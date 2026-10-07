@@ -1,0 +1,221 @@
+# JavaScript compatibility prototype
+
+JavaScript is parsed by Oxc 0.153.0 and lowered into verified compatibility
+instructions in `rustscript-vm`. Dynamic JavaScript values, lexical environments,
+prototypes and UTF-16 strings have their own lane inside that VM. Authored typed
+Rustscript retains its compiler, verifier and existing limits. This does not
+establish general browser compatibility or the separate page-WASM native-call gate.
+
+The first fixture is `mantle://fixture/javascript/index.html`: classic JavaScript
+updates document text and handles a native button; a checkbox exercises the CSS
+missing-feature filter. Page painting continues through wgpu and CoreText.
+
+## Reproduce
+
+Before direct Cargo commands on a fresh checkout:
+
+```sh
+python3 tools/prepare-js-parser.py
+cargo test --workspace
+cargo build -p rustscript-js --example eval
+node --test tests/*.test.mjs
+cargo run -p mantle-native --example html5test
+cargo run -p mantle-native --example html5test -- --live
+```
+
+The Apple build scripts and portable check runner prepare the parser automatically.
+The preparation script verifies the pinned crate archive hashes and applies the
+checked-in source patch to ignored `vendor/oxc-parser` and `vendor/oxc-allocator`.
+No local engine checkout or compiled binary belongs in Git. One-job builds reuse
+`target` and `artifacts/xcode`.
+
+The command-line HTML5test runner uses the same trusted C bridge and document VM,
+but an approximate text measurer. Its scene and resource results **do not verify
+GPU painting or physical-device interaction**. Reports and downloaded dependency
+bodies are written under ignored `artifacts/js-html5test/{pinned,live}`. The pinned
+MIT corpus, license and hashes live in `tests/corpus/html5test`; scripts remain
+unchanged from commit `4b6f655486fd909c5d70e785656b3f142249ed20`.
+
+## Implemented foundation
+
+The frontend supports the audited classic-script constructs: function/var
+hoisting, closures, constructors, `this`, arrays, object properties and accessors,
+loops, switch, exceptions and finally cleanup, regular-expression literals,
+non-strict direct eval and Function construction. Supported dynamic compilation follows the same bounded frontend.
+It also lowers `let`/`const` with temporal dead zones, block scopes, immutable
+bindings and per-iteration closure state. Arrow functions capture lexical `this`
+and `arguments`, have no constructor/prototype, and retain their captured state
+across VM yields and collection. Global lexical declarations do not create
+properties on `window`.
+Block function declarations are initialized on block entry. Strict scripts and
+modules keep those functions lexical; supported sloppy scripts implement Annex B
+outer bindings, including conditional declarations, declaration-time assignment,
+and lexical/parameter/global eligibility checks. The live reporting script's
+function used before its declaration now compiles unchanged. Differential tests
+cover these scope differences instead of treating every nested declaration as a
+function-wide hoist.
+Ordinary class declarations and expressions support constructors, prototype and
+static methods/accessors, computed names, inheritance, lexical `super`, and
+`new.target`. Derived constructors keep their initialization state in traced VM
+contexts, including arrows retained across yields and garbage collection. Fields,
+private members, static blocks and intrinsic/native subclassing remain explicit
+unsupported cases. Accessor-based superclass prototypes are explicitly rejected
+until class creation can suspend for that getter. Method parameters retain the
+existing destructuring/rest/default-parameter limits. Class name inference covers
+declarations and variable initializers; assignment/property inference is incomplete.
+
+Component helpers include `Object.entries`, `Object.values`, `Object.assign`,
+`String.padStart`/`padEnd`, and `String.replaceAll`. Guest accessors, coercions and
+replacement callbacks execute through resumable VM frames. Strings retain UTF-16
+positions and lone surrogates. The ordinary legacy `__proto__` accessor uses the
+same checked prototype mutation rules as `Object.setPrototypeOf`. Symbol hooks,
+custom regex execution in `replaceAll`, and native-object prototype mutation
+remain outside this subset; unsupported custom paths fail explicitly.
+JavaScript strings preserve UTF-16 code units, including lone surrogates. The
+current UTF-8 DOM boundary rejects lone-surrogate keys/text explicitly instead of
+silently replacing them. Native expando values can retain UTF-16 strings.
+Global identifiers resolve through the global object, including properties created
+with Object.defineProperty, inherited properties and accessor continuations. Local
+and catch bindings retain precedence. Native diagnostic helpers inspect bindings
+or global data properties without executing guest accessors; guest accessor
+evaluation stays inside the VM.
+
+DOM wrappers preserve node identity, detached nodes, attributes, tree mutation,
+contextual HTML fragments, live collections, styles, events and current layout
+queries. The document owns classic-script source ordering, callbacks, timers and
+cancellation. Only classic-script fetching permits bounded cross-origin HTTPS;
+other resources retain their separate origin checks. The network identity is
+`Mantle/0.1`. Unsupported browser APIs remain absent.
+
+Dependency-free inline and external module scripts use the same bounded parser
+with the module grammar, strict execution and a private top-level environment.
+They run after parser-blocking classic scripts and document parsing, before
+DOMContentLoaded. External module URLs are fetched/evaluated once per document;
+module callbacks retain their environment. `nomodule` classics are skipped.
+Apple loaders require JavaScript HTTP MIME types and same-origin module URLs,
+including redirects. Static imports/exports, module graphs, import maps,
+top-level await and parser-inserted async scripts remain explicit blockers.
+
+`querySelector`/`querySelectorAll`, `matches` and `closest` share bounded selector
+matching; querySelectorAll returns a static snapshot with stable node identity.
+Common tree mutation methods, element-child traversal and reflected `classList`
+support script-created content. Unsupported selector syntax produces an explicit
+error. These query additions do not expand the separate CSS stylesheet grammar.
+The `generated-content` fixture starts with an empty HTML body and builds its
+content and event handlers from an external module. The broader unchanged
+openDAW target and remaining dependencies are tracked in
+[JAVASCRIPT_GENERATED_CONTENT.md](JAVASCRIPT_GENERATED_CONTENT.md).
+The `components` fixture adds class-built cards and a JavaScript-created
+stylesheet; its button adds content and changes the existing cards' colors.
+Connected inline style elements are reconciled after text, attribute and tree
+changes, in current document order. Detached sheets remain inactive, and unchanged
+source lists reuse their parsed rules. CSS bytes/rules retain the existing bounds.
+Constructible/adopted stylesheets and dynamically fetched stylesheet links remain
+separate work. Existing external stylesheet responses identify their owner by
+URL; a failed first request among duplicate URLs can misassign a later response
+and still needs request/node identity in the stylesheet completion bridge.
+
+Basic table layout, positive column spans, child/sibling selectors, `:checked`,
+visibility and width media queries support the checklist's ordinary cascade.
+Atomic inline-block formatting and float/clear support now provide horizontal
+logo, navigation and column layout. The precise remaining inline and float
+limitations are documented in [CSS_SUPPORT.md](CSS_SUPPORT.md).
+Native checkbox controls provide nonpainting action/accessibility services while
+wgpu draws their pixels.
+
+Text, search, telephone, URL and email inputs share document-owned, sanitized live
+values, separate default values, and reflected placeholder/boolean attributes.
+Input validity wrappers retain identity and read current required, URL/email and
+custom-error state. Disabled and read-only inputs are barred from validation.
+`setCustomValidity` stores a bounded message. This is a partial constraint API:
+pattern/length constraints fail explicitly; numeric/date constraints and selection
+IDL remain absent. `checkValidity` and `reportValidity` remain absent until invalid
+events can run synchronously. Unsupported input types reflect the text fallback;
+this does not claim their native controls or specialized validation are implemented.
+
+## Bounds and limitations
+
+Parser preparation instruments 470 grammar/helper entry points, lexer token
+consumption and arena allocation attempts. Limits include 1 MiB source, 512
+grammar calls of nesting, 200,000 tokens, one million grammar calls and 32 MiB
+arena allocation attempts. A separately checked AST limits depth to 128 and node
+count to 200,000 before semantic analysis/lowering. Compilation uses a bounded
+8 MiB worker stack. This is a prototype guard, not a security audit.
+Eight audited constant getters omit redundant guards; their pristine body hashes
+are checked when generating the patch. The opt-in compilation profiler retains
+all 478 stable site IDs, marks those eight as unmetered, and identifies the site
+table and metering policy separately. Numeric quotas are unchanged. Profiled CPU
+time includes instrumentation overhead; it is not an ordinary-path speedup claim.
+
+The VM yields after at most 1,024 instructions or 4 ms between instruction
+boundaries. A job retains its budget across yields and its microtask checkpoint.
+Apple and Linux64 use active thread CPU time, excluding native waits and OS
+descheduling. Dynamic compiler workers report their CPU time back to the same
+job budget, including compilation failures. Other targets use elapsed slices. Expensive
+builtins must charge proportionally. Calibration and actual peaks are recorded
+in STATUS.md. The global compatibility profile is 10 million units per job,
+2 seconds of active work per job and 16 MiB retained VM heap, with no URL-specific
+overrides. The runtime's absolute configurable heap ceiling remains 32 MiB.
+The 4 ms condition is checked between VM instructions. Regexes, native DOM
+operations and compilation currently run synchronously within an instruction;
+they can exceed one slice before control returns. Resumable expensive builtins
+are still required for a strict 4 ms maximum. Regex scratch state is separately
+capped, but is not included in the reported VM heap; some result allocations are
+checked after construction. These resource guarantees remain prototype blockers
+for arbitrary live code, even when a measured fixture completes within its job
+budget. Shared immutable UTF-16 buffers avoid argument and regex-input copies;
+heap accounting conservatively counts a shared payload for each live reference.
+Substring searches use metered linear KMP with accounted temporary prefix storage,
+and regex backreferences charge each compared UTF-16 unit.
+
+Native DOM/source/callback accounting is separately bounded and reported.
+DOM operations charge measured node visits and byte work. Bytecode, names and
+constants count toward retained VM memory; allocation growth triggers collection.
+Immutable installed bytecode retains a cached, capacity-sensitive byte total.
+Collection marks entries during the existing heap lookup and resets those marks
+while sweeping, avoiding a temporary membership table. Roots, collection policy
+and heap limits are unchanged; retained mark metadata is charged on admission and
+after collection. Statistics expose its bytes, cumulative GC CPU microseconds and
+visited entries; that CPU remains part of each job's existing active-time budget.
+Native PNG requests carry document generation, node and source revision. Changing
+`src` cancels stale completions; supported bounded PNG data URLs share the decoder
+and GPU upload path. Other image formats produce asynchronous error events.
+
+Finally handlers preserve pending normal, return, throw and labeled loop-exit
+completions. Cleanup can replace a pending completion through its own abrupt exit;
+fatal resource exhaustion and explicit cancellation bypass guest cleanup.
+
+The supported language is incomplete: class fields/private members/static blocks,
+async/generator functions,
+for-of iteration, destructuring, spread, optional chaining,
+and explicit resource-management declarations (`using`/`await using`)
+are explicit compilation errors. Anonymous function name inference and restricted
+function `caller`/`arguments` reflection remain incomplete. Two constructor/super
+edge regressions use normative expectations corroborated by JavaScriptCore and
+Test262 because the development Mac's Node 18.16.1 disagrees: a super-property
+reference retains its base before RHS effects, and `finally { super(); }` can
+initialize a derived constructor after `return;`. The remaining supported cases
+are compared directly against Node. Unsupported
+regular-expression syntax is also explicit. String evaluation in a strict caller, or eval source containing its own
+strict directive, throws an explicit SyntaxError until distinct strict eval scopes
+are implemented; non-string and shadowed eval calls retain their normal behavior.
+Full ES5 conformance is not claimed. Invalid syntax, exhausted resources
+and required dependency failures remain blockers rather than low browser scores.
+
+The parser-blocking coordinator exposes a frontier over the html5ever-built tree;
+it is not a resumable HTML tokenizer. Misnested/foster-parented markup and
+`document.write` equivalence remain outside the current proof. Detached DOM nodes
+remain in the bounded document arena until navigation. Listener callbacks currently run as separate VM jobs; full DOM event-dispatch
+and default-action cancellation semantics remain incomplete. Mobile input parity,
+physical gestures, VoiceOver, browser WebGPU, workers/storage, WALA and worldwide
+iOS distribution are separate gates. Consult STATUS.md for current acceptance
+failures; a partly calculated score is not a completed run.
+
+The scene carries an optional `script_blocker` separately from its bounded warning
+list. macOS and iOS prioritize GPU/runtime failures, then that blocker, then
+ordinary runtime/document warnings. Thus a later unsupported scrollbar selector
+cannot hide unsupported import-map metadata. Executable module failures go
+through the runtime error channel with their source location. Non-JavaScript data blocks such as
+JSON-LD are inert metadata: they are neither executed nor reported as failed
+scripts. The script-diagnostics fixture retains coverage using an unsupported
+import map now that dependency-free modules have an execution path.

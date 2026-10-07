@@ -1,3 +1,7 @@
+use crate::error::{
+    CSS_RULES, CSS_TOTAL_BYTES, DOCUMENT_RESOURCES, DOM_CLASS_BYTES, DOM_DEPTH, DOM_FRAGMENT,
+    DOM_HTML_BYTES, DOM_MUTATION_BYTES, DOM_PARSER_NODES, DOM_RETAINED_BYTES,
+};
 use crate::{
     Resource,
     css::{Rule, parse_stylesheet},
@@ -10,11 +14,13 @@ use html5ever::{
 use std::{
     borrow::Cow,
     cell::{Cell, RefCell},
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     rc::{Rc, Weak},
     sync::atomic::{AtomicU64, Ordering},
 };
 use url::Url;
+#[path = "stylesheets.rs"]
+mod stylesheets;
 
 const MAX_HTML: usize = 2 * 1024 * 1024;
 const MAX_NODES: usize = 10_000;
@@ -30,8 +36,33 @@ pub(crate) struct Node {
     pub parent: Option<usize>,
     pub children: Vec<usize>,
     pub alive: bool,
+    pub ui_retired: bool,
+    pub parser_pending: bool,
+    pub checked: Option<bool>,
+    pub input_value: Option<String>,
+    pub input_value_dirty: bool,
+    pub custom_validity: String,
+    pub clickable: bool,
+    pub image_size: Option<[u32; 2]>,
+}
+impl Node {
+    pub(crate) fn retained_bytes(&self) -> usize {
+        self.text.len()
+            + self.input_value.as_ref().map_or(0, String::len)
+            + self.custom_validity.len()
+            + self
+                .attrs
+                .iter()
+                .map(|(key, value)| key.len() + value.len())
+                .sum::<usize>()
+    }
+    pub(crate) fn is_checked(&self) -> bool {
+        self.checked
+            .unwrap_or_else(|| self.attrs.contains_key("checked"))
+    }
 }
 pub(crate) struct Sheet {
+    owner: Option<usize>,
     url: Option<String>,
     source: Option<String>,
 }
@@ -39,7 +70,12 @@ pub struct Document {
     pub(crate) url: Url,
     pub(crate) generation: u64,
     pub(crate) nodes: Vec<Node>,
+    pub(crate) original_nodes: usize,
+    pub(crate) css_statistics: crate::CssStatistics,
+    pub(crate) web_work: Cell<u64>,
+    pub(crate) retained_dom_bytes: usize,
     pub(crate) diagnostics: Vec<String>,
+    pub(crate) script_blocker: Option<String>,
     pub(crate) rules: Vec<Rule>,
     pub(crate) calc_evaluator: Rc<RefCell<mantle_css_calc::CalcEvaluator>>,
     pub(crate) viewport_references: BTreeMap<String, mantle_css_calc::RelativeRect>,
@@ -47,12 +83,13 @@ pub struct Document {
     pub(crate) spatial_budget: RefCell<crate::geometry::SpatialBudget>,
     sheets: Vec<Sheet>,
     resources: Vec<Resource>,
-    inline_css_bytes: usize,
+    pub(crate) stylesheets_dirty: bool,
+    parsed_stylesheets: Vec<String>,
 }
 impl Document {
     pub fn parse(url: &str, html: &str) -> Result<Self, String> {
         if html.len() > MAX_HTML {
-            return Err("HTML exceeds 2 MiB document limit".into());
+            return Err(DOM_HTML_BYTES.into());
         }
         let url = Url::parse(url).map_err(|e| format!("invalid document URL: {e}"))?;
         // Feed bounded chunks so a sink quota failure stops the parser promptly,
@@ -83,7 +120,12 @@ impl Document {
             url,
             generation,
             nodes: vec![],
+            original_nodes: 0,
+            css_statistics: crate::CssStatistics::default(),
+            web_work: Cell::new(0),
+            retained_dom_bytes: 0,
             diagnostics: sink.diagnostics.into_inner(),
+            script_blocker: None,
             rules: vec![],
             calc_evaluator: Rc::new(RefCell::new(mantle_css_calc::CalcEvaluator::new())),
             viewport_references: BTreeMap::new(),
@@ -91,12 +133,13 @@ impl Document {
             spatial_budget: crate::geometry::budget(),
             sheets: vec![],
             resources: vec![],
-            inline_css_bytes: 0,
+            stylesheets_dirty: true,
+            parsed_stylesheets: vec![],
         };
         let mut pending = vec![(sink.document, None, 0)];
         while let Some((raw, parent, depth)) = pending.pop() {
             if depth > MAX_DEPTH {
-                return Err("DOM exceeds depth limit 128".into());
+                return Err(DOM_DEPTH.into());
             }
             let (tag, text) = match &raw.kind {
                 RawKind::Element(name) => (name.local.to_string(), String::new()),
@@ -117,7 +160,20 @@ impl Document {
                 parent,
                 children: vec![],
                 alive: true,
+                ui_retired: false,
+                parser_pending: false,
+                checked: None,
+                input_value: None,
+                input_value_dirty: false,
+                custom_validity: String::new(),
+                clickable: false,
+                image_size: None,
             });
+            crate::input::validate_initial_input(&document.nodes[index])?;
+            document.retained_dom_bytes += document.nodes[index].retained_bytes();
+            if document.retained_dom_bytes > MAX_HTML {
+                return Err(DOM_RETAINED_BYTES.into());
+            }
             if let Some(parent) = parent {
                 document.nodes[parent].children.push(index);
             }
@@ -125,6 +181,7 @@ impl Document {
                 pending.push((child.clone(), Some(index), depth + 1));
             }
         }
+        document.original_nodes = document.nodes.len();
         document.scan_resources()?;
         document.rebuild_rules()?;
         Ok(document)
@@ -135,6 +192,13 @@ impl Document {
             self.diagnostics.push(message);
         }
     }
+    fn block_script(&mut self, message: &'static str) {
+        // This bounded, fixed-message channel survives the ordinary warning cap.
+        if self.script_blocker.is_none() {
+            self.script_blocker = Some(message.into());
+        }
+        self.diagnose(message);
+    }
     pub(crate) fn id(&self, index: usize) -> u64 {
         (self.generation << 14) | (index as u64 + 1)
     }
@@ -143,11 +207,9 @@ impl Document {
             return Err("stale or foreign document node ID".into());
         }
         let index = (id & 0x3fff).checked_sub(1).ok_or("invalid node ID")? as usize;
-        if !self
-            .nodes
-            .get(index)
-            .is_some_and(|n| n.alive && !n.tag.starts_with('#'))
-        {
+        if !self.nodes.get(index).is_some_and(|n| {
+            n.alive && !n.parser_pending && !n.ui_retired && !n.tag.starts_with('#')
+        }) {
             return Err("node no longer exists or is not an element".into());
         }
         Ok(index)
@@ -158,7 +220,14 @@ impl Document {
     pub fn find(&self, id: &str) -> Option<u64> {
         self.nodes
             .iter()
-            .position(|n| n.alive && n.attrs.get("id").is_some_and(|value| value == id))
+            .enumerate()
+            .find(|(index, n)| {
+                self.charge_web_work(1, id.len());
+                n.alive
+                    && self.web_connected_index(*index)
+                    && n.attrs.get("id").is_some_and(|value| value == id)
+            })
+            .map(|(index, _)| index)
             .map(|index| self.id(index))
     }
     pub fn resources(&self) -> Vec<Resource> {
@@ -171,12 +240,25 @@ impl Document {
             .filter(|url| matches!(url.scheme(), "https" | "mantle"))
             .map(Into::into)
     }
+    pub(crate) fn resolve_image(&self, path: &str) -> Option<String> {
+        self.url
+            .join(path)
+            .ok()
+            .filter(|url| {
+                matches!(url.scheme(), "https" | "mantle")
+                    || (url.scheme() == "data"
+                        && url.as_str().get(..22).is_some_and(|prefix| {
+                            prefix.eq_ignore_ascii_case("data:image/png;base64,")
+                        }))
+            })
+            .map(Into::into)
+    }
     pub(crate) fn text_content(&self, index: usize) -> String {
         let mut text = String::new();
         let mut pending = vec![index];
         while let Some(index) = pending.pop() {
             let node = &self.nodes[index];
-            if !node.alive {
+            if !node.alive || node.parser_pending {
                 continue;
             }
             if node.tag == "br" {
@@ -190,82 +272,89 @@ impl Document {
         }
         text
     }
-    fn check_mutation_size(&self, value: &str) -> Result<(), String> {
-        if value.len() > 64 * 1024 {
-            return Err("DOM mutation exceeds 64 KiB value limit".into());
+    pub(crate) fn check_mutation_size(&self, value: &str) -> Result<(), String> {
+        self.check_mutation_bytes(value.len(), 0)
+    }
+    pub(crate) fn check_mutation_bytes(&self, added: usize, released: usize) -> Result<(), String> {
+        self.charge_web_work(0, added);
+        if added > 64 * 1024 {
+            return Err(DOM_MUTATION_BYTES.into());
         }
-        let live_bytes: usize = self
-            .nodes
-            .iter()
-            .filter(|n| n.alive)
-            .map(|n| {
-                n.text.len()
-                    + n.attrs
-                        .iter()
-                        .map(|(k, v)| k.len() + v.len())
-                        .sum::<usize>()
-            })
-            .sum();
-        if live_bytes.saturating_add(value.len()) > MAX_HTML {
-            return Err("DOM text and attributes exceed 2 MiB limit".into());
+        self.check_retained_dom_bytes(added, released)
+    }
+    pub(crate) fn check_retained_dom_bytes(
+        &self,
+        added: usize,
+        released: usize,
+    ) -> Result<(), String> {
+        if self
+            .retained_dom_bytes
+            .saturating_sub(released)
+            .saturating_add(added)
+            > MAX_HTML
+        {
+            return Err(DOM_RETAINED_BYTES.into());
         }
         Ok(())
     }
+    pub fn retained_dom_bytes(&self) -> usize {
+        self.retained_dom_bytes
+    }
     pub fn set_text(&mut self, id: u64, value: &str) -> Result<(), String> {
         let index = self.index(id)?;
-        self.check_mutation_size(value)?;
+        let released = self.nodes[index].text.len();
+        self.check_mutation_bytes(value.len(), released)?;
         if matches!(
             self.nodes[index].tag.as_str(),
             "script" | "style" | "link" | "html" | "head" | "input" | "img"
         ) {
             return Err("setText requires a content element".into());
         }
-        let mut pending = std::mem::take(&mut self.nodes[index].children);
+        let children = std::mem::take(&mut self.nodes[index].children);
+        for child in &children {
+            self.nodes[*child].parent = None;
+        }
+        let mut pending = children;
         while let Some(child) = pending.pop() {
-            self.nodes[child].alive = false;
-            pending.extend(std::mem::take(&mut self.nodes[child].children));
+            self.nodes[child].ui_retired = true;
+            pending.extend(self.nodes[child].children.iter().copied());
         }
         self.nodes[index].text = value.into();
+        self.retained_dom_bytes = self.retained_dom_bytes - released + value.len();
+        self.stylesheets_dirty = true;
         self.geometry_snapshot = None;
         Ok(())
     }
     pub fn set_class(&mut self, id: u64, value: &str) -> Result<(), String> {
         let index = self.index(id)?;
         if value.len() > 4096 {
-            return Err("class value exceeds 4096 bytes".into());
+            return Err(DOM_CLASS_BYTES.into());
         }
-        self.check_mutation_size(value)?;
+        let released = self.nodes[index]
+            .attrs
+            .get("class")
+            .map_or(0, |value| 5 + value.len());
+        self.check_mutation_bytes(5 + value.len(), released)?;
         self.nodes[index].attrs.insert("class".into(), value.into());
+        self.retained_dom_bytes = self.retained_dom_bytes - released + 5 + value.len();
         self.geometry_snapshot = None;
         Ok(())
     }
     pub fn set_value(&mut self, id: u64, value: &str) -> Result<(), String> {
-        let index = self.index(id)?;
-        self.check_mutation_size(value)?;
-        if !self.is_text_input(index) {
-            return Err("value is supported only for input type=text".into());
+        if !self.is_text_input(self.index(id)?) {
+            return Err("value is supported only for text-like inputs".into());
         }
-        self.nodes[index].attrs.insert("value".into(), value.into());
-        self.geometry_snapshot = None;
-        Ok(())
+        self.web_set_input_value(id, value)
     }
     pub fn get_value(&self, id: u64) -> Result<String, String> {
-        let index = self.index(id)?;
-        if !self.is_text_input(index) {
-            return Err("value is supported only for input type=text".into());
+        if !self.is_text_input(self.index(id)?) {
+            return Err("value is supported only for text-like inputs".into());
         }
-        Ok(self.nodes[index]
-            .attrs
-            .get("value")
-            .cloned()
-            .unwrap_or_default())
+        self.web_input_value(id)
     }
     pub(crate) fn is_text_input(&self, index: usize) -> bool {
         let n = &self.nodes[index];
-        n.tag == "input"
-            && n.attrs
-                .get("type")
-                .is_none_or(|t| t.eq_ignore_ascii_case("text"))
+        n.tag == "input" && crate::input::text_type_supported(n)
     }
     pub fn add_stylesheet(&mut self, source: &str) -> Result<(), String> {
         let slot = self.sheets.iter().position(|s| s.source.is_none());
@@ -280,7 +369,14 @@ impl Document {
         self.install_sheet(Some(slot), source)
     }
     fn install_sheet(&mut self, slot: Option<usize>, source: &str) -> Result<(), String> {
-        let bytes: usize = self.inline_css_bytes
+        let inline_bytes: usize = self
+            .nodes
+            .iter()
+            .filter(|n| n.alive)
+            .map(|n| n.attrs.get("style").map_or(0, String::len))
+            .sum();
+        self.charge_web_work(self.nodes.len(), inline_bytes);
+        let bytes: usize = inline_bytes
             + self
                 .sheets
                 .iter()
@@ -288,7 +384,7 @@ impl Document {
                 .map(String::len)
                 .sum::<usize>();
         if bytes.saturating_add(source.len()) > MAX_CSS {
-            return Err("stylesheets exceed 256 KiB total limit".into());
+            return Err(CSS_TOTAL_BYTES.into());
         }
         let mut diagnostics = vec![];
         parse_stylesheet(source, &mut diagnostics)?;
@@ -296,6 +392,7 @@ impl Document {
             self.sheets[slot].source = Some(source.into());
         } else {
             self.sheets.push(Sheet {
+                owner: None,
                 url: None,
                 source: Some(source.into()),
             });
@@ -311,60 +408,71 @@ impl Document {
         }
         Ok(())
     }
-    fn rebuild_rules(&mut self) -> Result<(), String> {
-        let mut rules = vec![];
-        let mut diagnostics = vec![];
-        let mut bytes = self.inline_css_bytes;
-        if bytes > MAX_CSS {
-            return Err("stylesheets exceed 256 KiB total limit".into());
-        }
-        for sheet in &self.sheets {
-            if let Some(source) = &sheet.source {
-                bytes += source.len();
-                if bytes > MAX_CSS {
-                    return Err("stylesheets exceed 256 KiB total limit".into());
-                }
-                rules.extend(parse_stylesheet(source, &mut diagnostics)?);
-            }
-        }
-        if rules.len() > 1024 {
-            return Err("stylesheet rule limit 1024 exceeded".into());
-        }
-        self.rules = rules;
-        self.geometry_snapshot = None;
-        for diagnostic in diagnostics {
-            self.diagnose(diagnostic);
-        }
-        Ok(())
-    }
     fn scan_resources(&mut self) -> Result<(), String> {
         let mut scripts = vec![];
+        let mut module_urls = BTreeSet::new();
         for index in 0..self.nodes.len() {
             let node = &self.nodes[index];
             let tag = node.tag.clone();
-            self.inline_css_bytes += node.attrs.get("style").map_or(0, String::len);
-            if node.attrs.keys().any(|name| name.starts_with("on")) {
+            if !(tag == "script"
+                && crate::script::script_kind(node) == crate::script::ScriptKind::Data)
+                && node.attrs.keys().any(|name| name.starts_with("on"))
+            {
                 self.diagnose("HTML JavaScript event-handler attributes are unsupported and were not executed");
             }
+            if self.is_text_input(index)
+                && ["pattern", "minlength", "maxlength"]
+                    .iter()
+                    .any(|name| self.nodes[index].attrs.contains_key(*name))
+            {
+                self.diagnose("pattern and length constraint validation are not implemented");
+            }
             match tag.as_str() {
-                "style"=>self.sheets.push(Sheet {url:None,source:Some(self.text_content(index))}),
+                // Inline sheets are read from the current tree when rules are
+                // reconciled, including sheets created after initial parsing.
+                "style"=>{},
                 "link" if self.nodes[index].attrs.get("rel").is_some_and(|r|r.split_ascii_whitespace().any(|w|w.eq_ignore_ascii_case("stylesheet")))=>{
                     if let Some(url)=self.nodes[index].attrs.get("href").and_then(|s|self.resolve(s)) {
-                        self.sheets.push(Sheet {url:Some(url.clone()),source:None});self.resources.push(Resource {url,kind:"stylesheet".into(),node:self.id(index)});
+                        self.sheets.push(Sheet {owner:Some(index),url:Some(url.clone()),source:None});self.resources.push(Resource {url,kind:"stylesheet".into(),node:self.id(index),request:0});
                     }else{self.diagnose("stylesheet URL is missing or unsupported");}
                 }
-                "script"=>{
-                    if self.nodes[index].attrs.get("type").is_some_and(|t|t.eq_ignore_ascii_case("application/rustscript")) {
-                        if let Some(url)=self.nodes[index].attrs.get("src").and_then(|s|self.resolve(s)) {scripts.push(Resource {url,kind:"rustscript".into(),node:self.id(index)});}
-                        else {self.diagnose("Rustscript requires an external src URL; inline scripts are unsupported");}
-                    }else{self.diagnose("JavaScript script elements are unsupported and were not executed");}
+                "script" => {
+                    use crate::script::{ScriptKind, script_kind};
+                    match script_kind(&self.nodes[index]) {
+                        ScriptKind::Rustscript => {
+                            if let Some(url) = self.nodes[index].attrs.get("src").and_then(|s| self.resolve(s)) {
+                                scripts.push(Resource { url, kind: "rustscript".into(), node: self.id(index), request: 0 });
+                            } else {
+                                self.diagnose("Rustscript requires an external src URL; inline scripts are unsupported");
+                            }
+                        }
+                        ScriptKind::Classic if self.nodes[index].attrs.contains_key("nomodule") => {},
+                        ScriptKind::Classic => {
+                            if let Some(url) = self.nodes[index].attrs.get("src").and_then(|s| self.resolve(s)) {
+                                self.resources.push(Resource { url, kind: "javascript".into(), node: self.id(index), request: 0 });
+                            }
+                        }
+                        // HTML preparation stops before script-kind handling when
+                        // there is neither a src attribute nor any source text.
+                        ScriptKind::Module | ScriptKind::ImportMap | ScriptKind::SpeculationRules
+                            if !self.nodes[index].attrs.contains_key("src") && self.text_content(index).is_empty() => {},
+                        ScriptKind::Module => {
+                            if let Some(src) = self.nodes[index].attrs.get("src")
+                                && !src.is_empty() && let Some(url) = self.resolve(src) && module_urls.insert(url.clone()) {
+                                self.resources.push(Resource { url, kind: "javascript-module".into(), node: self.id(index), request: 0 });
+                            }
+                        },
+                        ScriptKind::ImportMap => self.block_script("JavaScript import maps are not supported; module resolution rules were not applied"),
+                        ScriptKind::SpeculationRules => self.diagnose("Speculation rules are not supported; prefetch rules were not applied"),
+                        ScriptKind::Data => {},
+                    }
                 }
                 "img"=>{
-                    if let Some(url)=self.nodes[index].attrs.get("src").and_then(|s|self.resolve(s)) {self.resources.push(Resource {url,kind:"image".into(),node:self.id(index)});}
+                    if let Some(url)=self.nodes[index].attrs.get("src").and_then(|s|self.resolve_image(s)) {self.resources.push(Resource {url,kind:"image".into(),node:self.id(index),request:0});}
                     else {self.diagnose("image URL is missing or unsupported");}
                 }
-                "input" if !self.is_text_input(index)=>self.diagnose("only input type=text is supported"),
-                "#document"|"#text"|"html"|"head"|"title"|"meta"|"link"|"body"|"main"|"header"|"footer"|"section"|"article"|"nav"|"div"|"h1"|"h2"|"h3"|"h4"|"h5"|"h6"|"p"|"span"|"a"|"button"|"label"|"input"|"br"|"strong"|"b"|"em"|"small"|"form"|"ul"|"ol"|"li"=>{},
+                "input" if !self.is_text_input(index) && !self.nodes[index].attrs.get("type").is_some_and(|t|t.eq_ignore_ascii_case("checkbox"))=>self.diagnose("only text/search/tel/url/email inputs and checkbox are supported"),
+                "#document"|"#text"|"html"|"head"|"title"|"meta"|"link"|"noscript"|"body"|"main"|"header"|"footer"|"section"|"article"|"nav"|"div"|"h1"|"h2"|"h3"|"h4"|"h5"|"h6"|"p"|"span"|"a"|"button"|"label"|"input"|"br"|"strong"|"b"|"em"|"small"|"form"|"ul"|"ol"|"li"|"table"|"thead"|"tbody"|"tfoot"|"tr"|"th"|"td"=>{},
                 _=>self.diagnose(format!("HTML <{tag}> has only generic block fallback; specialized behavior is unsupported")),
             }
         }
@@ -376,7 +484,7 @@ impl Document {
             );
         }
         if self.resources.len() > 256 {
-            return Err("document resource limit 256 exceeded".into());
+            return Err(DOCUMENT_RESOURCES.into());
         }
         Ok(())
     }
@@ -428,7 +536,7 @@ impl Sink {
     fn allocate(&self, kind: RawKind) -> Rc<Raw> {
         self.count.set(self.count.get() + 1);
         if self.count.get() > MAX_NODES {
-            *self.failure.borrow_mut() = Some("DOM node limit 10000 exceeded".into());
+            *self.failure.borrow_mut() = Some(DOM_PARSER_NODES.into());
         }
         Raw::new(kind)
     }
@@ -447,7 +555,7 @@ impl Sink {
             }
             depth += 1;
             if depth > MAX_DEPTH {
-                *self.failure.borrow_mut() = Some("DOM exceeds depth limit 128".into());
+                *self.failure.borrow_mut() = Some(DOM_DEPTH.into());
                 return;
             }
             cursor = node
@@ -597,5 +705,129 @@ impl TreeSink for Sink {
             *child.parent.borrow_mut() = Weak::new();
             self.append(parent, NodeOrText::AppendNode(child));
         }
+    }
+}
+
+impl Document {
+    /// Parse inert innerHTML in the target element's actual HTML context. Scripts
+    /// created by this API are not implicitly evaluated.
+    pub fn web_set_inner_html(&mut self, id: u64, html: &str) -> Result<(), String> {
+        let target = self.web_index(id)?;
+        if self.nodes[target].tag.starts_with('#') {
+            return Err("innerHTML requires an element".into());
+        }
+        if html.len() > 64 * 1024 {
+            return Err(DOM_MUTATION_BYTES.into());
+        }
+        self.charge_web_work(0, html.len().saturating_mul(4));
+        let context = QualName::new(
+            None,
+            html5ever::ns!(html),
+            self.nodes[target].tag.as_str().into(),
+        );
+        let mut parser =
+            html5ever::parse_fragment(Sink::new(), Default::default(), context, vec![], false);
+        let mut offset = 0;
+        while offset < html.len() {
+            let mut end = (offset + 2048).min(html.len());
+            while !html.is_char_boundary(end) {
+                end -= 1;
+            }
+            parser.process(StrTendril::from_slice(&html[offset..end]));
+            if let Some(error) = parser.tokenizer.sink.sink.failure.borrow().as_ref() {
+                return Err(error.clone());
+            }
+            offset = end;
+        }
+        let sink = parser.finish();
+        if let Some(error) = sink.failure.borrow().as_ref() {
+            return Err(error.clone());
+        }
+        // html5ever fragment output is under its synthetic html root.
+        let roots = sink
+            .document
+            .children
+            .borrow()
+            .first()
+            .map(|root| root.children.borrow().clone())
+            .unwrap_or_default();
+        let start = self.nodes.len();
+        let mut additions: Vec<Node> = vec![];
+        let mut top = vec![];
+        let mut pending: Vec<_> = roots
+            .into_iter()
+            .rev()
+            .map(|r| (r, None::<usize>, 1usize))
+            .collect();
+        let mut ancestors = 1;
+        let mut parent = self.nodes[target].parent;
+        while let Some(i) = parent {
+            ancestors += 1;
+            parent = self.nodes[i].parent;
+        }
+        while let Some((raw, parent, depth)) = pending.pop() {
+            self.charge_web_work(1, 0);
+            if depth + ancestors > 128 || start + additions.len() >= 10_000 {
+                return Err(DOM_FRAGMENT.into());
+            }
+            let (tag, text) = match &raw.kind {
+                RawKind::Element(name) => (name.local.to_string(), String::new()),
+                RawKind::Text(text) => ("#text".into(), text.borrow().clone()),
+                _ => continue,
+            };
+            let local = additions.len();
+            if let Some(p) = parent {
+                additions[p].children.push(start + local);
+            } else {
+                top.push(start + local);
+            }
+            additions.push(Node {
+                tag,
+                text,
+                attrs: raw
+                    .attrs
+                    .borrow()
+                    .iter()
+                    .map(|a| (a.name.local.to_string(), a.value.to_string()))
+                    .collect(),
+                parent: Some(parent.map(|p| start + p).unwrap_or(target)),
+                children: vec![],
+                alive: true,
+                ui_retired: false,
+                parser_pending: false,
+                checked: None,
+                input_value: None,
+                input_value_dirty: false,
+                custom_validity: String::new(),
+                clickable: false,
+                image_size: None,
+            });
+            crate::input::validate_initial_input(additions.last().expect("fragment node"))?;
+            pending.extend(
+                raw.children
+                    .borrow()
+                    .iter()
+                    .rev()
+                    .map(|r| (r.clone(), Some(local), depth + 1)),
+            );
+        }
+        let added = additions.iter().map(Node::retained_bytes).sum::<usize>();
+        let released = self.nodes[target].text.len();
+        self.charge_web_work(additions.iter().map(|node| node.attrs.len()).sum(), added);
+        self.check_retained_dom_bytes(added, released)?;
+        for old in std::mem::take(&mut self.nodes[target].children) {
+            if self.nodes[old].parser_pending {
+                top.push(old);
+            } else {
+                self.nodes[old].parent = None;
+            }
+        }
+        self.nodes[target].text.clear();
+        self.nodes[target].children = top;
+        self.nodes.extend(additions);
+        self.retained_dom_bytes = self.retained_dom_bytes - released + added;
+        self.stylesheets_dirty = true;
+        self.geometry_snapshot = None;
+        Ok(())
     }
 }
