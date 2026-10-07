@@ -195,6 +195,10 @@ final class Browser: NSObject, NSWindowDelegate {
         window.center()
         canvas.browser = self
         setupViews()
+        let diagnostics = CommandLine.arguments.contains("--test262") || CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--offscreen-test")
+        if let error = configureNativeResources(engine: engine, diagnosticDirectory: diagnostics ? reportDirectory() : nil) {
+            reportError(error)
+        }
         window.contentView?.layoutSubtreeIfNeeded()
         if !CommandLine.arguments.contains("--offscreen-test") && !CommandLine.arguments.contains("--offscreen") {
             window.makeKeyAndOrderFront(nil)
@@ -358,11 +362,6 @@ final class Browser: NSObject, NSWindowDelegate {
                 guard let opened else { self.showError("Document engine returned an invalid response", url: value); return }
                 self.documentReady = true
                 self.engineGeneration = opened.generation ?? 0
-                let diagnostics = CommandLine.arguments.contains("--test262") || CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--offscreen-test")
-                if let error = configureTest262Fixture(engine: self.engine, generation: self.engineGeneration,
-                        address: effectiveURL.absoluteString, diagnosticDirectory: diagnostics ? self.reportDirectory() : nil) {
-                    self.reportError(error)
-                }
                 let resources = opened.resources ?? []
                 if resources.count > 256 { self.reportError("Resource count limit exceeded; loading first 256 resources") }
                 self.resourceQueue = Array(resources.prefix(256)).enumerated().sorted {

@@ -146,6 +146,12 @@ impl Session {
         });
         Ok(())
     }
+    pub(super) fn configuration_error(&self, error: String) {
+        self.control.update(|state| {
+            state.mode = "blocked";
+            state.error = bounded(&error, 512);
+        });
+    }
     pub(super) fn active(&self, active: bool) {
         // Synchronize with wait_while to avoid a lost wakeup on resume/cancel.
         let _guard = self
@@ -656,48 +662,6 @@ fn run_suite_inner(
     Ok(())
 }
 
-/// Configure only the current bundled Test262 document. No guest can call this.
-/// # Safety
-/// Handle is live/exclusive; paths are borrowed NUL-terminated UTF-8 strings.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mantle_test262_configure(
-    handle: *mut c_void,
-    generation: u64,
-    package: *const c_char,
-    reports: *const c_char,
-    environment: *const c_char,
-) -> i32 {
-    let Some(browser) = (unsafe { browser(handle) }) else {
-        return 0;
-    };
-    if browser.generation != generation {
-        return 0;
-    }
-    let outcome = catch_unwind(AssertUnwindSafe(|| {
-        let session = browser
-            .test262
-            .as_mut()
-            .ok_or("not the bundled Test262 fixture")?;
-        session.configure(
-            unsafe { input(package)? },
-            unsafe { input(reports)? },
-            unsafe { input(environment)? },
-        )
-    }))
-    .unwrap_or_else(|_| Err("Test262 configuration failed".into()));
-    result(browser, outcome)
-}
-/// Pause worker slices while the native app is inactive.
-/// # Safety
-/// Handle is live/exclusive on its creating thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn mantle_test262_active(handle: *mut c_void, active: i32) {
-    if let Some(browser) = unsafe { browser(handle) }
-        && let Some(session) = &browser.test262
-    {
-        session.active(active != 0);
-    }
-}
 /// # Safety
 /// Handle is live/exclusive. Free the returned JSON with mantle_string_free.
 #[unsafe(no_mangle)]

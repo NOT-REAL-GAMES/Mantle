@@ -1,0 +1,134 @@
+# Frozen ES2025 corpus workflow
+
+This is a separate workflow from the historical ES5 fixture under `tools/test262`.
+It prepares real source tests and execution plans. It does not establish ES2025
+parity and does not select tests based on what Mantle currently implements.
+
+The checked-in manifest pins Test262 commit
+`6a73fa8f114611269ce4442e8f19a31239cb3827` (2025-06-09), the complete test and
+harness trees, licensing, interpretation rules, feature catalog, and the exact
+upstream Python metadata parser and its `monkeyYaml` dependency. The frozen
+[ECMA-262 16th edition](https://262.ecma-international.org/16.0/) is separately
+hashed. Upstream checkout, specification download, packages and reports remain
+under ignored `vendor/` or `artifacts/` paths.
+
+Run:
+
+```sh
+node tools/test262-es2025/prepare.mjs
+node tools/test262-es2025/audit.mjs
+node tools/test262-es2025/package.mjs
+CARGO_BUILD_JOBS=1 cargo build --locked --release -p rustscript-js --example test262_modern
+node tools/test262-es2025/run.mjs --limit 200 --output artifacts/test262-es2025/smoke
+node --test tests/test262-es2025-package.test.mjs
+```
+
+Preparation never resets an existing checkout. A different revision or changed
+source/specification requires an explicit pin review. Python 3 and Node 18+ are
+required; Python comes from `MANTLE_TEST262_PYTHON` when set, otherwise `python3`.
+No third-party YAML installation is needed. Both upstream parser files are
+verified before import; Python bytecode caches are disabled.
+
+`scope.json` separates language/built-ins/web Annex B from proposal, post-edition,
+Intl402, staging and harness-test inventories. `regexp-duplicate-named-groups`
+is included despite its stale proposal heading: edition 16 has the corresponding
+`MightBothParticipate` semantics. Conversely, `Error.isError` is outside edition
+16 despite the pin's standard-feature heading. Seven newer web-compatible
+call-expression assignment-target tests also live in the post-edition inventory;
+edition 16 has no such Annex B section and marks those targets invalid.
+
+All scope decisions and reasons are emitted per file. Unknown metadata, features,
+missing includes and unknown directories are audit errors. Missing `esid` anchors
+are a separate review inventory, not automatic exclusions: many upstream links
+use older names, grammar-production names, or `pending`. The policy is a reviewed
+edition boundary, not a proof that upstream's tests exhaust the specification.
+Staging tests remain visible but are not asserted to be normative edition-16
+requirements. The pinned upstream exclusion list is empty and is recorded.
+
+Execution plans follow the pinned `INTERPRETING.md`:
+
+- Fresh realm for each variant; unmarked tests have sloppy and strict variants.
+- Strict variants prepend exactly `"use strict";\n` at execution. Original files
+  are preserved, including BOMs, comments, CRLF and directive prologues.
+- `module` selects Module grammar. `raw` independently prohibits rewriting and
+  harness injection; the two actual `[module, raw]` files are therefore raw
+  Modules, not Scripts. `_FIXTURE` files and JSON/data resources are not cases.
+- Nonraw harness order is `assert.js`, `sta.js`, `doneprintHandle.js` for async,
+  then includes in source order, including duplicates. Harness files execute as
+  separate global Scripts before the test Script/Module in the same realm.
+- Negative phase and intrinsic error type must both match. Unsupported syntax,
+  host APIs, resources and timeouts cannot satisfy a negative test.
+- Async requires actual completion notification; modules, `$262`, cross-realm,
+  shared-memory/agents, GC and CanBlock requirements remain visible even when
+  execution is currently unsupported. They are not removed from the denominator.
+
+The package stores every selected original test source once with its metadata
+and variant list. All pinned fixture/data resources are stored once as base64,
+and the 43 shared harness sources occur once in the header. The body is SHA-256
+hashed; publication uses a same-directory temporary file and atomic rename.
+The exact upstream LICENSE accompanies it. A deterministic gzip copy measures
+potential storage cost; it does not imply native decompression/integration exists.
+
+Default output is `artifacts/test262-es2025/package/`; `--output DIRECTORY` and
+`--scope es2025|intl402|proposal|post-edition|staging|harness|all` are explicit.
+Measurements report raw/gzip bytes and source bytes saved versus duplicating
+sources per variant. The complete inventory and remaining scope-review links
+are in `artifacts/test262-es2025/audit/`. No saved conformance outcomes are bundled.
+
+The reusable APIs in `corpus.mjs` are `verifyCorpus`, `auditCorpus`,
+`enumerateCases(audit, scope)` and `prepareCase(entry, variant, corpus)`.
+`prepareCase` returns the modern runner request with untouched source and ordered
+harness inputs; the runner is responsible for the one strict prefix and its
+phase-aware evidence. Building the source package is separate from verifying
+that a browser actually ran all selected variants.
+
+The command-line runner has one process per variant and a six-second parent wall
+deadline. `--filter SUBSTRING`, `--offset N` and `--limit N` select explicitly
+labeled subsets; omit them for the entire primary inventory. A selected subset
+can finish without `fullRun` becoming true. Reports retain individual metadata,
+source hashes, translation/runtime diagnostics, resource statistics and feature
+counts. Crashes, protocol errors, timeouts and unimplemented capabilities remain
+separate nonpasses. The driver uses the global production VM profile unchanged.
+
+`ModernTest262Runner` is a shared incremental Rust API. The native live fixture
+has not yet switched to the modern compressed package; it still runs the clearly
+labeled historical ES5 corpus. Native decompression, live modern-suite delivery,
+async completion and module/host services remain further work.
+
+### Harness capability admission
+
+The modern runner audits the prerequisites of the **actually supplied** pinned
+harness helpers before executing any of them. This is a conservative full-helper
+contract: an absent intrinsic used by a helper, including an optional branch that
+would otherwise omit ES2025 coverage, produces an `unsupported` result. The case
+remains in the selected count and denominator. Presence is only an admission
+check, not proof that the intrinsic has correct semantics. The report records
+`harnessCapabilityPolicy`, `harnessInclude`, and `missingCapability`; original
+harness and test source remain unchanged.
+
+This prevents `isConstructor.js` from interpreting a caught missing
+`Reflect.construct` binding as a successful nonconstructor check. It also covers
+constructor families intentionally skipped by `testTypedArray.js`,
+`resizableArrayBufferUtils.js` and `typeCoercion.js`, and the core intrinsic
+inventory whose lookup errors `wellKnownIntrinsicObjects.js` catches. The latter
+requires the ES2025 core families; its optional Intl and proposal Temporal entries
+do not expand the core scope. Buffer/agent, collection, Symbol, Intl and Temporal
+helpers have explicit dependency checks where applicable. Helpers that merely
+compare promise records, consume a provided iterator, or construct proxy handler
+objects do not require Promise, iterator constructors or Proxy simply because of
+their filenames.
+
+The audit reviewed all 42 executable files and the nonexecutable `features.yml`
+in the 43-file pinned harness tree. Other catch sites either rethrow, validate
+exception identity, or deliberately test an authored callback; they are not
+blanket proof of a missing dependency. RegExp unsupported-operation evidence and
+dynamic compilation failures remain independently reported. This admission
+contract does not certify all harness semantics or prevent every possible false
+pass from an unrelated engine bug.
+
+Test parsing still occurs first: genuine parse-negative cases can pass without
+harness execution, and a syntactically valid parse-negative still fails. `raw`
+variants suppress harness prerequisites along with the harness itself, even if
+metadata lists includes. Prerequisites are inspected without invoking getters in
+the fresh realm, before an earlier helper or the test could shadow or repair a
+missing dependency. Policy changes are versioned in every result.

@@ -50,6 +50,7 @@ struct Parser<'a> {
     input: &'a [u16],
     position: usize,
     groups: usize,
+    largest_backref: usize,
     terms: usize,
 }
 impl Regex {
@@ -76,16 +77,33 @@ impl Regex {
                 105 => ignore_case = true,
                 109 => multiline = true,
                 115 => dot_all = true,
-                117 | 118 => {
-                    return Err(syntax("Unicode regular expression mode is not implemented"));
-                }
+                100 | 117 | 118 => {}
                 _ => return Err(syntax("invalid regular expression flag")),
             }
+        }
+        // Validate the complete flag set before capability admission. Duplicates,
+        // unknown flags and mutually exclusive Unicode modes are genuine errors
+        // even when another flag names an unimplemented feature.
+        if seen.contains(&117) && seen.contains(&118) {
+            return Err(syntax(
+                "u and v regular expression flags are mutually exclusive",
+            ));
+        }
+        if seen.contains(&117) || seen.contains(&118) {
+            return Err(JsException::unsupported(
+                "Unicode regular expression modes u/v are not implemented",
+            ));
+        }
+        if seen.contains(&100) {
+            return Err(JsException::unsupported(
+                "regular expression match indices (d flag) are not implemented",
+            ));
         }
         let mut parser = Parser {
             input: &source,
             position: 0,
             groups: 0,
+            largest_backref: 0,
             terms: 0,
         };
         let expression = parser.expression(0)?;
@@ -93,6 +111,14 @@ impl Regex {
             return Err(syntax("unexpected regular expression delimiter"));
         }
         let groups = parser.groups;
+        if parser.largest_backref > groups {
+            // Non-Unicode decimal escapes beyond the capture count use Annex B
+            // octal/identity rules. Treating them as an unmatched backreference
+            // silently matches the empty string instead.
+            return Err(JsException::unsupported(
+                "legacy decimal/octal regular expression escapes are not implemented",
+            ));
+        }
         let prefix = mandatory_prefix(&expression, ignore_case);
         let prefix_failure = prefix_failure_table(&prefix);
         Ok(Self {
@@ -525,7 +551,17 @@ impl Parser<'_> {
                             capture = false;
                             lookahead = Some(false)
                         }
-                        _ => return Err(syntax("unsupported group syntax")),
+                        Some(60) => {
+                            return Err(JsException::unsupported(
+                                "named captures and lookbehind are not implemented",
+                            ));
+                        }
+                        Some(105 | 109 | 115 | 45) => {
+                            return Err(JsException::unsupported(
+                                "regular expression modifier groups are not implemented",
+                            ));
+                        }
+                        _ => return Err(syntax("invalid group syntax")),
                     }
                 }
                 let index = if capture {
@@ -642,7 +678,14 @@ impl Parser<'_> {
             116 => Atom::Literal(9),
             118 => Atom::Literal(11),
             102 => Atom::Literal(12),
-            48 => Atom::Literal(0),
+            48 => {
+                if self.peek().is_some_and(|unit| (48..=57).contains(&unit)) {
+                    return Err(JsException::unsupported(
+                        "legacy octal regular expression escapes are not implemented",
+                    ));
+                }
+                Atom::Literal(0)
+            }
             120 | 117 => {
                 let count = if unit == 120 { 2 } else { 4 };
                 let mut value = 0u16;
@@ -651,7 +694,11 @@ impl Parser<'_> {
                         .next()
                         .and_then(|c| char::from_u32(u32::from(c)))
                         .and_then(|c| c.to_digit(16))
-                        .ok_or_else(|| syntax("invalid hex escape"))?;
+                        .ok_or_else(|| {
+                            JsException::unsupported(
+                                "legacy non-hexadecimal x/u escapes are not implemented",
+                            )
+                        })?;
                     value = (value << 4) | digit as u16;
                 }
                 Atom::Literal(value)
@@ -659,19 +706,26 @@ impl Parser<'_> {
             49..=57 => {
                 let mut index = usize::from(unit - 48);
                 while self.peek().is_some_and(|c| (48..=57).contains(&c)) {
-                    index = index.saturating_mul(10) + usize::from(self.next().unwrap_or(48) - 48)
+                    index = index
+                        .saturating_mul(10)
+                        .saturating_add(usize::from(self.next().unwrap_or(48) - 48))
                 }
                 if class {
-                    return Err(syntax("legacy octal class escapes are not implemented"));
+                    return Err(JsException::unsupported(
+                        "legacy octal/identity class escapes are not implemented",
+                    ));
                 }
+                self.largest_backref = self.largest_backref.max(index);
                 Atom::Backref(index)
             }
             99 => {
-                let letter = self
-                    .next()
-                    .ok_or_else(|| syntax("invalid control escape"))?;
+                let letter = self.next().ok_or_else(|| {
+                    JsException::unsupported("legacy nonletter control escapes are not implemented")
+                })?;
                 if !((65..=90).contains(&letter) || (97..=122).contains(&letter)) {
-                    return Err(syntax("invalid control escape"));
+                    return Err(JsException::unsupported(
+                        "legacy nonletter control escapes are not implemented",
+                    ));
                 }
                 Atom::Literal(letter % 32)
             }
@@ -701,7 +755,11 @@ impl Parser<'_> {
                         let end = if end == 92 {
                             match self.escape(true)? {
                                 Atom::Literal(value) => value,
-                                _ => return Err(syntax("unsupported class range")),
+                                _ => {
+                                    return Err(JsException::unsupported(
+                                        "legacy class-escape range endpoints are not implemented",
+                                    ));
+                                }
                             }
                         } else {
                             end
@@ -718,7 +776,7 @@ impl Parser<'_> {
                 Atom::Class(nested, true) => {
                     ranges.extend(complement(nested));
                 }
-                _ => return Err(syntax("unsupported class atom")),
+                _ => return Err(JsException::unsupported("unsupported class atom")),
             }
         }
         self.next();

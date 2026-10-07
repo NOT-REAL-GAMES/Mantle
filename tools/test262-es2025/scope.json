@@ -1,0 +1,73 @@
+{
+  "version": "es2025-frozen-edition16-v1",
+  "primaryDirectories": [
+    "test/annexB/",
+    "test/built-ins/",
+    "test/language/"
+  ],
+  "separateDirectories": {
+    "test/intl402/": "intl402",
+    "test/staging/intl402/": "intl402",
+    "test/staging/": "staging",
+    "test/harness/": "harness"
+  },
+  "featureOverrides": {
+    "regexp-duplicate-named-groups": {
+      "scope": "es2025",
+      "reason": "Published in edition 16 despite the stale proposal heading in this Test262 pin",
+      "anchor": "sec-patterns-static-semantics-early-errors",
+      "requiredText": "MightBothParticipate"
+    },
+    "Error.isError": {
+      "scope": "post-edition",
+      "reason": "Upstream standard feature heading is newer than frozen edition 16; Error.isError is absent",
+      "absentAnchor": "sec-error.iserror"
+    }
+  },
+  "proposalAbsentAnchors": {
+    "Array.fromAsync": "sec-array.fromasync",
+    "json-parse-with-source": "sec-json.rawjson",
+    "explicit-resource-management": "sec-disposablestack-constructor",
+    "Math.sumPrecise": "sec-math.sumprecise",
+    "Atomics.pause": "sec-atomics.pause",
+    "uint8array-base64": "sec-uint8array.frombase64",
+    "ShadowRealm": "sec-shadowrealm-constructor",
+    "Temporal": "sec-temporal",
+    "iterator-sequencing": "sec-iterator.concat"
+  },
+  "includedEditionAnchors": {
+    "Float16Array": "sec-float16array",
+    "RegExp.escape": "sec-regexp.escape",
+    "promise-try": "sec-promise.try",
+    "iterator-helpers": "sec-iterator",
+    "set-methods": "sec-set.prototype.union",
+    "import-attributes": "sec-hostgetsupportedimportattributes",
+    "json-modules": "sec-parse-json-module"
+  },
+  "pathExclusions": {
+    "test/built-ins/Error/isError/": "post-edition",
+    "test/built-ins/Array/fromAsync/": "proposal",
+    "test/built-ins/Temporal/": "proposal",
+    "test/built-ins/ShadowRealm/": "proposal",
+    "test/built-ins/DisposableStack/": "proposal",
+    "test/built-ins/AsyncDisposableStack/": "proposal",
+    "test/built-ins/SuppressedError/": "proposal",
+    "test/built-ins/JSON/rawJSON/": "proposal",
+    "test/built-ins/JSON/isRawJSON/": "proposal",
+    "test/built-ins/Math/sumPrecise/": "proposal",
+    "test/built-ins/Atomics/pause/": "proposal",
+    "test/annexB/language/expressions/assignmenttargettype/": "post-edition"
+  },
+  "notes": [
+    "Primary includes all recognized ES2025 language, built-in and web Annex B tests regardless of Mantle capability.",
+    "Intl402 is a separate specification and inventory, not silently discarded.",
+    "Staging implementation/interoperability tests have a separate explicit inventory; they are not asserted to be edition-16 conformance requirements.",
+    "Harness tests are runner self-tests and have a separate inventory.",
+    "Unknown metadata, unknown features, missing includes or unknown directories are audit errors, never engine-based skips.",
+    "IsHTMLDDA, GC, cross-realm, CanBlock and agent requirements remain in the primary inventory with host requirements; unsupported execution must be reported, not omitted.",
+    "The seven call-expression assignment-target web-compat tests are a later Annex B addition: edition 16 has no corresponding section and its AssignmentTargetType returns invalid for CallExpression. They remain in the post-edition inventory."
+  ],
+  "postEditionAbsentAnchors": {
+    "test/annexB/language/expressions/assignmenttargettype/": "sec-runtime-errors-for-function-call-assignment-targets"
+  }
+}

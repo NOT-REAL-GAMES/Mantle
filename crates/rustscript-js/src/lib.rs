@@ -2,6 +2,7 @@
 //! No JavaScript execution engine is embedded by this crate.
 mod lower;
 pub mod test262;
+pub mod test262_modern;
 
 use oxc_allocator::{Allocator, mantle_guard};
 use oxc_ast::{ast::Directive, builder::AstBuilder};

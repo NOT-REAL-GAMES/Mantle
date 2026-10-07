@@ -60,6 +60,8 @@ pub struct JsException {
     pub name: String,
     pub message: String,
     pub resource: bool,
+    /// An engine capability gap is distinguishable from an ECMAScript exception.
+    pub unsupported: bool,
 }
 impl JsException {
     pub fn new(name: impl Into<String>, message: impl Into<String>) -> Self {
@@ -67,6 +69,7 @@ impl JsException {
             name: name.into(),
             message: message.into(),
             resource: false,
+            unsupported: false,
         }
     }
     pub fn resource(message: impl Into<String>) -> Self {
@@ -74,6 +77,15 @@ impl JsException {
             name: "ResourceError".into(),
             message: message.into(),
             resource: true,
+            unsupported: false,
+        }
+    }
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self {
+            name: "UnsupportedError".into(),
+            message: message.into(),
+            resource: false,
+            unsupported: true,
         }
     }
     pub fn type_error(message: impl Into<String>) -> Self {
@@ -99,6 +111,7 @@ pub struct JsLocation {
 pub enum JsError {
     Verification(String),
     Resource(String),
+    Unsupported(String),
     Exception {
         value: JsValue,
         source_url: String,
@@ -111,6 +124,7 @@ impl fmt::Display for JsError {
         match self {
             Self::Verification(s) => write!(f, "JavaScript bytecode verification: {s}"),
             Self::Resource(s) => write!(f, "JavaScript resource limit: {s}"),
+            Self::Unsupported(s) => write!(f, "JavaScript unsupported: {s}"),
             Self::Internal(s) => write!(f, "JavaScript runtime: {s}"),
             Self::Exception {
                 value,

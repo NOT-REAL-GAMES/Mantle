@@ -7,10 +7,131 @@ baseline is retained below; it does not establish Servo or Apple runtime support
 
 The conformance target is now ECMAScript 2025 (ECMA-262, 16th edition).
 The ES5 corpus and results below remain historical checkpoints, not an ES2025
-score. A separately pinned modern Test262 workflow is being prepared with
-explicit edition scope, strict/sloppy variants, harness order, async and module
-classification. The current live fixture still runs the labeled ES5 corpus.
-Missing APIs and unsupported modern semantics remain visible failures/blockers.
+score. `tools/test262-es2025` pins Test262 revision
+`6a73fa8f114611269ce4442e8f19a31239cb3827`, hashes the frozen specification and
+uses the verified upstream metadata parser. The reviewed primary inventory is
+**42,126 original tests / 80,410 variants**. Proposal, post-edition, Intl, staging
+and harness tests have explicit separate inventories; implementation gaps never
+remove tests from the primary denominator.
+
+The shared modern Rust runner uses fresh realms, separate ordered harness
+Scripts, strict/sloppy variants, unchanged raw source and Module grammar for
+raw modules. It records exact negative phases and retains the trusted
+`Test262Error` prototype to distinguish genuine harness exceptions from forged
+names or replaced constructors, including across collection. Async completion,
+module linking/evaluation, `$262`, cross-realm and agents remain explicit runner
+blockers. All **80,410 variants pass request admission**; that is a protocol and
+metadata check, not execution or a conformance score.
+
+The missing `escape`, `unescape`, `Date.prototype.toGMTString` and
+`RegExp.prototype.compile` built-ins behind the screenshot's undefined
+property-descriptor failures are implemented. The first **12/12 unchanged legacy
+Annex B cases pass** in a Release smoke run. `toGMTString` shares the actual
+`toUTCString` function; string coercions yield and preserve UTF-16. Modern
+`Date.prototype` is ordinary, intentionally differing from historical ES5.
+Valid but unimplemented RegExp constructs produce catchable `UnsupportedError`
+with bounded sticky evidence. The Test262 runners cannot count a caught gap as a
+pass or expected SyntaxError; resource failures remain primary. Live dynamic
+compilation likewise distinguishes unsupported features from genuine syntax.
+
+Untagged template literals now preserve cooked UTF-16, immediate string-hint
+coercion, callback order and yielding. Conversion is intrinsic, independent of a
+shadowed `String`. Tagged templates remain unsupported. Private helper-program
+provenance makes internal exceptions/resource failures identify the nearest
+authored callsite, including through yields and `finally`; guest URLs cannot
+forge that provenance.
+
+The final Release smoke of 200 unchanged modern variants reports **74 pass /
+76 fail / 50 unsupported**, with no harness/resource/timeout/runner errors. This
+is a subset, not an ES2025 score. The focused unchanged families report:
+
+| Modern test family | Variants | Pass | Fail | Unsupported |
+| --- | ---: | ---: | ---: | ---: |
+| `escape` | 32 | 22 | 6 | 4 |
+| `unescape` | 38 | 28 | 6 | 4 |
+| `RegExp.prototype.compile` | 42 | 28 | 8 | 6 |
+| `Date.prototype.toGMTString` | 6 | 4 | 0 | 2 |
+| Template literals | 116 | 88 | 0 | 28 |
+
+These 234 focused variants overlap the 200-case smoke; they are not additive
+coverage. Missing Symbol/Reflect facilities, RegExp property representation,
+legacy String HTML methods, Date coercion and Function-constructor parsing remain
+visible gaps. No full ES2025 execution result exists.
+
+The initial attempt had 178 harness failures because unchanged `assert.js` uses
+templates. After implementing templates, review found that `isConstructor.js`
+catches a missing `Reflect.construct` binding and can falsely pass nonconstructor
+tests. The runner now checks audited prerequisites of the actually supplied
+harness helpers before executing any helper; absence becomes an explicit
+unsupported result without removing the test from the denominator. The contract
+also covers helpers that conditionally omit intrinsic/typed-array branches. Raw
+suppression and parse-negative precedence are preserved. Existence is not a proof
+of correct semantics. Earlier raw attempts and the false-pass audit are retained.
+One initial `unescape` strict case hit the six-second parent wall deadline; its
+unchanged two-variant retry completed in 19 ms, and the final family has no timeout.
+Both attempts remain evidence; no execution quota was raised.
+
+Final portable verification passes **609 Rust tests / 638 Node tests**, workspace
+formatting and Clippy, the WASM probe build and the standalone native diagnostic
+probe. All **80,410 modern variants** also pass final request admission, without
+executing guest code. `artifacts/test262-es2025` retains `focused-results-final.json`,
+the individual `*-final` result directories, `admission-final-summary.json`,
+`focused-harness-audit.json` and `portable-checks-final-checkpoint.json`.
+
+The source-once modern package is **110,140,397 bytes raw / 7,894,948 gzip bytes**,
+including fixture resources; it avoids 57,838,963 bytes of duplicated test source.
+Native compressed-package integration is still pending. The live browser page
+continues to run its labeled historical ES5 corpus. Modern scope/admission,
+portable checks and targeted execution evidence are in
+`artifacts/test262-es2025`.
+
+All five final Apple build gates pass: command-line macOS plus Xcode macOS/iOS
+Debug and Release, serially with one compiler job. The physical iPhone passes
+**113 ordinary fixture checks and 15 live HTML5test checks in each configuration**.
+Both macOS configurations pass 194 ordinary assertions plus one successful native
+button-dispatch record, and 15 live checklist checks. The live HTML5test score is
+**15/588**; GPU readbacks are retained. These automated checks do not establish a
+new manual touch/keyboard acceptance result. No simulator was started, and the
+existing Xcode project/scheme files retain their original hashes.
+
+Release logical bundle sizes are **18,932,839 bytes CLI / 21,673,158 bytes Xcode
+Mac / 21,524,189 bytes iPhone**, including the legacy source package. All remain
+below 64 MiB. Offscreen Metal measurements pass all eight existing targets:
+median launch-to-first-GPU-submission **232.85 ms**, blank physical footprint
+**35.74 MiB**, counter footprint **40.45 MiB**, and 30-second idle CPU **0.339% /
+0.150%** of one core respectively. The ten startup samples range from **216 ms
+to 1,586 ms**; the long outlier is retained. The previous recorded median was
+226.76 ms, with blank/counter footprint about 35.03/41 MiB. No visible-window or
+display-presentation timing is claimed by this offscreen measurement.
+Blank/counter GPU submissions stay at **2/3**, and VM frame calls at **1/3**
+during idle. Owned texture bytes are **12,443,201 / 13,491,777** and buffer bytes
+**832 / 66,112**, reported separately from physical footprint; swapchain bytes
+are excluded. Final build, native check, bundle and measurement reports are under
+`artifacts/test262-es2025/final-native`.
+
+The final physical-iPhone Release run completed all **11,552** historical ES5
+variants: **10,663 pass / 643 fail / 207 unsupported / 39 resource**, with no
+timeout/harness/verification/internal/protocol outcomes. All nine native live-suite
+checks pass, including filtering, pagination and GPU captures. The screenshot's
+first **12/12** cases pass on the actual device. Independent source/metadata,
+verdict replay, run identity, count and resource-conservation checks pass. The
+device reports **297.372 seconds active work** and **4,962,307 bytes peak VM heap**.
+Against the preceding phone run, 13 failures now pass; four previous passes are
+explicitly unsupported legacy regexp escapes, three failures become unsupported,
+and one prior pass now fails the historical expectation that `Date.prototype`
+itself has Date internal slots. That last change follows the modern edition's
+ordinary prototype; it is retained as an ES5 failure, not removed or adjusted.
+Evidence includes `final-native/ios-release-test262`, `ios-release-analysis.json`
+and `legacy-native-transition-audit.json`. The verified Release app was reopened
+normally to the Test262 fixture after the diagnostic run. A reproducible source
+patch and temporary-index reproduction proof are retained in
+`artifacts/test262-es2025/source.patch` and `source-reproduction.json`; existing
+Xcode project/scheme edits are excluded and preserved separately by hash.
+
+The modern compressed package/live-fixture integration, complete ES2025 baseline,
+async/module/host services and remaining language semantics stay pending. Browser
+runtime, Apple builds, physical interaction and worldwide distribution remain
+separate gates.
 
 ## Live Test262 fixture and historical ES5 continuation
 
@@ -24,11 +145,12 @@ and captures use the existing document/wgpu path.
 
 Execution is shared Rust code in `rustscript-js`; standard Rust file reading,
 package verification, worker lifetime and report writes are in `mantle-native`.
-Apple shells currently discover bundle/cache locations and supply lifecycle and
-GPU-capture integration. These modules do not make Apple API calls, but the
-current native renderer/build targets are Apple-only; other platform execution
-has not been established. A generic bundled-resource registration interface
-would remove the remaining per-fixture Swift setup; it is not implemented here.
+Apple shells discover bundle/cache locations and supply lifecycle and GPU-capture
+integration. Generic native-root registration now moves fixture path selection
+into Rust, including bounded roots, bundle containment and explicit missing-asset
+errors. These modules make no Apple API calls, but the current native renderer/
+build targets are Apple-only; other platform execution has not been established.
+Ordinary HTML/image transport is still supplied by the shell.
 Remote documents receive no filesystem or test-runner capability.
 
 The build verifies and bundles the original corpus and Ecma BSD license.

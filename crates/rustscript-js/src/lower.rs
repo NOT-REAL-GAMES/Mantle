@@ -1468,6 +1468,57 @@ impl Compiler<'_> {
                 C::String(string_units(v.value.as_str(), v.lone_surrogates)),
                 span,
             ),
+            Expression::TemplateLiteral(template) => {
+                let cooked =
+                    |quasi: &TemplateElement<'_>| {
+                        quasi.value.cooked.as_ref().map(|value| {
+                            C::String(string_units(value.as_str(), quasi.lone_surrogates))
+                        })
+                    };
+                let first = template
+                    .quasis
+                    .first()
+                    .and_then(cooked)
+                    .ok_or_else(|| self.err(span, "template has no cooked head"))?;
+                let mut result = self.constant(f, first, span)?;
+                for (expression, quasi) in template.expressions.iter().zip(&template.quasis[1..]) {
+                    let value = self.expr(f, expression)?;
+                    let text = self.reg(f, expression.span())?;
+                    // ToString occurs before evaluation of the next expression.
+                    // The intrinsic instruction also preserves the string hint
+                    // across guest getters/calls/yields without consulting String.
+                    self.emit(f, I::ToString { dst: text, value }, expression.span())?;
+                    let joined = self.reg(f, span)?;
+                    self.emit(
+                        f,
+                        I::Binary {
+                            dst: joined,
+                            op: B::Add,
+                            left: result,
+                            right: text,
+                        },
+                        span,
+                    )?;
+                    let tail = cooked(quasi)
+                        .ok_or_else(|| self.err(quasi.span, "template has no cooked tail"))?;
+                    let tail = self.constant(f, tail, quasi.span)?;
+                    result = self.reg(f, span)?;
+                    self.emit(
+                        f,
+                        I::Binary {
+                            dst: result,
+                            op: B::Add,
+                            left: joined,
+                            right: tail,
+                        },
+                        span,
+                    )?;
+                }
+                Ok(result)
+            }
+            Expression::TaggedTemplateExpression(_) => {
+                Err(self.err(span, "tagged templates are not implemented"))
+            }
             Expression::Identifier(v) => self.load(f, &Place::Name(v.name.to_string()), span),
             Expression::ThisExpression(_) => {
                 let dst = self.reg(f, span)?;
@@ -1677,6 +1728,8 @@ impl Compiler<'_> {
                     let mut diagnostic = self.err(span, error.message);
                     diagnostic.kind = if error.resource {
                         crate::DiagnosticKind::Resource
+                    } else if error.unsupported {
+                        crate::DiagnosticKind::Unsupported
                     } else {
                         crate::DiagnosticKind::Syntax
                     };

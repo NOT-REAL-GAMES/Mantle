@@ -216,3 +216,10 @@ Remaining gaps include descriptor accessors and coercion callbacks in native
 builtins, `with`, identifier deletion, JSON and missing standard methods. ES5
 parity is not complete. See [STATUS.md](../../docs/STATUS.md) for the separately
 verified portable, Apple build, app and physical-device gates.
+
+The native shell registers generic bundle and diagnostic roots once through
+`mantle_native_resources`; the Rust embedding selects the known Test262 asset,
+reads/verifies it and writes reports. `mantle_native_active` supplies lifecycle
+state across navigation. This is trusted embedding setup, not a page filesystem
+API. The legacy ES5 workflow below remains historical while the separately
+pinned `tools/test262-es2025` workflow is developed.

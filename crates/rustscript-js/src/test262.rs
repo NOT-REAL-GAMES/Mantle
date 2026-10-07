@@ -38,7 +38,7 @@ struct Request {
     test_start_line: Option<u64>,
 }
 
-fn bounded(text: &str, limit: usize) -> String {
+pub(super) fn bounded(text: &str, limit: usize) -> String {
     text.chars().take(limit).collect()
 }
 fn string_field<'a>(object: &'a Value, field: &str) -> Result<&'a str, String> {
@@ -92,9 +92,9 @@ fn request(input: &[u8]) -> Result<Request, String> {
     })
 }
 
-struct CompileFailure {
-    diagnostic: Diagnostic,
-    stage: CompilePhase,
+pub(super) struct CompileFailure {
+    pub(super) diagnostic: Diagnostic,
+    pub(super) stage: CompilePhase,
 }
 fn stage_name(stage: CompilePhase) -> &'static str {
     match stage {
@@ -107,11 +107,11 @@ fn stage_name(stage: CompilePhase) -> &'static str {
     }
 }
 impl CompileFailure {
-    fn is_genuine_syntax(&self) -> bool {
+    pub(super) fn is_genuine_syntax(&self) -> bool {
         self.diagnostic.kind == DiagnosticKind::Syntax
             && matches!(self.stage, CompilePhase::Parser | CompilePhase::Semantic)
     }
-    fn report(&self, phase: &str) -> Value {
+    pub(super) fn report(&self, phase: &str) -> Value {
         let category = match self.diagnostic.kind {
             DiagnosticKind::Syntax if self.is_genuine_syntax() => "syntax",
             // A lowering rejection (including the currently restricted regexp
@@ -131,7 +131,10 @@ impl CompileFailure {
         })
     }
 }
-fn compile_script(url: &str, source: &str) -> (Result<JsProgram, CompileFailure>, Duration) {
+pub(super) fn compile_script(
+    url: &str,
+    source: &str,
+) -> (Result<JsProgram, CompileFailure>, Duration) {
     compile_context(url, source, None)
 }
 fn compile_context(
@@ -169,9 +172,9 @@ fn compile_context(
 }
 
 #[derive(Default)]
-struct Host {
+pub(super) struct Host {
     compiler_time: Duration,
-    dynamic_failure: Option<CompileFailure>,
+    pub(super) dynamic_failure: Option<CompileFailure>,
 }
 impl JsHost for Host {
     fn take_external_active_time(&mut self) -> Duration {
@@ -246,8 +249,18 @@ impl Host {
     }
 }
 
-fn runtime_failure(runtime: &JsRuntime, error: &JsError, phase: &str) -> Value {
-    match error {
+/// Missing capabilities cannot satisfy negative tests or become a passing
+/// optional probe merely because guest code caught the UnsupportedError.
+pub(super) fn unsupported_evidence(runtime: &JsRuntime, phase: &str) -> Option<Value> {
+    runtime.first_unsupported_reason().map(|reason| {
+        json!({"status":"error","phase":phase,"category":"unsupported",
+            "message":reason,"unsupportedOperations":runtime.unsupported_operations(),
+            "unsupportedEvidence":"sticky-realm-operation"})
+    })
+}
+
+pub(super) fn runtime_failure(runtime: &JsRuntime, error: &JsError, phase: &str) -> Value {
+    let mut report = match error {
         JsError::Exception {
             value,
             source_url,
@@ -272,15 +285,23 @@ fn runtime_failure(runtime: &JsRuntime, error: &JsError, phase: &str) -> Value {
         JsError::Resource(message) => {
             json!({"status":"error","phase":phase,"category":"resource","message":bounded(message,2048)})
         }
+        JsError::Unsupported(message) => {
+            json!({"status":"error","phase":phase,"category":"unsupported","message":bounded(message,2048)})
+        }
         JsError::Verification(message) => {
             json!({"status":"error","phase":phase,"category":"verification","message":bounded(message,2048)})
         }
         JsError::Internal(message) => {
             json!({"status":"error","phase":phase,"category":"internal","message":bounded(message,2048)})
         }
+    };
+    if let Some(reason) = runtime.first_unsupported_reason() {
+        report["unsupportedOperations"] = json!(runtime.unsupported_operations());
+        report["firstUnsupportedReason"] = json!(reason);
     }
+    report
 }
-fn statistics(runtime: &JsRuntime) -> Value {
+pub(super) fn statistics(runtime: &JsRuntime) -> Value {
     let stats = runtime.stats();
     json!({"instructions":stats.instructions,"chargedUnits":stats.charged_units,
         "jobsCompleted":stats.jobs_completed,"activeMicros":stats.active_micros,
@@ -532,6 +553,11 @@ impl Test262Runner {
                     .external_active_micros
                     .saturating_sub(compiler_before),
             );
+        }
+        if matches!(&result, Ok(_) | Err(JsError::Exception { .. }))
+            && let Some(report) = unsupported_evidence(runtime, phase)
+        {
+            return Some(Err(report));
         }
         if let Some(error) = self.host.dynamic_failure.take() {
             let mut report = error.report(phase);

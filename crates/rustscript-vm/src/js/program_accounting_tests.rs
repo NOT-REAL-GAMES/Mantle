@@ -108,6 +108,40 @@ fn invalid_and_over_count_programs_never_enter_cached_storage() {
 }
 
 #[test]
+fn helper_provenance_is_private_bounded_and_survives_collection() {
+    let mut runtime = JsRuntime::new(JsLimits::default());
+    assert_eq!(std::mem::size_of_val(&runtime.helper_programs), 32);
+    let initial = runtime.stats.owned_heap_bytes;
+    let mut admitted = 0;
+    while runtime.programs.len() < MAX_PROGRAMS {
+        let index = runtime.programs.len();
+        let mut program = constant_program(0);
+        // An ordinary admitted program can choose this URL but cannot set bits.
+        program.source_url = "rustscript:builtin".into();
+        admitted += program_bytes(&program);
+        let id = if index.is_multiple_of(2) {
+            runtime.add_helper_program(program).unwrap()
+        } else {
+            runtime.add_program(program).unwrap()
+        };
+        assert_eq!(id as usize, index);
+        assert_eq!(
+            runtime.helper_programs[index / 64] & (1 << (index % 64)) != 0,
+            index.is_multiple_of(2)
+        );
+    }
+    let provenance = runtime.helper_programs;
+    runtime.collect();
+    assert_eq!(runtime.helper_programs, provenance);
+    assert_eq!(runtime.stats.owned_heap_bytes, initial + admitted);
+    assert!(matches!(
+        runtime.add_helper_program(constant_program(0)),
+        Err(JsError::Resource(_))
+    ));
+    assert_eq!(runtime.helper_programs, provenance);
+}
+
+#[test]
 fn marking_preserves_shared_cycles_and_collects_them_after_last_root_is_released() {
     let mut runtime = JsRuntime::new(JsLimits::default());
     let baseline_ids = runtime.heap.keys().copied().collect::<BTreeSet<_>>();

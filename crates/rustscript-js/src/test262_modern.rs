@@ -1,0 +1,1455 @@
+//! Modern Test262 execution, separate from the archived ES5 protocol.
+//!
+//! A request contains unchanged test source and separately ordered harness
+//! scripts. Only strict variants receive the prefix mandated by INTERPRETING.md;
+//! diagnostics retain that explicit line/byte offset. One fresh realm executes
+//! all harness scripts and the test, with unchanged production compiler/VM limits.
+//! Module evaluation/linking, async completion, agents and $262 host capabilities
+//! remain explicit blockers. A runner-only $262 accessor terminates actual access
+//! as unsupported (even inside try/catch); it does not emulate that host object.
+use crate::test262::{
+    CompileFailure, Host, bounded, compile_script, runtime_failure, statistics,
+    unsupported_evidence,
+};
+use crate::{CompileGoal, CompileLimits, CompilePhase, SourceTrust, compile_profiled};
+use rustscript_vm::js::{
+    JsActiveClock, JsError, JsException, JsHost, JsLimits, JsProgram, JsRunResult, JsRuntime,
+    JsValue,
+};
+use serde_json::{Value, json};
+use std::time::Duration;
+
+pub const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
+const MAX_SOURCE_BYTES: usize = 1024 * 1024;
+const MAX_TOTAL_SOURCE_BYTES: usize = 2 * 1024 * 1024;
+const MAX_HARNESS: usize = 64;
+const STRICT_PREFIX: &str = "\"use strict\";\n";
+const HOST_SOURCE: &str = r#"
+Object.defineProperty(globalThis, '$262', {get: __mantle262MissingHost, configurable:true});
+Object.defineProperty(globalThis, 'print', {value:(function(S, emit) {
+  return function print(value) { emit(S(value)); };
+})(String, __mantle262Print), writable:true, configurable:true});
+delete globalThis.__mantle262MissingHost;
+delete globalThis.__mantle262Print;
+"#;
+const HOST_URL: &str = "test262:host-setup";
+const ERRORS: &[&str] = &[
+    "Error",
+    "EvalError",
+    "RangeError",
+    "ReferenceError",
+    "SyntaxError",
+    "TypeError",
+    "URIError",
+    "AggregateError",
+    "SuppressedError",
+    "Test262Error",
+];
+
+struct Script {
+    url: String,
+    source: String,
+}
+struct Request {
+    test: Script,
+    harness: Vec<Script>,
+    harness_names: Vec<String>,
+    variant: String,
+    metadata: Value,
+    flags: Vec<String>,
+    host_requirements: Vec<String>,
+}
+fn string<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
+    value[name]
+        .as_str()
+        .ok_or_else(|| format!("{name} must be a string"))
+}
+fn script(value: &Value) -> Result<Script, String> {
+    let url = string(value, "url")?;
+    let source = string(value, "source")?;
+    if url.is_empty() || url.len() > 4096 || url.contains('\0') {
+        return Err("script URL must contain 1..4096 bytes without NUL".into());
+    }
+    if source.len() > MAX_SOURCE_BYTES {
+        return Err("script exceeds the production source byte limit".into());
+    }
+    Ok(Script {
+        url: url.into(),
+        source: source.into(),
+    })
+}
+fn list(value: &Value, name: &str) -> Result<Vec<String>, String> {
+    let Some(items) = value.get(name) else {
+        return Ok(vec![]);
+    };
+    let items = items
+        .as_array()
+        .ok_or_else(|| format!("{name} must be an array"))?;
+    if items.len() > 128 {
+        return Err(format!("{name} exceeds 128 entries"));
+    }
+    items
+        .iter()
+        .map(|item| {
+            let item = item
+                .as_str()
+                .ok_or_else(|| format!("{name} entries must be strings"))?;
+            if item.is_empty() || item.len() > 256 || item.contains('\0') {
+                Err(format!(
+                    "{name} entries must contain 1..256 bytes without NUL"
+                ))
+            } else {
+                Ok(item.into())
+            }
+        })
+        .collect()
+}
+fn request(input: &[u8]) -> Result<Request, String> {
+    if input.len() > MAX_INPUT_BYTES {
+        return Err("JSON request byte limit exceeded".into());
+    }
+    let value: Value =
+        serde_json::from_slice(input).map_err(|e| format!("invalid JSON request: {e}"))?;
+    let test = script(&value)?;
+    let variant = string(&value, "variant")?;
+    if !["sloppy", "strict", "raw", "module"].contains(&variant) {
+        return Err("unknown test variant".into());
+    }
+    let metadata = value
+        .get("metadata")
+        .filter(|m| m.is_object())
+        .ok_or("metadata must be an object")?;
+    if metadata.to_string().len() > 64 * 1024 {
+        return Err("metadata byte limit exceeded".into());
+    }
+    let flags = list(metadata, "flags")?;
+    let features = list(metadata, "features")?;
+    let includes = list(metadata, "includes")?;
+    let mut host_requirements = list(metadata, "hostRequirements")?;
+    host_requirements.extend(list(&value, "hostRequirements")?);
+    if features.iter().any(|f| f == "IsHTMLDDA") {
+        host_requirements.push("IsHTMLDDA".into());
+    }
+    let has = |flag: &str| flags.iter().any(|f| f == flag);
+    // Raw/module flags select the execution mode; do not infer invalid flag
+    // combinations that the upstream metadata contract does not forbid.
+    let valid = if has("module") {
+        variant == "module"
+    } else if has("raw") {
+        variant == "raw"
+    } else if has("onlyStrict") {
+        variant == "strict"
+    } else if has("noStrict") {
+        variant == "sloppy"
+    } else {
+        ["sloppy", "strict"].contains(&variant)
+    };
+    if !valid {
+        return Err("variant conflicts with metadata flags".into());
+    }
+    if let Some(negative) = metadata.get("negative") {
+        let phase = string(negative, "phase")?;
+        let kind = string(negative, "type")?;
+        if !["parse", "resolution", "runtime"].contains(&phase) || !ERRORS.contains(&kind) {
+            return Err("unsupported negative phase or error type".into());
+        }
+        if phase == "resolution" && variant != "module" {
+            return Err("resolution negatives require module flag".into());
+        }
+    }
+    let scripts = value["harness"]
+        .as_array()
+        .ok_or("harness must be an array")?;
+    if scripts.len() > MAX_HARNESS {
+        return Err("harness script count exceeded".into());
+    }
+    let harness = scripts.iter().map(script).collect::<Result<Vec<_>, _>>()?;
+    let mut expected = vec![];
+    if !has("raw") {
+        expected.extend(["assert.js".to_string(), "sta.js".to_string()]);
+        if has("async") {
+            expected.push("doneprintHandle.js".into());
+        }
+        expected.extend(includes);
+    }
+    if expected.len() != harness.len()
+        || expected
+            .iter()
+            .zip(&harness)
+            .any(|(name, s)| s.url != *name && !s.url.ends_with(&format!("/{name}")))
+    {
+        return Err("harness must be assert.js, sta.js, async helper if needed, then exact includes; raw must be empty".into());
+    }
+    let total = test.source.len() + harness.iter().map(|s| s.source.len()).sum::<usize>();
+    if total > MAX_TOTAL_SOURCE_BYTES {
+        return Err("combined test/harness source limit exceeded".into());
+    }
+    if variant == "strict" && test.source.len() + STRICT_PREFIX.len() > MAX_SOURCE_BYTES {
+        return Err("strict transformed source exceeds the production source byte limit".into());
+    }
+    Ok(Request {
+        test,
+        harness,
+        harness_names: expected,
+        variant: variant.into(),
+        metadata: metadata.clone(),
+        flags,
+        host_requirements,
+    })
+}
+fn verdict(category: &str, reason: &str) -> Value {
+    json!({"category":category,"reason":reason})
+}
+/// Exact modern phase and intrinsic-identity classification. Display names,
+/// harness exceptions, translation rejections and resource failures never pass
+/// a negative test. Module resolution is currently never emitted as successful.
+pub fn classify_result(metadata: &Value, result: &Value) -> Value {
+    let status = result["status"].as_str().unwrap_or("");
+    let phase = result["phase"].as_str().unwrap_or("");
+    let category = result["category"].as_str().unwrap_or("");
+    if !["ok", "error"].contains(&status)
+        || ![
+            "input",
+            "complete",
+            "harness_compile",
+            "harness_runtime",
+            "test_compile",
+            "test_runtime",
+            "test_resolution",
+            "host_setup",
+        ]
+        .contains(&phase)
+        || (status == "ok" && phase != "complete")
+        || (status == "error"
+            && (phase == "complete"
+                || ![
+                    "syntax",
+                    "runtime",
+                    "unsupported",
+                    "resource",
+                    "protocol",
+                    "internal",
+                    "verification",
+                ]
+                .contains(&category)))
+    {
+        return verdict("protocol", "Invalid modern driver result envelope");
+    }
+    if phase.starts_with("harness_") {
+        return verdict("harness", category);
+    }
+    if status == "error"
+        && [
+            "unsupported",
+            "resource",
+            "protocol",
+            "internal",
+            "verification",
+        ]
+        .contains(&category)
+    {
+        return verdict(category, result["message"].as_str().unwrap_or(category));
+    }
+    if !metadata.is_object() {
+        return verdict("protocol", "metadata must be an object");
+    }
+    let Some(negative) = metadata.get("negative") else {
+        return if status == "ok" {
+            verdict("pass", "completed")
+        } else {
+            verdict("fail", "unexpected exception")
+        };
+    };
+    let expected_phase = negative["phase"].as_str().unwrap_or("");
+    let expected_type = negative["type"].as_str().unwrap_or("");
+    if !["parse", "resolution", "runtime"].contains(&expected_phase)
+        || !ERRORS.contains(&expected_type)
+    {
+        return verdict("protocol", "Invalid modern negative metadata");
+    }
+    if status == "ok" {
+        return verdict(
+            "fail",
+            "Expected an intrinsic exception, but the test completed",
+        );
+    }
+    let actual_phase = if phase == "test_compile"
+        && category == "syntax"
+        && ["parser", "semantic"].contains(&result["compileStage"].as_str().unwrap_or(""))
+        && result["errorType"] == "SyntaxError"
+    {
+        "parse"
+    } else if phase == "test_runtime" && category == "runtime" {
+        "runtime"
+    } else if phase == "test_resolution" && category == "runtime" {
+        "resolution"
+    } else {
+        return verdict(
+            "fail",
+            "Negative test did not produce an exception at the expected phase",
+        );
+    };
+    if actual_phase == expected_phase
+        && result["errorType"] == expected_type
+        && (expected_type != "Test262Error"
+            || result["errorIdentity"] == "captured-harness-prototype")
+    {
+        verdict("pass", "expected intrinsic exception at expected phase")
+    } else {
+        verdict("fail", "Wrong intrinsic exception type or phase")
+    }
+}
+
+// Audited against the 42 executable helpers (plus features.yml) at upstream
+// 6a73fa8f114611269ce4442e8f19a31239cb3827. This is a conservative full-helper
+// admission contract, not a claim that presence proves semantic conformance.
+// Optional branch families are required when their omission could silently
+// reduce coverage. Intl/Temporal additions to the intrinsic inventory remain
+// outside the ES2025 core contract. Sources are neither rewritten nor skipped.
+const HARNESS_CAPABILITY_POLICY: &str = "test262-6a73fa8f-es2025-helper-prerequisites-v1";
+fn harness_prerequisites(name: &str) -> &'static [(&'static str, bool)] {
+    // true means callable, false means present non-null data. Inspection never
+    // invokes getters. These are trusted intrinsic paths, not authored code.
+    match name {
+        "isConstructor.js" => &[("Reflect.construct", true)],
+        "propertyHelper.js" => &[
+            ("Object.defineProperty", true),
+            ("Object.getOwnPropertyDescriptor", true),
+            ("Object.getOwnPropertyNames", true),
+            ("Function.prototype.call", true),
+            ("Function.prototype.bind", true),
+            ("Object.prototype.hasOwnProperty", true),
+            ("Object.prototype.propertyIsEnumerable", true),
+        ],
+        "nativeFunctionMatcher.js" => &[
+            ("Function.prototype.toString", true),
+            ("RegExp.prototype.test", true),
+            ("JSON.stringify", true),
+        ],
+        "resizableArrayBufferUtils.js" => &[
+            ("ArrayBuffer", true),
+            ("ArrayBuffer.prototype.resize", true),
+            ("Uint8Array", true),
+            ("Int8Array", true),
+            ("Uint16Array", true),
+            ("Int16Array", true),
+            ("Uint32Array", true),
+            ("Int32Array", true),
+            ("Uint8ClampedArray", true),
+            ("Float16Array", true),
+            ("Float32Array", true),
+            ("Float64Array", true),
+            ("BigInt64Array", true),
+            ("BigUint64Array", true),
+            ("Function", true),
+        ],
+        "testTypedArray.js" => &[
+            ("Float64Array", true),
+            ("Float32Array", true),
+            ("Float16Array", true),
+            ("Int32Array", true),
+            ("Int16Array", true),
+            ("Int8Array", true),
+            ("Uint32Array", true),
+            ("Uint16Array", true),
+            ("Uint8Array", true),
+            ("Uint8ClampedArray", true),
+            ("Object.getPrototypeOf", true),
+        ],
+        "testBigIntTypedArray.js" => &[
+            ("Int8Array", true),
+            ("BigInt64Array", true),
+            ("BigUint64Array", true),
+            ("Object.getPrototypeOf", true),
+        ],
+        "typeCoercion.js" => &[
+            ("Symbol", true),
+            ("Symbol.toPrimitive", false),
+            ("BigInt", true),
+            ("Number.isInteger", true),
+        ],
+        "wellKnownIntrinsicObjects.js" => &[
+            ("AggregateError", true),
+            ("ArrayBuffer", true),
+            ("Atomics", false),
+            ("BigInt", true),
+            ("BigInt64Array", true),
+            ("BigUint64Array", true),
+            ("DataView", true),
+            ("FinalizationRegistry", true),
+            ("Float32Array", true),
+            ("Float64Array", true),
+            ("Int8Array", true),
+            ("Int16Array", true),
+            ("Int32Array", true),
+            ("Iterator", true),
+            ("Map", true),
+            ("Promise", true),
+            ("Proxy", true),
+            ("Reflect", false),
+            ("Set", true),
+            ("SharedArrayBuffer", true),
+            ("Symbol", true),
+            ("Symbol.iterator", false),
+            ("Symbol.matchAll", false),
+            ("Uint8Array", true),
+            ("Uint8ClampedArray", true),
+            ("Uint16Array", true),
+            ("Uint32Array", true),
+            ("WeakMap", true),
+            ("WeakRef", true),
+            ("WeakSet", true),
+            ("Function", true),
+            ("Object.getPrototypeOf", true),
+        ],
+        "deepEqual.js" => &[
+            ("Map", true),
+            ("Set", true),
+            ("Symbol.toStringTag", false),
+            ("Reflect.ownKeys", true),
+            ("Object.getOwnPropertyDescriptor", true),
+            ("Object.getPrototypeOf", true),
+        ],
+        "detachArrayBuffer.js" => &[("$262.detachArrayBuffer", true)],
+        "atomicsHelper.js" => &[
+            ("$262.agent", false),
+            ("Atomics.wait", true),
+            ("Promise", true),
+        ],
+        "testAtomics.js" => &[
+            ("ArrayBuffer", true),
+            ("SharedArrayBuffer", true),
+            ("DataView", true),
+            ("Int32Array", true),
+            ("Symbol", true),
+            ("Atomics", false),
+        ],
+        "asyncHelpers.js" => &[("Promise", true)],
+        "testIntl.js" => &[
+            ("Intl.Collator", true),
+            ("Intl.NumberFormat", true),
+            ("Intl.DateTimeFormat", true),
+            ("Symbol.toPrimitive", false),
+        ],
+        "temporalHelpers.js" => &[("Temporal", false), ("Symbol", true), ("Proxy", true)],
+        "sm/non262-TypedArray-shell.js" => &[
+            ("Reflect.apply", true),
+            ("Reflect.construct", true),
+            ("WeakMap", true),
+            ("SharedArrayBuffer", true),
+            ("Float16Array", true),
+            ("Float32Array", true),
+            ("Float64Array", true),
+            ("Int8Array", true),
+            ("Int16Array", true),
+            ("Int32Array", true),
+            ("Uint8Array", true),
+            ("Uint16Array", true),
+            ("Uint32Array", true),
+            ("Uint8ClampedArray", true),
+        ],
+        "sm/non262-Set-shell.js" => &[
+            ("Reflect.apply", true),
+            ("Reflect.defineProperty", true),
+            ("Reflect.get", true),
+            ("Reflect.getPrototypeOf", true),
+            ("Set", true),
+            ("Proxy", true),
+        ],
+        "sm/non262-Reflect-shell.js" => &[
+            ("Symbol", true),
+            ("Symbol.for", true),
+            ("Symbol.iterator", false),
+        ],
+        "sm/non262-Temporal-PlainMonthDay-shell.js" => &[("Temporal.PlainDate.from", true)],
+        // Remaining helpers either use the implemented primitive/core APIs,
+        // rethrow dependency failures, or fail translation explicitly. In
+        // particular promiseHelper compares records without requiring Promise,
+        // compareIterator consumes a supplied iterator without constructing one,
+        // and proxyTrapsHelper creates handler objects without requiring Proxy.
+        _ => &[],
+    }
+}
+fn has_harness_intrinsic(runtime: &JsRuntime, path: &str, callable: bool) -> bool {
+    let mut parts = path.split('.');
+    let mut value = runtime.inspect_global_property(parts.next().expect("intrinsic root"));
+    for part in parts {
+        let Some(property) = runtime.inspect_own_data_property(&value, part) else {
+            return false;
+        };
+        value = property;
+    }
+    if callable {
+        runtime.inspect_exception(&value).value_type == "function"
+    } else {
+        !matches!(value, JsValue::Undefined | JsValue::Null)
+    }
+}
+
+#[derive(Default)]
+struct ModernHost {
+    compiler: Host,
+    missing: Option<String>,
+    prints: Vec<Vec<u16>>,
+    print_units: usize,
+    charged: u64,
+}
+impl JsHost for ModernHost {
+    fn take_external_active_time(&mut self) -> Duration {
+        self.compiler.take_external_active_time()
+    }
+    fn take_charged_units(&mut self) -> u64 {
+        std::mem::take(&mut self.charged)
+    }
+    fn call(
+        &mut self,
+        name: &str,
+        _this: &JsValue,
+        args: &[JsValue],
+    ) -> Result<JsValue, JsException> {
+        match name {
+            "test262.missingHost" => {
+                let message = "Test262 $262 host capabilities are not implemented";
+                self.missing = Some(message.into());
+                Err(JsException::resource(message))
+            }
+            "test262.print" => {
+                let Some(JsValue::String(text)) = args.first() else {
+                    return Err(JsException::resource("invalid Test262 print host input"));
+                };
+                self.charged = self.charged.saturating_add(text.len() as u64 + 1);
+                if self.prints.len() >= 256 || self.print_units.saturating_add(text.len()) > 65536 {
+                    return Err(JsException::resource("Test262 print output limit exceeded"));
+                }
+                self.print_units += text.len();
+                self.prints.push(text.to_vec());
+                Ok(JsValue::Undefined)
+            }
+            _ => Err(JsException::resource(
+                "unknown modern Test262 host callback",
+            )),
+        }
+    }
+    fn compile(&mut self, source: &[u16], url: &str) -> Result<JsProgram, JsException> {
+        self.compiler.compile(source, url)
+    }
+    fn compile_eval(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        strict: bool,
+    ) -> Result<JsProgram, JsException> {
+        self.compiler.compile_eval(source, url, strict)
+    }
+}
+#[derive(Clone, Copy)]
+enum Phase {
+    CompileTest,
+    CompileHost,
+    InstallHost,
+    RunHost,
+    CompileHarness,
+    InstallHarness,
+    RunHarness,
+    InstallTest,
+    RunTest,
+    Finished,
+}
+struct CapturedHarnessError {
+    prototype: JsValue,
+    retained: u64,
+}
+
+/// A cancellable modern case variant. Call `step` on a serial worker; no step
+/// drains multiple VM slices. Dropping the runner cancels retained execution.
+pub struct ModernTest262Runner {
+    request: Request,
+    phase: Phase,
+    test_program: Option<JsProgram>,
+    pending_program: Option<JsProgram>,
+    runtime: Option<JsRuntime>,
+    host: ModernHost,
+    harness_error: Option<CapturedHarnessError>,
+    harness_index: usize,
+    active_time: Duration,
+    uses_thread_cpu: bool,
+}
+impl ModernTest262Runner {
+    pub fn start(input: &[u8]) -> Result<Self, Value> {
+        let request=request(input).map_err(|message|json!({"status":"error","phase":"input","category":"protocol","message":bounded(&message,2048),"protocolVersion":2}))?;
+        Ok(Self {
+            request,
+            phase: Phase::CompileTest,
+            test_program: None,
+            pending_program: None,
+            runtime: None,
+            host: ModernHost::default(),
+            harness_error: None,
+            harness_index: 0,
+            active_time: Duration::ZERO,
+            uses_thread_cpu: JsActiveClock::start().uses_thread_cpu(),
+        })
+    }
+    pub fn phase(&self) -> &'static str {
+        match self.phase {
+            Phase::CompileTest => "test_compile",
+            Phase::CompileHost | Phase::InstallHost | Phase::RunHost => "host_setup",
+            Phase::CompileHarness => "harness_compile",
+            Phase::InstallHarness | Phase::RunHarness => "harness_runtime",
+            Phase::InstallTest | Phase::RunTest => "test_runtime",
+            Phase::Finished => "complete",
+        }
+    }
+    pub fn is_finished(&self) -> bool {
+        matches!(self.phase, Phase::Finished)
+    }
+    pub fn active_time(&self) -> Duration {
+        self.active_time
+    }
+    pub fn uses_thread_cpu_time(&self) -> bool {
+        self.uses_thread_cpu
+    }
+    pub fn progress_statistics(&self) -> Value {
+        json!({"statistics":self.runtime.as_ref().map(statistics),"hostOutputUnits":self.host.print_units,"harnessScriptsCompleted":self.harness_index})
+    }
+    pub fn step(&mut self) -> Option<Value> {
+        if self.is_finished() {
+            return None;
+        }
+        let clock = JsActiveClock::start();
+        let result = self.step_inner();
+        self.active_time += clock.elapsed();
+        result
+    }
+    fn compile(
+        &mut self,
+        url: &str,
+        source: &str,
+        module: bool,
+    ) -> Result<JsProgram, CompileFailure> {
+        let (result, active) = if module {
+            let (result, profile) = compile_profiled(
+                url,
+                source,
+                SourceTrust::UntrustedDocument,
+                CompileGoal::Module,
+                CompileLimits::default(),
+            );
+            let stage = profile
+                .phases
+                .last()
+                .map_or(CompilePhase::Worker, |p| p.phase);
+            (
+                result.map_err(|diagnostic| CompileFailure { diagnostic, stage }),
+                profile.worker_active_time,
+            )
+        } else {
+            compile_script(url, source)
+        };
+        if self.uses_thread_cpu {
+            self.active_time += active
+        }
+        result
+    }
+    fn unsupported(&mut self, phase: &str, message: &str, capability: &str) -> Value {
+        self.finish(json!({"status":"error","phase":phase,"category":"unsupported","message":message,"missingCapability":capability}))
+    }
+    fn step_inner(&mut self) -> Option<Value> {
+        match self.phase {
+            Phase::CompileTest => {
+                let source = if self.request.variant == "strict" {
+                    format!("{STRICT_PREFIX}{}", self.request.test.source)
+                } else {
+                    self.request.test.source.clone()
+                };
+                let url = self.request.test.url.clone();
+                let compiled = self.compile(&url, &source, self.request.variant == "module");
+                let program = match compiled {
+                    Ok(program) => program,
+                    Err(error) => return Some(self.finish(error.report("test_compile"))),
+                };
+                if self.request.metadata["negative"]["phase"] == "parse" {
+                    // A parse negative must never evaluate $DONOTEVALUATE or
+                    // turn a runtime exception into the expected early error.
+                    return Some(
+                        self.finish(json!({"status":"ok","phase":"complete","parseOnly":true})),
+                    );
+                }
+                if self.request.variant == "module" {
+                    return Some(self.unsupported(
+                        "test_resolution",
+                        "Module linking and evaluation are not implemented by this runner",
+                        "module",
+                    ));
+                }
+                if self.request.flags.iter().any(|f| f == "async") {
+                    return Some(self.unsupported(
+                        "test_runtime",
+                        "Async Test262 completion protocol is not implemented",
+                        "async",
+                    ));
+                }
+                if !self.request.host_requirements.is_empty() {
+                    let reason = format!(
+                        "Required Test262 host capabilities are not implemented: {}",
+                        self.request.host_requirements.join(", ")
+                    );
+                    return Some(self.unsupported("test_runtime", &reason, "host"));
+                }
+                if self
+                    .request
+                    .flags
+                    .iter()
+                    .any(|f| f == "CanBlockIsFalse" || f == "CanBlockIsTrue")
+                {
+                    return Some(self.unsupported(
+                        "test_runtime",
+                        "Agent [[CanBlock]] constraints are not implemented",
+                        "agent",
+                    ));
+                }
+                if let Some(flag) = self
+                    .request
+                    .flags
+                    .iter()
+                    .find(|f| {
+                        ![
+                            "onlyStrict",
+                            "noStrict",
+                            "raw",
+                            "non-deterministic",
+                            "generated",
+                        ]
+                        .contains(&f.as_str())
+                    })
+                    .cloned()
+                {
+                    return Some(self.unsupported(
+                        "test_runtime",
+                        &format!("Unsupported Test262 flag: {flag}"),
+                        "flag",
+                    ));
+                }
+                self.test_program = Some(program);
+                self.phase = Phase::CompileHost;
+                None
+            }
+            Phase::CompileHost => match self.compile(HOST_URL, HOST_SOURCE, false) {
+                Ok(program) => {
+                    self.pending_program = Some(program);
+                    self.phase = Phase::InstallHost;
+                    None
+                }
+                Err(error) => Some(self.finish(error.report("host_setup"))),
+            },
+            Phase::InstallHost => {
+                let mut runtime = JsRuntime::new(JsLimits::default());
+                runtime.define_global(
+                    "__mantle262MissingHost",
+                    JsValue::HostFunction("test262.missingHost".into()),
+                );
+                runtime.define_global(
+                    "__mantle262Print",
+                    JsValue::HostFunction("test262.print".into()),
+                );
+                self.runtime = Some(runtime);
+                self.install_pending(Phase::RunHost)
+            }
+            Phase::RunHost => match self.run_slice("host_setup") {
+                None => None,
+                Some(Err(report)) => Some(self.finish(report)),
+                Some(Ok(())) => {
+                    if let Some(report) = self.harness_preflight_failure() {
+                        return Some(self.finish(report));
+                    }
+                    self.next_harness();
+                    None
+                }
+            },
+            Phase::CompileHarness => {
+                let script = &self.request.harness[self.harness_index];
+                let (url, source) = (script.url.clone(), script.source.clone());
+                match self.compile(&url, &source, false) {
+                    Ok(program) => {
+                        self.pending_program = Some(program);
+                        self.phase = Phase::InstallHarness;
+                        None
+                    }
+                    Err(error) => Some(self.finish(error.report("harness_compile"))),
+                }
+            }
+            Phase::InstallHarness => self.install_pending(Phase::RunHarness),
+            Phase::RunHarness => match self.run_slice("harness_runtime") {
+                None => None,
+                Some(Err(report)) => Some(self.finish(report)),
+                Some(Ok(())) => {
+                    if self.harness_index == 1
+                        && self.request.metadata["negative"]["type"] == "Test262Error"
+                    {
+                        // Only the mandatory trusted sta.js defines this
+                        // identity. Later includes/test code cannot replace it.
+                        self.harness_error = self.capture_harness_error();
+                    }
+                    self.harness_index += 1;
+                    self.next_harness();
+                    None
+                }
+            },
+            Phase::InstallTest => {
+                if self.request.metadata["negative"]["type"] == "Test262Error"
+                    && self.harness_error.is_none()
+                {
+                    return Some(self.unsupported(
+                        "test_runtime",
+                        "Could not capture Test262Error identity from the trusted sta.js harness",
+                        "harness-negative-identity",
+                    ));
+                }
+                self.pending_program = self.test_program.take();
+                self.install_pending(Phase::RunTest)
+            }
+            Phase::RunTest => match self.run_slice("test_runtime") {
+                None => None,
+                Some(Err(report)) => Some(self.finish(report)),
+                Some(Ok(())) => Some(self.finish(json!({"status":"ok","phase":"complete"}))),
+            },
+            Phase::Finished => None,
+        }
+    }
+    fn harness_preflight_failure(&self) -> Option<Value> {
+        let runtime = self.runtime.as_ref().expect("fresh modern realm");
+        // Check every actually supplied include before executing any harness.
+        // A test or earlier helper cannot repair/shadow a missing intrinsic.
+        for name in &self.request.harness_names {
+            for (path, callable) in harness_prerequisites(name) {
+                if !has_harness_intrinsic(runtime, path, *callable) {
+                    return Some(json!({"status":"error","phase":"host_setup",
+                        "category":"unsupported","missingCapability":path,
+                        "harnessInclude":name,"harnessPreflight":"unsupported",
+                        "message":format!("Pinned harness {name} requires unavailable intrinsic {path}")}));
+                }
+            }
+        }
+        None
+    }
+    fn capture_harness_error(&mut self) -> Option<CapturedHarnessError> {
+        let runtime = self.runtime.as_mut()?;
+        let constructor = runtime.inspect_global_property("Test262Error");
+        if runtime.inspect_exception(&constructor).value_type != "function" {
+            return None;
+        }
+        let prototype = runtime.inspect_own_data_property(&constructor, "prototype")?;
+        if !matches!(prototype, JsValue::Object(_)) {
+            return None;
+        }
+        let retained = runtime.retain(prototype.clone());
+        Some(CapturedHarnessError {
+            prototype,
+            retained,
+        })
+    }
+    fn next_harness(&mut self) {
+        self.phase = if self.harness_index < self.request.harness.len() {
+            Phase::CompileHarness
+        } else {
+            Phase::InstallTest
+        };
+    }
+    fn install_pending(&mut self, next: Phase) -> Option<Value> {
+        let phase = self.phase();
+        let runtime = self.runtime.as_mut().expect("fresh modern realm");
+        if let Err(error) =
+            runtime.install(self.pending_program.take().expect("compiled modern script"))
+        {
+            let report = runtime_failure(runtime, &error, phase);
+            return Some(self.finish(report));
+        }
+        self.phase = next;
+        None
+    }
+    fn run_slice(&mut self, phase: &str) -> Option<Result<(), Value>> {
+        let runtime = self.runtime.as_mut().expect("installed modern realm");
+        let before = runtime.stats().external_active_micros;
+        let result = runtime.run(&mut self.host);
+        if self.uses_thread_cpu {
+            self.active_time += Duration::from_micros(
+                runtime
+                    .stats()
+                    .external_active_micros
+                    .saturating_sub(before),
+            );
+        }
+        if matches!(&result, Ok(_) | Err(JsError::Exception { .. }))
+            && let Some(report) = unsupported_evidence(runtime, phase)
+        {
+            return Some(Err(report));
+        }
+        if let Some(message) = self.host.missing.take() {
+            return Some(Err(
+                json!({"status":"error","phase":phase,"category":"unsupported","message":message,"missingCapability":"$262"}),
+            ));
+        }
+        if let Some(error) = self.host.compiler.dynamic_failure.take() {
+            let mut report = error.report(phase);
+            report["dynamicCompilation"] = json!(true);
+            return Some(Err(report));
+        }
+        match result {
+            Ok(JsRunResult::Idle) => Some(Ok(())),
+            Ok(JsRunResult::Yielded) => None,
+            Err(error) => {
+                let mut report = runtime_failure(runtime, &error, phase);
+                if let JsError::Exception { value, .. } = &error
+                    && let Some(expected) = &self.harness_error
+                    && runtime.exception_matches_prototype(value, &expected.prototype)
+                {
+                    report["errorType"] = json!("Test262Error");
+                    report["errorIdentity"] = json!("captured-harness-prototype");
+                }
+                Some(Err(report))
+            }
+        }
+    }
+    fn finish(&mut self, mut report: Value) -> Value {
+        report["protocolVersion"] = json!(2);
+        report["harnessCapabilityPolicy"] = json!(HARNESS_CAPABILITY_POLICY);
+        report["variant"] = json!(self.request.variant);
+        report["sourceLineOffset"] = json!(u8::from(self.request.variant == "strict"));
+        report["sourceByteOffset"] = json!(if self.request.variant == "strict" {
+            STRICT_PREFIX.len()
+        } else {
+            0
+        });
+        report["harnessScriptsCompleted"] = json!(self.harness_index);
+        if let Some(runtime) = &self.runtime {
+            report["statistics"] = statistics(runtime);
+        }
+        report["printOutput"] = json!(std::mem::take(&mut self.host.prints));
+        report["hostOutputUnits"] = json!(self.host.print_units);
+        report["verdict"] = classify_result(&self.request.metadata, &report);
+        if let Some(expected) = self.harness_error.take()
+            && let Some(runtime) = &mut self.runtime
+        {
+            runtime.release(expected.retained);
+        }
+        self.runtime = None;
+        self.test_program = None;
+        self.pending_program = None;
+        self.host = ModernHost::default();
+        self.request.test.source.clear();
+        self.request.harness.clear();
+        self.phase = Phase::Finished;
+        report
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn input(source: &str, variant: &str) -> Value {
+        let flags = match variant {
+            "raw" => vec!["raw"],
+            "module" => vec!["module"],
+            _ => vec![],
+        };
+        let harness = if variant == "raw" {
+            vec![]
+        } else {
+            vec![
+                json!({"url":"test262:harness/assert.js","source":"var order='a';function assert(value){if(!value)throw new Error('assertion');}"}),
+                json!({"url":"test262:harness/sta.js","source":"order+='s';"}),
+            ]
+        };
+        json!({"url":"test262:test/case.js","source":source,"variant":variant,"metadata":{"flags":flags},"harness":harness})
+    }
+    fn start(value: Value) -> ModernTest262Runner {
+        ModernTest262Runner::start(value.to_string().as_bytes()).unwrap_or_else(|e| panic!("{e}"))
+    }
+    fn finish(runner: &mut ModernTest262Runner) -> Value {
+        for _ in 0..100_000 {
+            if let Some(report) = runner.step() {
+                assert!(runner.is_finished());
+                assert!(runner.step().is_none());
+                return report;
+            }
+        }
+        panic!("modern case exceeded test step count")
+    }
+    fn case(value: Value) -> Value {
+        finish(&mut start(value))
+    }
+    fn category(result: &Value, expected: &str) {
+        assert_eq!(result["verdict"]["category"], expected, "{result}");
+    }
+    fn with_include(mut request: Value, name: &str, source: &str) -> Value {
+        request["metadata"]["includes"] = json!([name]);
+        request["harness"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"url":format!("test262:harness/{name}"),"source":source}));
+        request
+    }
+    const CONSTRUCTOR_PROBE: &str = "function isConstructor(f){try{Reflect.construct(function(){},[],f);}catch(e){return false;}return true;}";
+
+    #[test]
+    fn missing_harness_dependency_cannot_be_caught_as_a_success() {
+        let request = with_include(
+            input(
+                "if(isConstructor(Date.prototype.toGMTString))throw new Error('constructor');",
+                "sloppy",
+            ),
+            "isConstructor.js",
+            CONSTRUCTOR_PROBE,
+        );
+        let report = case(request);
+        category(&report, "unsupported");
+        assert_eq!(report["missingCapability"], "Reflect.construct");
+        assert_eq!(report["harnessInclude"], "isConstructor.js");
+        assert_eq!(report["harnessScriptsCompleted"], 0);
+        assert_eq!(report["harnessCapabilityPolicy"], HARNESS_CAPABILITY_POLICY);
+    }
+
+    #[test]
+    fn test_and_earlier_harness_cannot_repair_missing_prerequisite_after_preflight() {
+        let mut request = with_include(
+            input(
+                "globalThis.Reflect={construct:function(){return {};}};",
+                "sloppy",
+            ),
+            "isConstructor.js",
+            CONSTRUCTOR_PROBE,
+        );
+        request["harness"][0]["source"] =
+            json!("globalThis.Reflect={construct:function(){return {};}};");
+        let report = case(request);
+        category(&report, "unsupported");
+        assert_eq!(report["harnessScriptsCompleted"], 0);
+        assert_eq!(report["missingCapability"], "Reflect.construct");
+    }
+
+    #[test]
+    fn prerequisite_checks_do_not_override_parse_negatives_or_raw_harness_suppression() {
+        let mut invalid = with_include(
+            input("var = ;", "sloppy"),
+            "isConstructor.js",
+            CONSTRUCTOR_PROBE,
+        );
+        invalid["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
+        let report = case(invalid);
+        category(&report, "pass");
+        assert_eq!(report["phase"], "test_compile");
+        let mut valid = with_include(
+            input("var x=1;", "sloppy"),
+            "isConstructor.js",
+            CONSTRUCTOR_PROBE,
+        );
+        valid["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
+        let report = case(valid);
+        category(&report, "fail");
+        assert_eq!(report["parseOnly"], true);
+        let mut raw = input("var x=1;", "raw");
+        raw["metadata"]["includes"] = json!(["isConstructor.js"]);
+        let report = case(raw);
+        category(&report, "pass");
+        assert_eq!(report["harnessScriptsCompleted"], 0);
+    }
+
+    #[test]
+    fn helper_admission_covers_optional_family_branches_without_silent_omission() {
+        for (name, missing) in [
+            ("resizableArrayBufferUtils.js", "ArrayBuffer"),
+            ("testTypedArray.js", "Float64Array"),
+            ("testBigIntTypedArray.js", "Int8Array"),
+            ("typeCoercion.js", "Symbol"),
+            ("wellKnownIntrinsicObjects.js", "AggregateError"),
+            ("detachArrayBuffer.js", "$262.detachArrayBuffer"),
+        ] {
+            let report = case(with_include(
+                input("", "sloppy"),
+                name,
+                "throw new Error('must not run');",
+            ));
+            category(&report, "unsupported");
+            assert_eq!(report["missingCapability"], missing, "{report}");
+            assert_eq!(report["harnessScriptsCompleted"], 0);
+        }
+        assert!(harness_prerequisites("testTypedArray.js").contains(&("Float16Array", true)));
+        assert!(harness_prerequisites("typeCoercion.js").contains(&("BigInt", true)));
+        assert!(
+            !harness_prerequisites("wellKnownIntrinsicObjects.js")
+                .iter()
+                .any(|(path, _)| path.starts_with("Intl") || path.starts_with("Temporal"))
+        );
+    }
+
+    #[test]
+    fn available_core_helper_and_dependency_free_helpers_still_execute() {
+        for name in [
+            "propertyHelper.js",
+            "promiseHelper.js",
+            "proxyTrapsHelper.js",
+            "compareIterator.js",
+        ] {
+            let report = case(with_include(
+                input("if(order!=='asx')throw new Error('order');", "sloppy"),
+                name,
+                "order+='x';",
+            ));
+            category(&report, "pass");
+            assert_eq!(report["harnessScriptsCompleted"], 3);
+        }
+    }
+
+    #[test]
+    fn helper_prerequisite_inspection_does_not_call_getters_or_accept_nonfunctions() {
+        let mut runtime = JsRuntime::new(JsLimits::default());
+        let (program, _) = compile_script(
+            "fixture:prerequisite-inspection.js",
+            "var calls=0;Object.defineProperty(globalThis,'Reflect',{get:function(){calls++;return {construct:function(){}};},configurable:true});",
+        );
+        runtime
+            .install(program.unwrap_or_else(|error| panic!("{}", error.diagnostic)))
+            .unwrap();
+        while runtime.run(&mut rustscript_vm::js::JsEmptyHost).unwrap() != JsRunResult::Idle {}
+        assert!(!has_harness_intrinsic(&runtime, "Reflect.construct", true));
+        assert_eq!(runtime.get_global("calls"), JsValue::Number(0.0));
+        assert!(has_harness_intrinsic(
+            &runtime,
+            "Object.defineProperty",
+            true
+        ));
+        assert!(!has_harness_intrinsic(&runtime, "Math.PI", true));
+        assert!(has_harness_intrinsic(&runtime, "Math.PI", false));
+    }
+
+    #[test]
+    fn scripts_run_separately_in_order_and_share_one_realm() {
+        let mut request = input(
+            "assert(order==='asii');assert(typeof helper==='function');",
+            "sloppy",
+        );
+        request["metadata"]["includes"] = json!(["extra.js", "extra.js"]);
+        for _ in 0..2 {
+            request["harness"].as_array_mut().unwrap().push(
+                json!({"url":"test262:harness/extra.js","source":"order+='i';function helper(){}"}),
+            );
+        }
+        let report = case(request);
+        category(&report, "pass");
+        assert_eq!(report["harnessScriptsCompleted"], 4);
+    }
+    #[test]
+    fn test_directives_are_not_displaced_by_harness_and_strict_variant_is_explicit() {
+        let mut own = input("'use strict';missingGlobal=1;", "sloppy");
+        own["metadata"]["negative"] = json!({"phase":"runtime","type":"ReferenceError"});
+        category(&case(own), "pass");
+        let mut strict = input("missingGlobal=1;", "strict");
+        strict["harness"][0]["source"] = json!("var order='a';harnessImplicit=1;");
+        strict["metadata"]["negative"] = json!({"phase":"runtime","type":"ReferenceError"});
+        let report = case(strict);
+        category(&report, "pass");
+        assert_eq!(report["line"], 2);
+        assert_eq!(report["sourceLineOffset"], 1);
+        assert_eq!(report["sourceByteOffset"], STRICT_PREFIX.len());
+        category(&case(input("missingGlobal=1;", "sloppy")), "pass");
+    }
+    #[test]
+    fn raw_is_unmodified_and_omits_all_harness_files() {
+        let report = case(input(
+            "'use strict'\n[0]\n'abc'.x=1;if(typeof assert!=='undefined')throw 1;",
+            "raw",
+        ));
+        category(&report, "pass");
+        assert_eq!(report["harnessScriptsCompleted"], 0);
+        assert_eq!(report["sourceLineOffset"], 0);
+        let mut raw = input("var x=1;", "raw");
+        raw["harness"] = json!([{"url":"assert.js","source":""}]);
+        assert!(ModernTest262Runner::start(raw.to_string().as_bytes()).is_err());
+    }
+    #[test]
+    fn every_variant_receives_a_fresh_realm() {
+        let source = "if(typeof test262Prior!=='undefined')throw 'leak';var test262Prior=1;";
+        category(&case(input(source, "sloppy")), "pass");
+        category(&case(input(source, "strict")), "pass");
+        category(&case(input(source, "sloppy")), "pass");
+    }
+    #[test]
+    fn genuine_parse_negatives_precede_harness_and_never_evaluate() {
+        let mut invalid = input("var = ;", "sloppy");
+        invalid["harness"][0]["source"] = json!("throw new Error('harness must not run');");
+        invalid["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
+        let report = case(invalid);
+        category(&report, "pass");
+        assert_eq!(report["phase"], "test_compile");
+        assert_eq!(report["harnessScriptsCompleted"], 0);
+        let mut valid = input("throw new SyntaxError('too late');", "sloppy");
+        valid["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
+        let report = case(valid);
+        category(&report, "fail");
+        assert_eq!(report["parseOnly"], true);
+    }
+    #[test]
+    fn negative_phase_and_intrinsic_identity_are_exact() {
+        for (source, expected) in [
+            ("throw new TypeError('real');", "pass"),
+            ("throw {name:'TypeError',constructor:TypeError};", "fail"),
+            ("throw 'TypeError';", "fail"),
+            ("throw new RangeError('wrong');", "fail"),
+            ("var = ;", "fail"),
+        ] {
+            let mut request = input(source, "sloppy");
+            request["metadata"]["negative"] = json!({"phase":"runtime","type":"TypeError"});
+            category(&case(request), expected);
+        }
+    }
+    #[test]
+    fn harness_failures_cannot_satisfy_test_negatives() {
+        let mut request = input("throw new TypeError('test');", "sloppy");
+        request["harness"][1]["source"] = json!("throw new TypeError('harness');");
+        request["metadata"]["negative"] = json!({"phase":"runtime","type":"TypeError"});
+        let report = case(request);
+        category(&report, "harness");
+        assert_eq!(report["phase"], "harness_runtime");
+        assert_eq!(report["sourceURL"], "test262:harness/sta.js");
+    }
+    #[test]
+    fn unsupported_lowering_and_dynamic_compilation_are_not_syntax_passes() {
+        let mut request = input("function f(...args){}", "sloppy");
+        request["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
+        category(&case(request), "unsupported");
+        let report = case(input(
+            "try{eval('function f(...args){}');}catch(e){}",
+            "sloppy",
+        ));
+        category(&report, "unsupported");
+        assert_eq!(report["dynamicCompilation"], true);
+    }
+    #[test]
+    fn module_parse_is_distinct_from_unimplemented_linking_and_evaluation() {
+        let mut request = input("export {", "module");
+        request["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
+        category(&case(request), "pass");
+        let report = case(input("0;", "module"));
+        category(&report, "unsupported");
+        assert_eq!(report["missingCapability"], "module");
+        let mut request = input("0;", "module");
+        request["metadata"]["negative"] = json!({"phase":"resolution","type":"SyntaxError"});
+        category(&case(request), "unsupported");
+    }
+    #[test]
+    fn raw_module_keeps_module_goal_and_omits_harness() {
+        // Both combinations exist in the pinned corpus. Raw affects source and
+        // harness handling independently of the module parsing goal.
+        let mut request = input("#!/usr/bin/env node\nexport {", "module");
+        request["metadata"]["flags"] = json!(["module", "raw"]);
+        request["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
+        request["harness"] = json!([]);
+        let report = case(request);
+        category(&report, "pass");
+        assert_eq!(report["sourceLineOffset"], 0);
+        let mut request = input("0;", "module");
+        request["metadata"]["flags"] = json!(["raw", "module"]);
+        request["metadata"]["negative"] = json!({"phase":"resolution","type":"SyntaxError"});
+        request["harness"] = json!([]);
+        category(&case(request), "unsupported");
+    }
+    #[test]
+    fn async_and_agent_constraints_never_become_plain_success() {
+        let mut request = input("0;", "sloppy");
+        request["metadata"]["flags"] = json!(["async"]);
+        request["harness"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"url":"doneprintHandle.js","source":""}));
+        let report = case(request);
+        category(&report, "unsupported");
+        assert_eq!(report["missingCapability"], "async");
+        let mut request = input("0;", "raw");
+        request["metadata"]["flags"] = json!(["raw", "async"]);
+        category(&case(request), "unsupported");
+        for flag in ["CanBlockIsFalse", "CanBlockIsTrue"] {
+            let mut request = input("0;", "sloppy");
+            request["metadata"]["flags"] = json!([flag]);
+            category(&case(request), "unsupported");
+        }
+    }
+    #[test]
+    fn missing_hosts_are_explicit_even_when_caught_or_computed_dynamically() {
+        for source in [
+            "try{$262.createRealm();}catch(e){}",
+            "try{globalThis['$'+'262'];}catch(e){}",
+            "try{eval('$262.global');}catch(e){}",
+        ] {
+            let report = case(input(source, "sloppy"));
+            category(&report, "unsupported");
+            assert_eq!(report["missingCapability"], "$262");
+        }
+        let mut request = input("0;", "sloppy");
+        request["metadata"]["hostRequirements"] = json!(["gc"]);
+        category(&case(request), "unsupported");
+        // Mere text mentioning the API is not scanned or rejected.
+        category(
+            &case(input("var text='$262.createRealm()';", "sloppy")),
+            "pass",
+        );
+    }
+    #[test]
+    fn print_coercion_is_yieldable_bounded_and_preserves_utf16() {
+        let report = case(input(
+            "print({toString:function(){for(var i=0;i<3000;i++){}return String.fromCharCode(55296);}});print();",
+            "sloppy",
+        ));
+        category(&report, "pass");
+        assert_eq!(
+            report["printOutput"],
+            json!([[55296], [117, 110, 100, 101, 102, 105, 110, 101, 100]])
+        );
+        let report = case(input("try{print('x'.repeat(65537));}catch(e){}", "sloppy"));
+        category(&report, "resource");
+    }
+    fn harness_negative(source: &str) -> Value {
+        let mut request = input(source, "sloppy");
+        request["metadata"]["negative"] = json!({"phase":"runtime","type":"Test262Error"});
+        request["harness"][1]["source"] =
+            json!("order+='s';function Test262Error(message){this.message=message;}");
+        request
+    }
+    #[test]
+    fn real_harness_error_identity_is_distinct_from_forged_names() {
+        let report = case(harness_negative("throw new Test262Error('actual');"));
+        category(&report, "pass");
+        assert_eq!(report["errorIdentity"], "captured-harness-prototype");
+        for source in [
+            "throw {name:'Test262Error'};",
+            "var e=new Error('fake');e.name='Test262Error';throw e;",
+            "throw {constructor:Test262Error};",
+        ] {
+            category(&case(harness_negative(source)), "fail");
+        }
+        let metadata = json!({"negative":{"phase":"runtime","type":"Test262Error"}});
+        let forged = json!({"status":"error","phase":"test_runtime","category":"runtime","errorType":"Test262Error","reportedName":"Test262Error"});
+        assert_eq!(classify_result(&metadata, &forged)["category"], "fail");
+    }
+    #[test]
+    fn captured_harness_identity_survives_guest_global_and_prototype_changes() {
+        category(
+            &case(harness_negative(
+                "var Original=Test262Error;Test262Error=function Fake(){};throw new Original();",
+            )),
+            "pass",
+        );
+        category(
+            &case(harness_negative(
+                "Test262Error=function Fake(){};throw new Test262Error();",
+            )),
+            "fail",
+        );
+        category(
+            &case(harness_negative(
+                "Test262Error.prototype={};throw new Test262Error();",
+            )),
+            "fail",
+        );
+        let mut request = harness_negative("throw new Test262Error();");
+        request["metadata"]["includes"] = json!(["replace.js"]);
+        request["harness"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"url":"replace.js","source":"Test262Error=function Replacement(){};"}));
+        category(&case(request), "fail");
+    }
+    #[test]
+    fn nearer_native_or_harness_prototype_identity_wins() {
+        category(
+            &case(harness_negative(
+                "Object.setPrototypeOf(TypeError.prototype,Test262Error.prototype);throw new TypeError();",
+            )),
+            "fail",
+        );
+        // Conversely, a native Error farther up the chain must not replace the
+        // actual captured harness identity nearest the thrown instance.
+        category(
+            &case(harness_negative(
+                "Object.setPrototypeOf(Test262Error.prototype,TypeError.prototype);throw new Test262Error();",
+            )),
+            "pass",
+        );
+    }
+    #[test]
+    fn unavailable_harness_identity_is_unsupported_without_running_guest_getters() {
+        let mut request = harness_negative("throw new Test262Error();");
+        request["harness"][1]["source"] = json!(
+            "Object.defineProperty(globalThis,'Test262Error',{get:function(){throw new Error('must not run');}});"
+        );
+        let report = case(request);
+        category(&report, "unsupported");
+        assert_eq!(report["missingCapability"], "harness-negative-identity");
+    }
+    #[test]
+    fn captured_harness_prototype_is_a_retained_gc_root() {
+        let mut runner = start(harness_negative(
+            "Test262Error.prototype={};Test262Error=null;for(var i=0;i<4000;i++){var discarded={n:i};}",
+        ));
+        while !matches!(runner.phase, Phase::RunTest) {
+            assert!(runner.step().is_none());
+        }
+        let before = runner.runtime.as_ref().unwrap().stats().collections;
+        let prototype = runner.harness_error.as_ref().unwrap().prototype.clone();
+        let mut observed = false;
+        loop {
+            if let Some(report) = runner.step() {
+                category(&report, "fail");
+                break;
+            }
+            let runtime = runner.runtime.as_ref().unwrap();
+            if runtime.stats().collections > before {
+                observed = true;
+                assert!(
+                    runtime
+                        .inspect_own_data_property(&prototype, "constructor")
+                        .is_some(),
+                    "trusted prototype was collected"
+                );
+            }
+        }
+        assert!(
+            observed,
+            "pressure must trigger collection while runner remains alive"
+        );
+    }
+    #[test]
+    fn admission_and_harness_order_are_bounded_before_execution() {
+        let mut request = input("0;", "sloppy");
+        request["harness"].as_array_mut().unwrap().swap(0, 1);
+        assert!(ModernTest262Runner::start(request.to_string().as_bytes()).is_err());
+        let mut request = input("0;", "sloppy");
+        request["variant"] = json!("raw");
+        assert!(ModernTest262Runner::start(request.to_string().as_bytes()).is_err());
+        let mut request = input("0;", "sloppy");
+        request["source"] = json!("x".repeat(MAX_SOURCE_BYTES + 1));
+        assert!(ModernTest262Runner::start(request.to_string().as_bytes()).is_err());
+        assert!(ModernTest262Runner::start(&vec![b' '; MAX_INPUT_BYTES + 1]).is_err());
+        let runner = start(input("var = ;", "sloppy"));
+        assert_eq!(runner.active_time(), Duration::ZERO);
+        assert!(runner.runtime.is_none());
+    }
+    #[test]
+    fn each_step_preserves_production_limits_and_one_vm_slice() {
+        let mut runner = start(input("for(var i=0;i<3000;i++){}", "sloppy"));
+        while !matches!(runner.phase, Phase::RunTest) {
+            assert!(runner.step().is_none())
+        }
+        let runtime = runner.runtime.as_ref().unwrap();
+        let limits = runtime.limits();
+        let expected = JsLimits::default();
+        assert_eq!(limits.fuel, expected.fuel);
+        assert_eq!(limits.heap_bytes, expected.heap_bytes);
+        assert_eq!(limits.active_time, expected.active_time);
+        let before = runtime.stats().instructions;
+        assert!(runner.step().is_none());
+        let used = runner.runtime.as_ref().unwrap().stats().instructions - before;
+        assert!(used > 0 && used <= 1024);
+        category(&finish(&mut runner), "pass");
+        assert!(runner.active_time() > Duration::ZERO);
+    }
+}

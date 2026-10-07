@@ -16,7 +16,7 @@ const commands = [
   ['cargo', ['build', '--locked', '--release', '-p', 'bridge-probe', '--target', 'wasm32-unknown-unknown']],
   ['cargo', ['clippy', '--locked', '-p', 'bridge-probe', '-p', 'rustscript-sdk', '--target', 'wasm32-unknown-unknown', '--', '-D', 'warnings']],
   ['cargo', ['run', '--locked', '-p', 'native-probe', '--', 'target/wasm32-unknown-unknown/release/bridge_probe.wasm']],
-  ['cargo', ['build', '--locked', '-p', 'rustscript-js', '--example', 'eval', '--example', 'test262_classify']],
+  ['cargo', ['build', '--locked', '-p', 'rustscript-js', '--example', 'eval', '--example', 'test262_classify', '--example', 'test262_modern']],
   [process.execPath, ['--test', ...readdirSync(resolve(root, 'tests')).filter(name => name.endsWith('.test.mjs')).sort().map(name => `tests/${name}`)]],
 ];
 const report = { product: 'Mantle', scope: 'portable-feasibility-only', recordedAt: new Date().toISOString(),

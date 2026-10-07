@@ -1417,8 +1417,9 @@ impl JsHost for WebHost {
         url: &str,
         inherited_strict: bool,
     ) -> Result<rustscript_vm::js::JsProgram, JsException> {
-        let source = String::from_utf16(source)
-            .map_err(|_| JsException::syntax_error("dynamic source contains a lone surrogate"))?;
+        let source = String::from_utf16(source).map_err(|_| {
+            JsException::unsupported("dynamic source containing a lone surrogate is unsupported")
+        })?;
         let (compiled, active) =
             rustscript_js::compile_eval_measured(url, &source, self.trust, inherited_strict);
         self.external_active_time = self.external_active_time.saturating_add(active);
@@ -1431,7 +1432,8 @@ impl JsHost for WebHost {
             rustscript_js::DiagnosticKind::Resource | rustscript_js::DiagnosticKind::Internal => {
                 JsException::resource(e.to_string())
             }
-            _ => JsException::syntax_error(e.to_string()),
+            rustscript_js::DiagnosticKind::Unsupported => JsException::unsupported(e.to_string()),
+            rustscript_js::DiagnosticKind::Syntax => JsException::syntax_error(e.to_string()),
         })
     }
     fn call(

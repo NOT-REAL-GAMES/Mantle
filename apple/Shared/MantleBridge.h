@@ -58,8 +58,10 @@ char *mantle_spatial_statistics(void *handle);
 /* Bundled Test262 diagnostic fixture only. The worker owns isolated VM realms
  * and never accesses the document. Polling/DOM updates stay on the owner thread.
  * Navigation and destruction cancel work cooperatively between bounded steps. */
-int32_t mantle_test262_configure(void *handle, uint64_t generation, const char *package_path, const char *report_directory, const char *environment_json);
-void mantle_test262_active(void *handle, int32_t active);
+/* Generic native roots: call before the first document; strings are copied.
+ * The core selects known bundled assets. Pages cannot choose filesystem paths. */
+char *mantle_native_resources(void *handle, const char *bundle_root, const char *diagnostics_root, const char *environment_json);
+void mantle_native_active(void *handle, int32_t active);
 char *mantle_test262_snapshot(void *handle);
 void mantle_error(void *handle, const char *message);
 void mantle_string_free(char *value);

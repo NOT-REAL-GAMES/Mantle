@@ -14,6 +14,44 @@ pub struct JsExceptionInfo {
 }
 
 impl JsRuntime {
+    /// Read one own data descriptor without calling guest getters. Native
+    /// diagnostics use this to capture a trusted harness intrinsic before tests.
+    pub fn inspect_own_data_property(&self, object: &JsValue, name: &str) -> Option<JsValue> {
+        let JsValue::Object(id) = object else {
+            return None;
+        };
+        let property = self.own_descriptor(*id, &key(name)).ok()??;
+        (!property.accessor).then_some(property.value)
+    }
+
+    /// Compare actual harness/error identity using a bounded, getter-free walk.
+    /// A nearer native intrinsic Error prototype wins over a more distant
+    /// harness prototype. The caller must retain `prototype` across guest GC.
+    /// Mutable name/constructor properties never participate in this check.
+    pub fn exception_matches_prototype(&self, value: &JsValue, prototype: &JsValue) -> bool {
+        let (JsValue::Object(value), JsValue::Object(expected)) = (value, prototype) else {
+            return false;
+        };
+        let mut current = Some(*value);
+        for _ in 0..128 {
+            let Some(id) = current else { return false };
+            if id == *expected {
+                return self.get_object(id).is_ok();
+            }
+            if self
+                .error_prototypes
+                .values()
+                .any(|prototype| *prototype == id)
+            {
+                return false;
+            }
+            let Ok(object) = self.get_object(id) else {
+                return false;
+            };
+            current = object.prototype;
+        }
+        false
+    }
     /// Inspect an uncaught value before another collection. Only bounded string
     /// data properties are copied; getters and conversion hooks never run.
     /// Intrinsic identity is diagnostic information, not a brand assertion:

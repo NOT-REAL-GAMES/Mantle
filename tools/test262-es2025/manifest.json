@@ -1,0 +1,58 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/tc39/test262.git",
+  "commit": "6a73fa8f114611269ce4442e8f19a31239cb3827",
+  "commitDate": "2025-06-09",
+  "specification": {
+    "edition": "ECMA-262, 16th edition (ECMAScript 2025)",
+    "url": "https://262.ecma-international.org/16.0/",
+    "artifact": "artifacts/test262-es2025/ecma262-16.html",
+    "bytes": 8169822,
+    "sha256": "6a28f9423133ed7b7c59a40baf620c2740f12f0bc9c251042f2a85b9cc5ed713"
+  },
+  "hashAlgorithm": "SHA-256 of sorted UTF-8 path + NUL + file SHA-256 hex + LF; paths relative to checkout; all test/harness files including module resources",
+  "test": {
+    "files": 50853,
+    "bytes": 79469501,
+    "sha256": "ce3630bc2fb8d9fa50a11282760a8a444ef89532daa188777c15124401035b97"
+  },
+  "harness": {
+    "files": 43,
+    "bytes": 291014,
+    "sha256": "0df9cdc58ec82f1d4d5d4aff5b608fbc0c592146537e8713d8379fca7ac20e14"
+  },
+  "files": {
+    "LICENSE": {
+      "bytes": 2213,
+      "sha256": "4dd9244dfe8197c75348c4b24ab53d29d3b1cfad143ac76b5a3d8942aa354ce0"
+    },
+    "INTERPRETING.md": {
+      "bytes": 18391,
+      "sha256": "974a40ab59490a092b73c4e9b230679cf5cb5ce3b6594782dcd3a1c7a37b76d6"
+    },
+    "CONTRIBUTING.md": {
+      "bytes": 28953,
+      "sha256": "e7a8e65783d6b3c9e2dd642051c9167ba7376d2f07aa7a84e309fa12509017a6"
+    },
+    "features.txt": {
+      "bytes": 6060,
+      "sha256": "3e67d5ac9169eef238279dd46c203955b9f8d6616c28c6bb80631da79017e34f"
+    },
+    "excludelist.xml": {
+      "bytes": 74,
+      "sha256": "8cc2d31ef032edd32e9db12e4ddb954bdfde16f50697aef849a1b65484b6d310"
+    },
+    "package.json": {
+      "bytes": 1353,
+      "sha256": "c22855971385984bb902d622e2f6502e046fdc1819e61579cd0a52bfb4d01649"
+    },
+    "tools/packaging/parseTestRecord.py": {
+      "bytes": 5444,
+      "sha256": "d8c2e68f0dc49991cf1f01151b3c0c0975a292ff595390dfc972f05157a94bf7"
+    },
+    "tools/packaging/monkeyYaml.py": {
+      "bytes": 3863,
+      "sha256": "7a694159fd84ec3e88660d6a3f0d7d3330274c1c3d3d0737e7f42c911a83bce3"
+    }
+  }
+}

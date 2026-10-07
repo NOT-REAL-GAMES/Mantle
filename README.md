@@ -63,6 +63,12 @@ Prepare the pinned corpus once with `node tools/test262/prepare.mjs` before
 building; normal builds generate and verify the offline package. See
 [the Test262 runner guide](tools/test262/README.md) for evidence and limits.
 
+The current conformance target is **ECMAScript 2025**. The live page above still
+runs the historical ES5 corpus. The separate [ES2025 workflow](tools/test262-es2025/README.md)
+pins modern Test262, audits edition scope, and runs strict/sloppy variants with
+separate harness scripts. Async/module/host limitations are reported explicitly;
+ES2025 parity is not established.
+
 `mantle://fixture/generated-content/index.html` starts with an empty body. An
 external JavaScript module creates the content and adds cards through a button
 callback. Module imports, async functions and general website compatibility

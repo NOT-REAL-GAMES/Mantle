@@ -88,6 +88,16 @@ fn run_native(source: &str) -> JsValue {
 }
 
 #[test]
+fn native_optional_language_probes_distinguish_unsupported_from_syntax() {
+    assert_eq!(
+        run_native(
+            "var names=[];try{eval('var probe = /a/u;');}catch(e){names.push(e.name);}try{eval('var = ;');}catch(e){names.push(e.name);}try{eval('var s=\"'+String.fromCharCode(55296)+'\";');}catch(e){names.push(e.name);}var result=names.join(',');",
+        ),
+        JsValue::string("UnsupportedError,SyntaxError,UnsupportedError")
+    );
+}
+
+#[test]
 fn native_dynamic_compiler_preserves_strict_eval_context() {
     assert_eq!(
         run_native(

@@ -166,20 +166,14 @@ struct Test262Snapshot: Codable {
     }
 }
 
-/// Trusted fixture setup only. Page URLs never choose native file paths.
-/// Normal browsing reuses a bounded cache location; diagnostic runs keep their
-/// source-verifiable reports alongside the existing native capture artifacts.
-func configureTest262Fixture(engine: UnsafeMutableRawPointer, generation: UInt64, address: String,
-                             diagnosticDirectory: URL? = nil) -> String? {
-    guard address == test262FixtureAddress else { return nil }
-    guard let resources = Bundle.main.resourceURL else { return "Test262 bundle resources are unavailable" }
-    let pack = resources.appendingPathComponent("test262/test262.jsonl")
-    let directory = diagnosticDirectory?.appendingPathComponent("test262", isDirectory: true)
+/// The platform locates roots and reports OS metadata; shared Rust owns asset
+/// registration, package reading and diagnostic report directories.
+func configureNativeResources(engine: UnsafeMutableRawPointer, diagnosticDirectory: URL? = nil) -> String? {
+    guard let resources = Bundle.main.resourceURL else { return "Bundle resources are unavailable" }
+    let directory = diagnosticDirectory
         ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("Mantle/test262-live", isDirectory: true)
-        ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("mantle-test262-live", isDirectory: true)
-    do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
-    catch { return "Test262 report directory could not be created: \(error.localizedDescription)" }
+            .appendingPathComponent("Mantle/diagnostics", isDirectory: true)
+        ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("mantle-diagnostics", isDirectory: true)
     #if os(iOS)
     let platform = "iOS"
     #else
@@ -189,14 +183,12 @@ func configureTest262Fixture(engine: UnsafeMutableRawPointer, generation: UInt64
         locale: Locale.current.identifier, platform: platform, secondsFromGMT: TimeZone.current.secondsFromGMT())
     guard let environmentData = try? JSONEncoder().encode(environment), environmentData.count <= 1024,
           let environmentJSON = String(data: environmentData, encoding: .utf8) else {
-        return "Test262 environment metadata could not be encoded within its 1024-byte limit"
+        return "Native environment metadata could not be encoded within its 1024-byte limit"
     }
-    guard mantle_test262_configure(engine, generation, pack.path, directory.path, environmentJSON) == 1 else {
-        let state: Test262Snapshot? = decoded(mantle_test262_snapshot(engine))
-        return state?.error ?? "Test262 could not load its verified offline source package"
-    }
-    return nil
+    let result: NativeResourceResult? = decoded(mantle_native_resources(engine, resources.path, directory.path, environmentJSON))
+    return result?.ok == true ? nil : (result?.error ?? "Native resource registration failed")
 }
+private struct NativeResourceResult: Decodable { let ok: Bool?; let error: String? }
 
 /// Runs live source tests through the native fixture's ordinary button events.
 /// Case failures are conformance results, not a failure of this harness. The

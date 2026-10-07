@@ -10,6 +10,31 @@ The first fixture is `mantle://fixture/javascript/index.html`: classic JavaScrip
 updates document text and handles a native button; a checkbox exercises the CSS
 missing-feature filter. Page painting continues through wgpu and CoreText.
 
+## Conformance target
+
+The target is **ECMAScript 2025 (ECMA-262, 16th edition)**. The pinned modern
+Test262 preparation, scope audit and per-case runner are in
+[tools/test262-es2025](../tools/test262-es2025/README.md). Unmarked tests have
+separate sloppy and strict variants, each in a fresh realm; harness files execute
+as separate scripts before the unchanged test source. Raw tests suppress harness
+injection and source rewriting, including raw module tests. Only strict script
+variants receive the upstream-prescribed initial strict directive.
+
+Modern async completion, module linking/evaluation in the test harness, agent
+constraints and `$262` host capabilities remain explicit runner blockers.
+Unsupported translation/resource failures cannot satisfy negative expectations.
+The native live fixture still runs the labeled historical ES5 corpus; its score
+must not be described as ES2025 coverage. Both workflows use the same production
+compiler and VM limits. See STATUS.md for measured results.
+
+The web-compatibility built-ins now include UTF-16 `escape`/`unescape`,
+`Date.prototype.toUTCString` and its identical `toGMTString` alias, and bounded
+`RegExp.prototype.compile`. String/regexp argument coercion can yield through
+normal VM frames. `Date.prototype` is now an ordinary object, matching the modern
+edition; Date methods requiring a Date value reject it. This intentionally differs
+from the archived ES5 prototype behavior. Existing RegExp own-property/accessor
+representation and unsupported regex modes remain separate parity gaps.
+
 ## Reproduce
 
 Before direct Cargo commands on a fresh checkout:
@@ -42,6 +67,13 @@ The frontend supports the audited classic-script constructs: function/var
 hoisting, closures, constructors, `this`, arrays, object properties and accessors,
 loops, switch, exceptions and finally cleanup, regular-expression literals,
 non-strict direct eval and Function construction. Supported dynamic compilation follows the same bounded frontend.
+Untagged template literals preserve cooked escapes and UTF-16 code units. Each
+substitution is converted immediately with a string hint through resumable VM
+frames, independently of the mutable global `String` function. Tagged templates
+remain explicitly unsupported. Failures created inside shared builtin helpers
+identify the nearest authored callsite; guest-thrown exceptions retain their
+guest source location through yields and `finally` cleanup. Internal provenance
+is recorded privately rather than inferred from script URLs.
 It also lowers `let`/`const` with temporal dead zones, block scopes, immutable
 bindings and per-iteration closure state. Arrow functions capture lexical `this`
 and `arguments`, have no constructor/prototype, and retain their captured state
@@ -196,10 +228,9 @@ Test262 because the development Mac's Node 18.16.1 disagrees: a super-property
 reference retains its base before RHS effects, and `finally { super(); }` can
 initialize a derived constructor after `return;`. The remaining supported cases
 are compared directly against Node. Unsupported
-regular-expression syntax is also explicit. String evaluation in a strict caller, or eval source containing its own
-strict directive, throws an explicit SyntaxError until distinct strict eval scopes
-are implemented; non-string and shadowed eval calls retain their normal behavior.
-Full ES5 conformance is not claimed. Invalid syntax, exhausted resources
+regular-expression syntax is also explicit. Strict eval has isolated bindings and inherits caller strictness; non-string and
+shadowed eval calls retain their normal behavior.
+Full ES2025 conformance is not claimed; historical ES5 parity is also incomplete. Invalid syntax, exhausted resources
 and required dependency failures remain blockers rather than low browser scores.
 
 The parser-blocking coordinator exposes a frontier over the html5ever-built tree;

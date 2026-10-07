@@ -3,6 +3,12 @@
 use super::JsException;
 #[path = "date_accessors.rs"]
 mod accessors;
+#[path = "date_utc.rs"]
+mod utc_format;
+
+pub(super) fn utc(value: f64) -> String {
+    utc_format::format(value)
+}
 
 pub(super) fn get(value: f64, field: &str) -> Result<f64, JsException> {
     accessors::get(value, field)
@@ -53,6 +59,9 @@ pub(super) fn construct(parts: &[f64], local: bool) -> Result<f64, JsException> 
     }
 }
 pub(super) fn parse(text: &str) -> Result<f64, JsException> {
+    if let Some(value) = utc_format::parse(text) {
+        return Ok(value);
+    }
     let bytes = text.as_bytes();
     let mut i = 0;
     let sign = if bytes.first() == Some(&b'+') {

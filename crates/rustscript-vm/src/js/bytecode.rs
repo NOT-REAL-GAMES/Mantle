@@ -185,6 +185,11 @@ pub enum JsInstruction {
     ForwardSuper {
         dst: u16,
     },
+    /// Intrinsic ToString; ordinary object coercion may suspend in guest frames.
+    ToString {
+        dst: u16,
+        value: u16,
+    },
     PrimitiveToString {
         dst: u16,
         value: u16,
@@ -344,6 +349,8 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     super::validate_regex_literal(source, flags).map_err(|error| {
                         if error.resource {
                             JsError::Resource(error.message)
+                        } else if error.unsupported {
+                            JsError::Unsupported(error.message)
                         } else {
                             fail(&error.to_string())
                         }
@@ -406,9 +413,8 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     registers.extend(args);
                 }
                 JsInstruction::Move { dst, src }
-                | JsInstruction::PrimitiveToString { dst, value: src } => {
-                    registers.extend([*dst, *src])
-                }
+                | JsInstruction::PrimitiveToString { dst, value: src }
+                | JsInstruction::ToString { dst, value: src } => registers.extend([*dst, *src]),
                 JsInstruction::DeleteName { dst, .. } => {
                     if function.strict {
                         return Err(fail("identifier deletion in strict code"));

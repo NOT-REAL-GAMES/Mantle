@@ -26,11 +26,16 @@ mod gc_heap;
 mod inspection;
 #[path = "json.rs"]
 mod json;
+#[path = "legacy_builtins.rs"]
+mod legacy_builtins;
+#[path = "regexp_compile.rs"]
+mod regexp_compile;
 #[path = "strings_exotic.rs"]
 mod strings_exotic;
 pub use inspection::JsExceptionInfo;
 
 const MAX_HEAP: usize = 32 * 1024 * 1024;
+const MAX_PROGRAMS: usize = 256;
 static NEXT_REALM: AtomicU64 = AtomicU64::new(1);
 type Key = Vec<u16>;
 
@@ -180,6 +185,7 @@ enum ObjectKind {
     Ordinary,
     Namespace(&'static str),
     Json(Box<json::JsonState>),
+    LegacyString(Box<legacy_builtins::StringTransform>),
     Error,
     Array(u32),
     Arguments {
@@ -360,6 +366,9 @@ pub struct JsRuntime {
     next_id: u32,
     heap: gc_heap::Heap,
     programs: Vec<JsProgram>,
+    // Only private helper admission sets these bits. Source URLs and function
+    // names are guest-controlled and must never identify internal frames.
+    helper_programs: [u64; MAX_PROGRAMS / 64],
     // Installed bytecode is immutable and retained for the lifetime of the realm.
     // Count its storage once at admission, not on every heap collection.
     program_owned_bytes: usize,
@@ -391,6 +400,11 @@ pub struct JsRuntime {
     random: u64,
     deferred_fault: Option<JsError>,
     bytes_since_collection: usize,
+    // Sticky capability evidence is fixed-size, independent of guest mutations,
+    // catches and collection. Repeated optional probes do not retain a queue.
+    unsupported_operations: u64,
+    unsupported_reason: [u8; 1024],
+    unsupported_reason_len: usize,
 }
 
 impl JsRuntime {
@@ -409,6 +423,7 @@ impl JsRuntime {
             next_id: 1,
             heap: gc_heap::Heap::default(),
             programs: Vec::new(),
+            helper_programs: [0; MAX_PROGRAMS / 64],
             program_owned_bytes: 0,
             global_env: 0,
             global_object: 0,
@@ -438,6 +453,9 @@ impl JsRuntime {
             random: 0x4d616e746c65564d,
             deferred_fault: None,
             bytes_since_collection: 0,
+            unsupported_operations: 0,
+            unsupported_reason: [0; 1024],
+            unsupported_reason_len: 0,
         };
         if let Err(error) = runtime.initialize() {
             runtime.deferred_fault = Some(error);
@@ -446,6 +464,28 @@ impl JsRuntime {
     }
     pub fn stats(&self) -> &JsStats {
         &self.stats
+    }
+    /// Number of missing capabilities encountered in this realm, including
+    /// operations whose UnsupportedError the guest caught successfully.
+    pub fn unsupported_operations(&self) -> u64 {
+        self.unsupported_operations
+    }
+    pub fn first_unsupported_reason(&self) -> Option<&str> {
+        (self.unsupported_operations != 0).then(|| {
+            std::str::from_utf8(&self.unsupported_reason[..self.unsupported_reason_len])
+                .expect("unsupported reason is truncated at a UTF-8 boundary")
+        })
+    }
+    fn record_unsupported(&mut self, reason: &str) {
+        if self.unsupported_operations == 0 {
+            let mut length = reason.len().min(self.unsupported_reason.len());
+            while !reason.is_char_boundary(length) {
+                length -= 1;
+            }
+            self.unsupported_reason[..length].copy_from_slice(&reason.as_bytes()[..length]);
+            self.unsupported_reason_len = length;
+        }
+        self.unsupported_operations = self.unsupported_operations.saturating_add(1);
     }
     pub fn limits(&self) -> &JsLimits {
         &self.limits
@@ -553,7 +593,7 @@ impl JsRuntime {
     }
     fn add_program(&mut self, program: JsProgram) -> Result<u32, JsError> {
         verify_js(&program)?;
-        if self.programs.len() >= 256 {
+        if self.programs.len() >= MAX_PROGRAMS {
             return Err(JsError::Resource("program count exceeded".into()));
         }
         let bytes = program_bytes(&program);
@@ -561,6 +601,11 @@ impl JsRuntime {
         let id = self.programs.len() as u32;
         self.programs.push(program);
         self.program_owned_bytes = self.program_owned_bytes.saturating_add(bytes);
+        Ok(id)
+    }
+    fn add_helper_program(&mut self, program: JsProgram) -> Result<u32, JsError> {
+        let id = self.add_program(program)?;
+        self.helper_programs[id as usize / 64] |= 1 << (id % 64);
         Ok(id)
     }
     pub fn enqueue_call(
@@ -654,22 +699,46 @@ impl JsRuntime {
         result
     }
     fn resource_location(&self, error: JsError) -> JsError {
-        match (error, self.frames.last()) {
-            (JsError::Resource(message), Some(frame)) => {
-                let program = &self.programs[frame.program as usize];
-                let function = &program.functions[frame.function as usize];
-                let location = function
-                    .locations
-                    .get(frame.pc.saturating_sub(1))
-                    .copied()
-                    .unwrap_or_default();
-                JsError::Resource(format!(
-                    "{message} at {}:{}:{}",
-                    program.source_url, location.line, location.column
-                ))
+        match (error, self.diagnostic_origin()) {
+            (error @ (JsError::Resource(_) | JsError::Unsupported(_)), Some((url, location))) => {
+                let (message, unsupported) = match error {
+                    JsError::Resource(message) => (message, false),
+                    JsError::Unsupported(message) => (message, true),
+                    _ => unreachable!(),
+                };
+                let message = format!("{message} at {url}:{}:{}", location.line, location.column);
+                if unsupported {
+                    JsError::Unsupported(message)
+                } else {
+                    JsError::Resource(message)
+                }
             }
             (error, _) => error,
         }
+    }
+    fn diagnostic_origin(&self) -> Option<(&str, JsLocation)> {
+        // The frame limit bounds this walk. An authored getter/callback above a
+        // helper wins; a helper's own failure uses its nearest authored caller.
+        // A native-only invocation has no authored frame, so retain its helper
+        // origin rather than inventing an unrelated source location.
+        let frame = self
+            .frames
+            .iter()
+            .rev()
+            .find(|frame| {
+                self.helper_programs[frame.program as usize / 64] & (1 << (frame.program % 64)) == 0
+            })
+            .or_else(|| self.frames.last())?;
+        let program = &self.programs[frame.program as usize];
+        let function = &program.functions[frame.function as usize];
+        Some((
+            &program.source_url,
+            function
+                .locations
+                .get(frame.pc.saturating_sub(1))
+                .copied()
+                .unwrap_or_default(),
+        ))
     }
     fn run_quantum(
         &mut self,
@@ -1344,6 +1413,33 @@ impl JsRuntime {
                 self.put(dst, value)?;
             }
             JsInstruction::Move { dst, src } => self.put(dst, self.reg(src))?,
+            JsInstruction::ToString { dst, value } => {
+                let operand = self.reg(value);
+                if is_object(&operand) {
+                    let converter = self.primitive_function()?;
+                    let function = self.coercion_function(None, None, true, false)?;
+                    match self.invoke(
+                        function,
+                        JsValue::Undefined,
+                        vec![
+                            operand,
+                            JsValue::Undefined,
+                            converter,
+                            JsValue::string("string"),
+                            JsValue::Undefined,
+                        ],
+                        Some(dst),
+                        false,
+                        host,
+                    )? {
+                        InvocationResult::Value(value) => self.put(dst, value)?,
+                        InvocationResult::Frame => {}
+                    }
+                } else {
+                    let text = self.to_units(&operand)?;
+                    self.put(dst, JsValue::String(text))?;
+                }
+            }
             JsInstruction::PrimitiveToString { dst, value } => {
                 let text = self.to_key(&self.reg(value))?;
                 self.put(dst, JsValue::utf16(text))?;
@@ -2158,23 +2254,21 @@ impl JsRuntime {
             Fault::Fatal(error) => return Err(error),
             Fault::Exception(value) => value,
             Fault::Native(error) if error.resource => return Err(JsError::Resource(error.message)),
+            Fault::Native(error) if error.unsupported => {
+                self.record_unsupported(&error.message);
+                // Optional feature probes may catch this ordinary Error object.
+                // Conformance embedders inspect the independent sticky evidence.
+                let value = self.error_object("Error", &error.message)?;
+                if let JsValue::Object(id) = value {
+                    self.hidden(id, "name", JsValue::string("UnsupportedError"))?;
+                }
+                value
+            }
             Fault::Native(error) => self.error_object(&error.name, &error.message)?,
         };
         let source = self
-            .frames
-            .last()
-            .map(|frame| {
-                let program = &self.programs[frame.program as usize];
-                let function = &program.functions[frame.function as usize];
-                (
-                    program.source_url.clone(),
-                    function
-                        .locations
-                        .get(frame.pc.saturating_sub(1))
-                        .copied()
-                        .unwrap_or_default(),
-                )
-            })
+            .diagnostic_origin()
+            .map(|(url, location)| (url.to_owned(), location))
             .unwrap_or_default();
         self.resume_completion(Completion::Throw {
             value,
@@ -2941,6 +3035,7 @@ impl JsRuntime {
         Ok(object)
     }
     fn initialize(&mut self) -> Result<(), JsError> {
+        self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
         let as_id = |value| {
             if let JsValue::Object(id) = value {
                 id
@@ -2971,8 +3066,9 @@ impl JsRuntime {
             ObjectKind::Boxed(JsValue::Boolean(false)),
             Some(self.object_prototype),
         )?);
+        // Since ES2015, Date.prototype is an ordinary object without [[DateValue]].
         self.date_prototype =
-            as_id(self.object(ObjectKind::Date(f64::NAN), Some(self.object_prototype))?);
+            as_id(self.object(ObjectKind::Ordinary, Some(self.object_prototype))?);
         self.regex_prototype = as_id(self.ordinary()?);
         self.global_object = as_id(self.ordinary()?);
         for name in ["globalThis", "window", "self"] {
@@ -3183,7 +3279,7 @@ impl JsRuntime {
             ),
             (
                 self.regex_prototype,
-                &["exec", "test", "toString"][..],
+                &["exec", "test", "toString", "compile"][..],
                 "RegExp.prototype",
             ),
         ] {
@@ -3243,6 +3339,7 @@ impl JsRuntime {
         }
         self.define_global("Math", math);
         self.install_json()?;
+        self.install_legacy_builtins()?;
         self.install_content_prototype_accessors()?;
         self.finish_intrinsic_metadata()?;
         self.collect();
@@ -3257,6 +3354,12 @@ impl JsRuntime {
         construct: bool,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
+        if Self::is_regexp_compile_builtin(name) {
+            return self.call_regexp_compile_builtin(name, this, args, destination, host);
+        }
+        if Self::is_legacy_builtin(name) {
+            return self.call_legacy_builtin(name, this, args, destination, host);
+        }
         if Self::is_json_builtin(name) {
             return self.call_json_builtin(name, this, args, destination, host);
         }
@@ -4994,7 +5097,8 @@ impl JsRuntime {
         pending.extend(self.error_prototypes.values().copied());
         pending.extend(self.restricted_thrower);
         pending.extend(self.module_environments.iter().copied());
-        let mut bytes = self.module_environments.len() * std::mem::size_of::<u64>();
+        let mut bytes = std::mem::size_of_val(&self.helper_programs)
+            + self.module_environments.len() * std::mem::size_of::<u64>();
         let visit = |value: &JsValue, pending: &mut Vec<u64>, bytes: &mut usize| {
             *bytes = bytes.saturating_add(value_bytes(value));
             if let JsValue::Object(id) = value {
@@ -5217,6 +5321,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::SuperReference { .. }
                 | JsInstruction::SuperConstructor { .. }
                 | JsInstruction::ForwardSuper { .. }
+                | JsInstruction::ToString { .. }
                 | JsInstruction::PrimitiveToString { .. }
                 | JsInstruction::PrimitiveHint { .. }
                 | JsInstruction::ExitScope
@@ -5302,6 +5407,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         ObjectKind::Builtin(name) => name.len(),
                         ObjectKind::Boxed(value) => value_bytes(value),
                         ObjectKind::Json(state) => state.heap_bytes(),
+                        ObjectKind::LegacyString(state) => state.heap_bytes(),
                         ObjectKind::Bound { target, this, args } => {
                             value_bytes(target)
                                 + value_bytes(this)
@@ -5532,11 +5638,9 @@ impl JsRuntime {
             ("lastIndex", JsValue::Number(0.0)),
         ] {
             self.hidden(id, name, value)?;
-            if name != "lastIndex"
-                && let Some(property) = self.get_object_mut(id)?.properties.last_mut()
-            {
-                property.writable = false;
-                property.configurable = false
+            if let Some(property) = self.get_object_mut(id)?.properties.last_mut() {
+                property.writable = name == "lastIndex";
+                property.configurable = false;
             }
         }
         Ok(value)
@@ -5839,7 +5943,7 @@ impl JsRuntime {
             strict: true,
             locations: Vec::new(),
         };
-        let id = self.add_program(JsProgram {
+        let id = self.add_helper_program(JsProgram {
             source_url: "rustscript:builtin".into(),
             functions: vec![function],
             entry: 0,
@@ -5960,7 +6064,7 @@ impl JsRuntime {
             strict: true,
             locations: Vec::new(),
         };
-        let id = self.add_program(JsProgram {
+        let id = self.add_helper_program(JsProgram {
             source_url: "rustscript:builtin".into(),
             functions: vec![function],
             entry: 0,

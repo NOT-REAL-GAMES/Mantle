@@ -772,3 +772,62 @@ fn class_instructions_verify_references_and_strict_function_kind() {
     };
     assert!(verify_js(&candidate).is_err());
 }
+
+#[test]
+fn intrinsic_to_string_checks_both_registers() {
+    for (dst, value) in [(1, 0), (0, 1)] {
+        assert!(
+            verify_js(&program(
+                vec![
+                    JsInstruction::ToString { dst, value },
+                    JsInstruction::Return { value: 0 }
+                ],
+                1
+            ))
+            .is_err()
+        );
+    }
+    assert!(
+        verify_js(&program(
+            vec![
+                JsInstruction::ToString { dst: 0, value: 0 },
+                JsInstruction::Return { value: 0 }
+            ],
+            1
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
+fn intrinsic_to_string_preserves_primitives_without_global_lookup() {
+    for (input, expected) in [
+        (JsConstant::Undefined, JsValue::string("undefined")),
+        (JsConstant::Null, JsValue::string("null")),
+        (JsConstant::Boolean(false), JsValue::string("false")),
+        (JsConstant::Number(-0.0), JsValue::string("0")),
+        (JsConstant::Number(f64::NAN), JsValue::string("NaN")),
+        (
+            JsConstant::String(vec![0xd800, 0, 0xdc00]),
+            JsValue::utf16(vec![0xd800, 0, 0xdc00]),
+        ),
+    ] {
+        let mut runtime = JsRuntime::new(JsLimits::default());
+        runtime.define_global("String", JsValue::Undefined);
+        runtime
+            .install(program(
+                vec![
+                    JsInstruction::Constant {
+                        dst: 0,
+                        value: input,
+                    },
+                    JsInstruction::ToString { dst: 0, value: 0 },
+                    JsInstruction::Return { value: 0 },
+                ],
+                1,
+            ))
+            .unwrap();
+        while runtime.run(&mut JsEmptyHost).unwrap() == JsRunResult::Yielded {}
+        assert_eq!(runtime.last_result(), &expected);
+    }
+}

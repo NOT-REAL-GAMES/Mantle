@@ -1,0 +1,114 @@
+import { spawnSync } from 'node:child_process';
+import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { auditCorpus, defaultCorpus, enumerateCases, manifest, prepareCase, repositoryRoot, sha256 } from './corpus.mjs';
+
+export function parseArguments(args) {
+  const result = { corpus: defaultCorpus, driver: join(repositoryRoot, 'target/release/examples/test262_modern'),
+    output: join(repositoryRoot, 'artifacts/test262-es2025/mantle'), timeout: 6000, scope: 'es2025', offset: 0 };
+  const keys = { '--corpus': 'corpus', '--driver': 'driver', '--output': 'output', '--timeout-ms': 'timeout',
+    '--limit': 'limit', '--offset': 'offset', '--filter': 'filter', '--specification': 'specification' };
+  for (let i = 0; i < args.length; i++) {
+    const key = keys[args[i]];
+    if (!key || !args[i + 1] || args[i + 1].startsWith('--')) throw new Error(`Unknown/incomplete option: ${args[i]}`);
+    result[key] = args[++i];
+  }
+  for (const key of ['timeout', 'limit', 'offset']) if (result[key] !== undefined) {
+    result[key] = Number(result[key]);
+    if (!Number.isSafeInteger(result[key]) || result[key] < (key === 'offset' ? 0 : 1)) throw new Error(`Invalid ${key}`);
+  }
+  if (result.timeout > 60000) throw new Error('Deadline must not exceed 60000 ms');
+  return result;
+}
+
+export function execute(command, request, timeout, args = []) {
+  const child = spawnSync(command, args, { input: JSON.stringify(request), encoding: 'utf8', timeout,
+    maxBuffer: 512 * 1024, killSignal: 'SIGKILL', env: { ...process.env, TZ: 'UTC' } });
+  if (child.error?.code === 'ETIMEDOUT') return { category: 'timeout', reason: 'Parent process wall deadline exceeded' };
+  if (child.error) return { category: 'protocol', reason: String(child.error.message).slice(0, 2048) };
+  if (child.status !== 0 || child.signal) return { category: 'crash', reason: child.signal ?? `exit ${child.status}`, stderr: child.stderr.slice(0, 2048) };
+  let evidence;
+  try { evidence = JSON.parse(child.stdout); }
+  catch { return { category: 'protocol', reason: 'Driver output was not one JSON result', stdout: child.stdout.slice(0, 2048) }; }
+  const verdict = evidence?.verdict;
+  if (evidence?.protocolVersion === 2 && evidence?.phase === 'input' && evidence?.category === 'protocol') {
+    return { category: 'protocol', reason: evidence.message, evidence };
+  }
+  if (evidence?.protocolVersion !== 2 || evidence?.variant !== request.variant || !verdict || !['pass', 'fail', 'unsupported', 'resource', 'harness', 'protocol', 'internal', 'verification'].includes(verdict.category)) {
+    return { category: 'protocol', reason: 'Driver omitted a valid modern verdict', evidence };
+  }
+  return { ...verdict, evidence };
+}
+
+export function runSuite(options) {
+  const audit = auditCorpus({ corpus: options.corpus, specification: options.specification });
+  if (audit.errors.length) throw new Error(`Corpus audit has ${audit.errors.length} errors: ${JSON.stringify(audit.errors.slice(0, 3))}`);
+  const all = enumerateCases(audit, 'es2025');
+  const matched = options.filter ? all.filter(c => c.id.includes(options.filter)) : all;
+  const selected = matched.slice(options.offset, options.limit === undefined ? undefined : options.offset + options.limit);
+  if (!selected.length) throw new Error('No cases selected');
+  const command = resolve(options.driver), driverSHA256 = sha256(readFileSync(command));
+  const directory = resolve(options.output);
+  mkdirSync(directory, { recursive: true });
+  const summary = {
+    format: 'mantle-test262-es2025-run-v1', edition: 2025, commit: manifest.commit,
+    testTreeSHA256: audit.testTreeSHA256, harnessTreeSHA256: audit.harnessTreeSHA256,
+    specificationSHA256: audit.specificationSHA256, scopePolicy: audit.policy, scopePolicySHA256: audit.policySHA256,
+    scopeInventory: audit.byScope, driverSHA256,
+    runnerSHA256: sha256(readFileSync(fileURLToPath(import.meta.url))),
+    engine: 'Mantle Rustscript VM', workers: 1, timezone: 'UTC', parentTimeoutMs: options.timeout,
+    selection: { scope: 'es2025', filter: options.filter ?? null, offset: options.offset, limit: options.limit ?? null },
+    expectedVariants: all.length, selectedVariants: selected.length, completedVariants: 0,
+    fullRun: false, selectionCompleted: false, counts: {}, features: {}, missingCapabilities: {},
+    peakAccountedHeapBytes: 0, started: new Date().toISOString(),
+  };
+  const save = () => writeFileSync(join(directory, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
+  // Publish incomplete state before replacing a previous run's case log.
+  save();
+  const output = openSync(join(directory, 'results.jsonl'), 'w');
+  const started = Date.now();
+  let bytes = 0;
+  const increment = (map, key) => { map[key] = (map[key] ?? 0) + 1; };
+  try {
+    for (const item of selected) {
+      const request = prepareCase(item.entry, item.variant, options.corpus);
+      const result = execute(command, request, options.timeout);
+      const record = { id: item.id, path: item.entry.path, variant: item.variant,
+        sourceSHA256: item.entry.sourceSHA256, metadata: request.metadata, ...result };
+      const line = `${JSON.stringify(record)}\n`;
+      bytes += Buffer.byteLength(line);
+      if (bytes > 256 * 1024 * 1024) throw new Error('Raw report exceeded 256 MiB bound');
+      writeSync(output, line);
+      increment(summary.counts, result.category);
+      for (const feature of request.metadata.features ?? []) {
+        summary.features[feature] ??= {};
+        increment(summary.features[feature], result.category);
+      }
+      if (result.evidence?.missingCapability) increment(summary.missingCapabilities, result.evidence.missingCapability);
+      summary.peakAccountedHeapBytes = Math.max(summary.peakAccountedHeapBytes, result.evidence?.statistics?.peakHeapBytes ?? 0);
+      summary.completedVariants++;
+      if (summary.completedVariants % 25 === 0) {
+        save();
+        process.stderr.write(`ES2025: ${summary.completedVariants}/${selected.length} ${JSON.stringify(summary.counts)}\n`);
+      }
+    }
+    summary.selectionCompleted = summary.completedVariants === selected.length;
+    summary.fullRun = summary.selectionCompleted && selected.length === all.length;
+  } catch (error) {
+    summary.error = error.message;
+    throw error;
+  } finally {
+    closeSync(output);
+    summary.elapsedSeconds = (Date.now() - started) / 1000;
+    summary.finished = new Date().toISOString();
+    summary.reportBytes = bytes;
+    save();
+  }
+  return summary;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  try { console.log(JSON.stringify(runSuite(parseArguments(process.argv.slice(2))), null, 2)); }
+  catch (error) { console.error(error.message); process.exitCode = 1; }
+}

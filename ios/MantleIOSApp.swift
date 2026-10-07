@@ -112,10 +112,15 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         view.backgroundColor = .systemBackground
         canvas.browser = self
         setupChrome()
+        if let error = configureNativeResources(engine: engine, diagnosticDirectory: selfTesting ? reportDirectory : nil) {
+            reportError(error)
+        }
+        mantle_native_active(engine, appActive ? 1 : 0)
     }
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         appActive = view.window?.windowScene?.activationState == .foregroundActive
+        mantle_native_active(engine, appActive ? 1 : 0)
         configureFPSTimer()
         guard !initialNavigationStarted else { return }
         initialNavigationStarted = true
@@ -142,7 +147,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     }
     func setAppActive(_ active: Bool) {
         appActive = active
-        mantle_test262_active(engine, active ? 1 : 0)
+        mantle_native_active(engine, active ? 1 : 0)
         guard isViewLoaded else { return }
         configureFPSTimer()
         if active {
@@ -487,11 +492,6 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
                 guard let opened else { self.showError("Document engine returned an invalid response"); return }
                 self.documentReady = true
                 self.engineGeneration = opened.generation ?? 0
-                if let error = configureTest262Fixture(engine: self.engine, generation: self.engineGeneration,
-                        address: effectiveURL.absoluteString, diagnosticDirectory: self.selfTesting ? self.reportDirectory : nil) {
-                    self.reportError(error)
-                }
-                mantle_test262_active(self.engine, self.appActive ? 1 : 0)
                 let resources = opened.resources ?? []
                 if resources.count > 256 { self.reportError("Resource count limit exceeded; loading first 256 resources") }
                 self.resourceQueue = Array(resources.prefix(256)).enumerated().sorted {

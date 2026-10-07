@@ -26,8 +26,10 @@ mod spatial;
 pub use spatial::*;
 mod text_decode;
 pub use text_decode::*;
+mod resources;
 mod test262;
-pub use test262::{mantle_test262_active, mantle_test262_configure, mantle_test262_snapshot};
+pub use resources::{mantle_native_active, mantle_native_resources};
+pub use test262::mantle_test262_snapshot;
 
 fn event_type() -> Type {
     Type::Record(vec![
@@ -292,6 +294,8 @@ struct Browser {
     javascript: Option<javascript::Javascript>,
     last_javascript_statistics: Json,
     test262: Option<test262::Session>,
+    native_resources: Option<resources::NativeResources>,
+    native_active: bool,
 }
 impl Browser {
     fn new() -> Self {
@@ -311,6 +315,8 @@ impl Browser {
             javascript: None,
             last_javascript_statistics: Json::Null,
             test262: None,
+            native_resources: None,
+            native_active: true,
         }
     }
     fn cancel(&mut self) {
@@ -368,7 +374,13 @@ impl Browser {
         let document = Rc::new(RefCell::new(document));
         self.document = Some(document.clone());
         if parsed.as_str() == test262::FIXTURE {
-            self.test262 = Some(test262::Session::new());
+            self.test262 = Some(
+                self.native_resources
+                    .as_ref()
+                    .map_or_else(test262::Session::new, |roots| {
+                        roots.test262_session(self.native_active)
+                    }),
+            );
         }
         self.viewport
             .set([0.0, 0.0, self.dimensions.0, self.dimensions.1]);
