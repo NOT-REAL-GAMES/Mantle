@@ -270,13 +270,16 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     }
     @objc private func goBack() {
         guard historyIndex > 0 else { return }
+        dismissKeyboard()
         historyIndex -= 1
         navigate(history[historyIndex], recordHistory: false)
     }
     @objc private func reloadPage() {
+        dismissKeyboard()
         if let documentURL { navigate(documentURL.absoluteString, recordHistory: false) }
     }
     @objc private func showSettings() {
+        dismissKeyboard()
         let panel = UIAlertController(title: "Mantle Settings", message: "The counter shows GPU submissions during the last second. Display presentation can differ.", preferredStyle: .actionSheet)
         panel.addAction(UIAlertAction(title: showFPSCounter ? "Hide FPS counter" : "Show FPS counter", style: .default) { [weak self] _ in
             guard let self else { return }
@@ -331,9 +334,11 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         canvas.beginNativeScrolling()
         scroll.setContentOffset(target, animated: true)
     }
+    func dismissKeyboard() { view.endEditing(false) }
     func activate(_ item: PaintItem) {
         guard item.disabled != true else { return }
         if item.kind == "input" { _ = canvas.focusInput(item.id); return }
+        dismissKeyboard()
         _ = sendEvent(item.id, "click", "", "")
         if item.kind == "link", !item.href.isEmpty { navigate(item.href) }
     }
@@ -812,6 +817,42 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         await sampleFrameCadence(paragraph: paragraph, prefix: prefix, expectedDrawableCount: canvas.diagnosticDrawableCount,
                                  minimumWarmupFrames: 120)
     }
+    @MainActor private func runKeyboardDismissalChecks() async {
+        navigate("mantle://fixture/form/index.html")
+        guard await waitForPage("form/index.html"),
+              let item = canvas.scene?.items.first(where: { $0.kind == "input" }),
+              let field = canvas.inputs[item.id] else {
+            record("ios_keyboard_dismissal_fixture", false); return
+        }
+        activate(item)
+        canvas.handlePageTap(at: CGPoint(x: item.rect.midX, y: item.rect.midY))
+        record("ios_input_tap_preserves_focus", field.isFirstResponder)
+        field.selectAll(nil)
+        field.setMarkedText("東京", selectedRange: NSRange(location: 2, length: 0))
+        // The fixture's document margin has no actionable paint item. Use the
+        // same path as a completed page gesture, not a direct endEditing call.
+        let blank = CGPoint(x: 1, y: 1)
+        canvas.handlePageTap(at: blank)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        record("ios_blank_tap_dismisses_input_and_commits_composition", !field.isFirstResponder
+            && field.markedTextRange == nil && field.value == "東京"
+            && canvas.scene?.items.contains(where: { $0.text == "Hello, 東京" }) == true)
+        _ = address.becomeFirstResponder()
+        canvas.handlePageTap(at: blank)
+        record("ios_page_tap_dismisses_address_keyboard", !address.isFirstResponder)
+        if let button = canvas.scene?.items.first(where: { $0.kind == "button" }) {
+            _ = field.becomeFirstResponder()
+            canvas.handlePageTap(at: CGPoint(x: button.rect.midX, y: button.rect.midY))
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            record("ios_button_tap_dismisses_keyboard_and_activates", !field.isFirstResponder && field.value.isEmpty)
+        } else { record("ios_button_tap_dismisses_keyboard_and_activates", false) }
+        if let link = canvas.scene?.items.first(where: { $0.kind == "link" }) {
+            _ = field.becomeFirstResponder()
+            canvas.handlePageTap(at: CGPoint(x: link.rect.midX, y: link.rect.midY))
+            let navigated = await waitForPage("counter/index.html")
+            record("ios_link_tap_dismisses_keyboard_and_navigates", !field.isFirstResponder && navigated)
+        } else { record("ios_link_tap_dismisses_keyboard_and_navigates", false) }
+    }
     @MainActor private func runSelfTests() async {
         if CommandLine.arguments.contains("--html5test") { await runChecklistTests(); return }
         record("initial_document_runtime_no_error", runtimeState != "error", details: runtimeDiagnostics.joined(separator: "; "))
@@ -1035,6 +1076,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             do { try saveCapture("inline-layout.png"); record("inline_layout_gpu_capture", true) }
             catch { record("inline_layout_gpu_capture", false, details: error.localizedDescription) }
         } else { record("inline_layout_ready", false, details: runtimeDiagnostics.joined(separator: "; ")) }
+        await runKeyboardDismissalChecks()
         navigate("mantle://fixture/inputs/index.html")
         if await waitForPage("inputs/index.html") {
             record("ios_modern_input_metadata", Set(canvas.scene?.items.filter { $0.kind == "input" }.map { $0.inputType ?? "text" } ?? []) == Set(["email", "tel", "url", "search", "text"]))

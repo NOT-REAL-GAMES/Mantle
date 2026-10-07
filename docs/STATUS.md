@@ -3,6 +3,31 @@
 Date: 2026-10-07. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## iPhone keyboard dismissal
+
+Tapping noninteractive document space now ends editing, including the address
+field. The page recognizer leaves text-input taps/selection to the input's own
+recognizers. Button/link activation and native Back/Reload/Settings actions
+dismiss editing; pending marked text commits through the existing input path.
+The target is resolved before dismissal can change document geometry.
+
+Serial Xcode iOS **Debug and Release builds pass**, and the paired physical
+iPhone passes **113 fixture checks in each configuration**. Five new checks
+cover retained input focus, blank-space dismissal with composition commit,
+address dismissal, button dispatch and link navigation. These are native-dispatched
+checks; the user separately confirmed that real outside taps hide the keyboard
+and inside taps still work. The Release build was restored and opened to the
+form fixture. No simulator was started. Evidence is in
+`artifacts/ios-keyboard-dismissal/{builds.json,checks.json,debug,release}`.
+
+This Swift-only checkpoint preserves the existing Xcode signing/scheme changes.
+The tested apps also contain the pending seven-method ES5 Array continuation
+changes (15 targeted Rust tests pass); their exact diff and base are retained in
+`artifacts/ios-keyboard-dismissal/runtime-under-test.{patch,json}`. The broader
+ES5 changes and their portable/corpus verification remain a separate checkpoint.
+The keyboard source patch and clean-index reproduction proof are preserved in
+`artifacts/ios-keyboard-dismissal/{source.patch,source-reproduction.json}`.
+
 ## ES5 Test262 second checkpoint: 10,144 / 11,552
 
 The final full Release run of the same pinned, unchanged ES5/ES5.1 corpus records

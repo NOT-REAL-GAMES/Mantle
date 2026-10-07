@@ -125,7 +125,7 @@ private final class IOSPageAccessibilityElement: UIAccessibilityElement {
 /// The scroll document retains full-height input/accessibility geometry. Its
 /// painting surface is a fixed viewport sibling of UIScrollView, so UIKit never
 /// moves an old drawable independently of the document offset baked into it.
-final class IOSCanvas: UIView {
+final class IOSCanvas: UIView, UIGestureRecognizerDelegate {
     weak var browser: IOSBrowser?
     private(set) var scene: Scene?
     private var imageTiles: [String: [IOSImageTile]] = [:]
@@ -167,6 +167,7 @@ final class IOSCanvas: UIView {
         animationTarget.canvas = self
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped(_:)))
         tap.cancelsTouchesInView = false
+        tap.delegate = self
         addGestureRecognizer(tap)
         for name in [UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
@@ -408,8 +409,26 @@ final class IOSCanvas: UIView {
         }
     }
     @objc private func tapped(_ recognizer: UITapGestureRecognizer) {
-        guard recognizer.state == .ended, let item = hitItem(at: recognizer.location(in: self)) else { return }
-        if item.kind != "input" { browser?.activate(item) }
+        guard recognizer.state == .ended else { return }
+        handlePageTap(at: recognizer.location(in: self))
+    }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // Input taps and selection belong to the input's own recognizers. A
+        // parent tap must not compete with them or dismiss their keyboard.
+        var target = touch.view
+        while let view = target, view !== self {
+            if view is IOSGPUTextInput { return false }
+            target = view.superview
+        }
+        return true
+    }
+    func handlePageTap(at point: CGPoint) {
+        let item = hitItem(at: point)
+        if let item, item.kind == "input", item.disabled != true { return }
+        // Resolve the target before resigning: committing marked text can
+        // update layout. Blank document space must dismiss editing too.
+        if let item, item.disabled != true { browser?.activate(item) }
+        else { browser?.dismissKeyboard() }
     }
     @discardableResult
     fileprivate func activate(nodeID: UInt64) -> Bool {
