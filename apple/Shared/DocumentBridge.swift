@@ -146,9 +146,18 @@ struct FrameResult: Decodable {
 struct SpatialResult: Decodable { let ok: Bool?; let pendingLayout: Bool?; let error: String?; let weights: [Double]?; let value: [String: Double]? }
 
 let test262FixtureAddress = "mantle://fixture/test262/index.html"
+let test262PrimaryVariants = 80410
+private let test262BodySHA256 = "44305eb0831db37ab10e98ffef13d76dc7a84f6babacb9fe51317812ff6a3881"
 struct Test262Environment: Codable {
     let timeZone, locale, platform: String
     let secondsFromGMT: Int
+}
+struct Test262Profile: Codable { let fuel, activeMilliseconds, heapBytes: Int }
+struct Test262Deadline: Codable { let activeMilliseconds: Int; let cooperative: Bool }
+struct Test262DiagnosticMemory: Codable {
+    let retainedUIBytes, uiLimitBytes, sourceBufferBytes, peakSourceBufferBytes: UInt64
+    let sourceBufferLimitBytes, uiReasonLimitBytes: UInt64
+    let accounting: String
 }
 struct Test262Snapshot: Codable {
     let state: String
@@ -159,6 +168,41 @@ struct Test262Snapshot: Codable {
     let activeMicros: UInt64
     let reportDirectory, error, runId: String?
     let environment: Test262Environment?
+    let edition, testSources, resources: Int
+    let corpusCommit, testTreeSHA256, harnessTreeSHA256, specificationSHA256: String
+    let scopePolicy, scopePolicySHA256, headerSHA256, bodySHA256: String
+    let scope, harnessPolicy, negativePolicy, variantPolicy: String
+    let fullRun, freshRealms: Bool
+    let profile: Test262Profile
+    let caseDeadline: Test262Deadline
+    let peakHeapBytes, reportBytes, reportLimitBytes: UInt64
+    let diagnosticMemory: Test262DiagnosticMemory
+    var pinnedModernIdentity: Bool {
+        edition == 2025 && testSources == 42126 && resources == 242 && total == test262PrimaryVariants
+        && corpusCommit == "6a73fa8f114611269ce4442e8f19a31239cb3827"
+        && testTreeSHA256 == "ce3630bc2fb8d9fa50a11282760a8a444ef89532daa188777c15124401035b97"
+        && harnessTreeSHA256 == "0df9cdc58ec82f1d4d5d4aff5b608fbc0c592146537e8713d8379fca7ac20e14"
+        && specificationSHA256 == "6a28f9423133ed7b7c59a40baf620c2740f12f0bc9c251042f2a85b9cc5ed713"
+        && scopePolicy == "es2025-frozen-edition16-v1"
+        && scopePolicySHA256 == "ba5373cf9ab3ca26a5d560bfb25796a4dff957c76f7b10bd297e0936c68e31d2"
+        && headerSHA256 == "0728a033b0e806e4b2fdbd3e509cc863e23e98784354c6d622796f62b1ddbd11"
+        && (bodySHA256.isEmpty || bodySHA256 == test262BodySHA256)
+        && scope == "es2025" && harnessPolicy == "modern-separate-scripts-v2"
+        && negativePolicy == "modern-phase-and-intrinsic-identity-v2"
+        && variantPolicy == "strict-sloppy-raw-module-v1"
+        && freshRealms && profile.fuel == 10_000_000 && profile.activeMilliseconds == 2000
+        && profile.heapBytes == 16 * 1024 * 1024
+        && caseDeadline.activeMilliseconds == 6000 && caseDeadline.cooperative
+    }
+    var boundedDiagnostics: Bool {
+        reportLimitBytes == 128 * 1024 * 1024 && reportBytes <= reportLimitBytes
+        && diagnosticMemory.uiLimitBytes == 64 * 1024 * 1024
+        && diagnosticMemory.retainedUIBytes <= diagnosticMemory.uiLimitBytes
+        && diagnosticMemory.sourceBufferLimitBytes == 16 * 1024 * 1024
+        && diagnosticMemory.sourceBufferBytes <= diagnosticMemory.sourceBufferLimitBytes
+        && diagnosticMemory.peakSourceBufferBytes <= diagnosticMemory.sourceBufferLimitBytes
+        && diagnosticMemory.uiReasonLimitBytes == 256 && !diagnosticMemory.accounting.isEmpty
+    }
     var evidence: [String: Any] {
         guard let data = try? JSONEncoder().encode(self),
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
@@ -203,14 +247,15 @@ private struct NativeResourceResult: Decodable { let ok: Bool?; let error: Strin
         check("test262_native_session_ready", false, "Native snapshot unavailable")
         return nil
     }
-    let admitted = ready.state == "ready" && !ready.running && ready.total == 11552 && ready.completed == 0
-        && ready.pending == 11552 && ready.counts.values.allSatisfy { $0 == 0 }
-    check("test262_native_session_ready", admitted, "state=\(ready.state), total=\(ready.total), error=\(ready.error ?? "")")
+    let admitted = ready.state == "ready" && !ready.running && ready.pinnedModernIdentity && ready.boundedDiagnostics
+        && ready.completed == 0 && ready.pending == test262PrimaryVariants && !ready.fullRun
+        && ready.counts.values.allSatisfy { $0 == 0 }
+    check("test262_native_session_ready", admitted, "state=\(ready.state), edition=\(ready.edition), total=\(ready.total), sources=\(ready.testSources), identity=\(ready.pinnedModernIdentity), error=\(ready.error ?? "")")
     guard admitted else { return ready }
     let dispatched = activate("t262-run")
     check("test262_native_run_button", dispatched, "Run suite dispatched through the fixture button")
     guard dispatched else { return snapshot() }
-    let deadline = ProcessInfo.processInfo.systemUptime + 1190
+    let deadline = ProcessInfo.processInfo.systemUptime + 7190
     var latest = snapshot() ?? ready
     var sawProgress = false
     var lastPrinted = 0
@@ -235,7 +280,9 @@ private struct NativeResourceResult: Decodable { let ok: Bool?; let error: Strin
     }
     guard !shouldStop() else { return latest }
     check("test262_live_progress", sawProgress, "Observed intermediate completed cases from the live worker")
-    let completed = latest.state == "complete" && !latest.running && latest.completed == 11552 && latest.pending == 0
+    let completed = latest.state == "complete" && !latest.running && latest.completed == test262PrimaryVariants && latest.pending == 0
+        && latest.fullRun && latest.pinnedModernIdentity && latest.bodySHA256 == test262BodySHA256
+        && latest.boundedDiagnostics && latest.diagnosticMemory.sourceBufferBytes == 0
     check("test262_full_primary_suite_completed", completed,
           "state=\(latest.state), completed=\(latest.completed), pending=\(latest.pending), error=\(latest.error ?? "")")
     check("test262_case_counts_conserved", latest.counts.values.reduce(0, +) == latest.completed

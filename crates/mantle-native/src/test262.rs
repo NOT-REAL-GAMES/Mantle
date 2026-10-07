@@ -1,34 +1,77 @@
 //! Bundled diagnostic fixture. One background worker executes fresh JS realms;
 //! it never touches a document or exposes a guest native-call capability.
 use super::*;
-use rustscript_js::test262::{Test262Runner, classify_result};
-use sha2::{Digest, Sha256};
+use rustscript_js::test262_modern::{ModernTest262Runner, classify_result};
 use std::collections::BTreeMap;
 use std::fs::{File, create_dir_all};
-use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::PathBuf;
+use std::io::{BufWriter, Write};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 pub(super) const FIXTURE: &str = "mantle://fixture/test262/index.html";
-const COMMIT: &str = "7da91bceb9ce7613f87db47ddd1292a2dda58b42";
-const SUITE_SHA: &str = "68112b3f9e2bd04212b056daf66b92b6883bebc31873681be24561cd938f3ea9";
-const BODY_SHA: &str = "795c5d690f7d094cf89667682eadfe7d3672cfc071054dd239ace91881863625";
-const HARNESS_SHA: &str = "e2fe3c7da0f49b19f7b1ea4b1d0f1fed7014236dc146736f3c081397cc5388e6";
+#[path = "test262_package.rs"]
+mod package;
+use package::{
+    BODY_SHA, COMMIT, HARNESS_SHA, HEADER_SHA, MAX_SOURCE_BUFFERS, POLICY, POLICY_SHA, Package,
+    RESOURCES, SOURCES, SPEC_SHA, TEST_SHA, TOTAL, Variant,
+};
 // Serialize diagnostic workers (and latest-report writes) across windows and
 // navigation. Cancellation never joins a worker on the UI thread.
 static RUN_GATE: Mutex<()> = Mutex::new(());
-const TOTAL: usize = 11_552;
 const PAGE: usize = 10;
-const MAX_LINE: u64 = 2 * 1024 * 1024;
-const MAX_PACKAGE: u64 = 16 * 1024 * 1024;
 const MAX_REPORT: usize = 128 * 1024 * 1024;
+const MAX_UI_BYTES: usize = 64 * 1024 * 1024;
+const MAX_REASON_BYTES: usize = 256;
 
-#[derive(Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Category {
+    Pass,
+    Fail,
+    Unsupported,
+    Resource,
+    Timeout,
+    Harness,
+    Internal,
+    Verification,
+    Protocol,
+}
+impl Category {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Pass => "pass",
+            Self::Fail => "fail",
+            Self::Unsupported => "unsupported",
+            Self::Resource => "resource",
+            Self::Timeout => "timeout",
+            Self::Harness => "harness",
+            Self::Internal => "internal",
+            Self::Verification => "verification",
+            Self::Protocol => "protocol",
+        }
+    }
+    fn parse(name: &str) -> Result<Self, String> {
+        [
+            Self::Pass,
+            Self::Fail,
+            Self::Unsupported,
+            Self::Resource,
+            Self::Timeout,
+            Self::Harness,
+            Self::Internal,
+            Self::Verification,
+            Self::Protocol,
+        ]
+        .into_iter()
+        .find(|c| c.name() == name)
+        .ok_or_else(|| format!("Invalid Test262 verdict category: {name}"))
+    }
+}
 struct Row {
-    path: String,
-    category: String,
-    reason: String,
+    source: u32,
+    variant: Variant,
+    category: Category,
+    reason: Box<str>,
 }
 struct State {
     revision: u64,
@@ -37,7 +80,12 @@ struct State {
     mode: &'static str,
     counts: BTreeMap<String, usize>,
     rows: Vec<Row>,
-    nonpasses: Vec<usize>,
+    paths: Vec<Box<str>>,
+    nonpasses: Vec<u32>,
+    ui_payload_bytes: usize,
+    source_buffer_bytes: usize,
+    peak_source_buffer_bytes: usize,
+    report_bytes: usize,
     current: String,
     phase: String,
     active_micros: u64,
@@ -54,7 +102,12 @@ impl Default for State {
             mode: "ready",
             counts: BTreeMap::new(),
             rows: Vec::new(),
+            paths: Vec::new(),
             nonpasses: Vec::new(),
+            ui_payload_bytes: 0,
+            source_buffer_bytes: 0,
+            peak_source_buffer_bytes: 0,
+            report_bytes: 0,
             current: String::new(),
             phase: String::new(),
             active_micros: 0,
@@ -62,6 +115,81 @@ impl Default for State {
             error: String::new(),
             body_sha: String::new(),
         }
+    }
+}
+impl State {
+    fn ui_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + package::json_bytes(&self.environment)
+            + self.run_id.capacity()
+            + self.current.capacity()
+            + self.phase.capacity()
+            + self.error.capacity()
+            + self.body_sha.capacity()
+            + self
+                .counts
+                .keys()
+                .map(|key| 256 + key.capacity())
+                .sum::<usize>()
+            + self.ui_payload_bytes
+            + self.rows.capacity() * std::mem::size_of::<Row>()
+            + self.paths.capacity() * std::mem::size_of::<Box<str>>()
+            + self.nonpasses.capacity() * std::mem::size_of::<u32>()
+    }
+    fn reserve_ui(&mut self) -> Result<(), String> {
+        // Exact inventory reservations avoid capacity doubling near the final
+        // row. Paths are stored once per source, categories/variants are enums.
+        self.rows
+            .try_reserve_exact(TOTAL)
+            .map_err(|_| "Cannot reserve Test262 result rows")?;
+        self.paths
+            .try_reserve_exact(SOURCES)
+            .map_err(|_| "Cannot reserve Test262 source paths")?;
+        self.nonpasses
+            .try_reserve_exact(TOTAL)
+            .map_err(|_| "Cannot reserve Test262 nonpass index")?;
+        if self.ui_bytes() > MAX_UI_BYTES {
+            return Err("Test262 UI reservation exceeds 64 MiB".into());
+        }
+        Ok(())
+    }
+    fn add_source(&mut self, path: &str) -> Result<u32, String> {
+        if self.paths.len() >= SOURCES
+            || path.len() > 512
+            || self.ui_bytes().saturating_add(path.len()) > MAX_UI_BYTES
+        {
+            return Err("Test262 source path retention limit exceeded".into());
+        }
+        let index = self.paths.len() as u32;
+        self.paths.push(path.into());
+        self.ui_payload_bytes += path.len();
+        Ok(index)
+    }
+    fn admit_row(&self, row: &Row) -> Result<(), String> {
+        if self.rows.len() >= TOTAL
+            || row.source as usize >= self.paths.len()
+            || row.reason.len() > MAX_REASON_BYTES
+            || self.ui_bytes().saturating_add(row.reason.len()) > MAX_UI_BYTES
+        {
+            return Err("Test262 retained UI exceeds 64 MiB or its record limits".into());
+        }
+        Ok(())
+    }
+    fn push_row(&mut self, row: Row) {
+        *self.counts.entry(row.category.name().into()).or_default() += 1;
+        if row.category != Category::Pass {
+            self.nonpasses.push(self.rows.len() as u32);
+        }
+        self.ui_payload_bytes += row.reason.len();
+        self.rows.push(row);
+    }
+    fn source_buffers(&mut self, bytes: usize) -> Result<(), String> {
+        if bytes > MAX_SOURCE_BUFFERS {
+            return Err("Test262 source buffers exceed 16 MiB diagnostic limit".into());
+        }
+        self.source_buffer_bytes = bytes;
+        self.peak_source_buffer_bytes = self.peak_source_buffer_bytes.max(bytes);
+        Ok(())
     }
 }
 struct Control {
@@ -88,6 +216,15 @@ impl Control {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         change(&mut state);
         state.revision = state.revision.saturating_add(1);
+    }
+    fn try_update<T>(
+        &self,
+        change: impl FnOnce(&mut State) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        let value = change(&mut state)?;
+        state.revision = state.revision.saturating_add(1);
+        Ok(value)
     }
 }
 pub(super) struct Session {
@@ -286,7 +423,7 @@ impl Session {
                 format!("{:.2} seconds active test work · {:.2} MiB peak VM heap. Pending cases are untested.",
                     state.active_micros as f64 / 1e6, state.peak_heap as f64 / 1_048_576.0)
             } else {state.error.clone()}),
-            ("detail".into(), "Timeouts use a cooperative six-second active-work deadline. Full diagnostic evidence is saved to the latest native run report.".into()),
+            ("detail".into(), "Timeouts use a cooperative six-second active-work deadline. Displayed reasons are capped at 256 UTF-8 bytes; full evidence is saved to the latest native run report.".into()),
         ];
         for (category, title) in [
             ("pass", "Pass"),
@@ -331,15 +468,16 @@ impl Session {
         for i in 0..PAGE {
             let row = if start + i < total {
                 let index = if self.only_nonpasses {
-                    state.nonpasses[start + i]
+                    state.nonpasses[start + i] as usize
                 } else {
                     start + i
                 };
                 let row = &state.rows[index];
                 format!(
-                    "{} · {}\n{}",
-                    row.category.to_uppercase(),
-                    row.path,
+                    "{} · {}#{}\n{}",
+                    row.category.name().to_uppercase(),
+                    state.paths[row.source as usize],
+                    row.variant.name(),
                     row.reason
                 )
             } else {
@@ -365,77 +503,34 @@ impl Drop for Session {
 fn bounded(value: &str, max: usize) -> String {
     value.chars().take(max).collect()
 }
+fn row_reason(value: &str) -> Box<str> {
+    if value.len() <= MAX_REASON_BYTES {
+        return value.into();
+    }
+    let mut end = MAX_REASON_BYTES - 3;
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &value[..end]).into_boxed_str()
+}
 fn snapshot(state: &State, running: bool, reports: Option<&PathBuf>) -> Json {
     json!({"state":state.mode,"running":running,"completed":state.rows.len(),"total":TOTAL,
         "pending":TOTAL-state.rows.len(),"runId":state.run_id,"environment":state.environment,"counts":state.counts,"current":state.current,"phase":state.phase,
         "activeMicros":state.active_micros,"peakHeapBytes":state.peak_heap,"error":state.error,
-        "reportDirectory":reports,"corpusCommit":COMMIT,"suiteSHA256":SUITE_SHA,"bodySHA256":state.body_sha,
+        "reportDirectory":reports,"edition":2025,"testSources":SOURCES,"resources":RESOURCES,
+        "corpusCommit":COMMIT,"testTreeSHA256":TEST_SHA,"harnessTreeSHA256":HARNESS_SHA,
+        "specificationSHA256":SPEC_SHA,"scopePolicy":POLICY,"scopePolicySHA256":POLICY_SHA,
+        "headerSHA256":HEADER_SHA,"bodySHA256":state.body_sha,
+        "reportBytes":state.report_bytes,"reportLimitBytes":MAX_REPORT,
+        "diagnosticMemory":{"retainedUIBytes":state.ui_bytes(),"uiLimitBytes":MAX_UI_BYTES,
+            "sourceBufferBytes":state.source_buffer_bytes,"peakSourceBufferBytes":state.peak_source_buffer_bytes,
+            "sourceBufferLimitBytes":MAX_SOURCE_BUFFERS,"uiReasonLimitBytes":MAX_REASON_BYTES,
+            "accounting":"Host source/index/JSON buffers are conservative estimates, separate from VM heap; display reasons may truncate, disk evidence does not."},
         "fullRun":state.mode=="complete" && state.rows.len()==TOTAL,
         "profile":{"fuel":10_000_000,"activeMilliseconds":2000,"heapBytes":16*1024*1024},
         "caseDeadline":{"activeMilliseconds":6000,"cooperative":true},"freshRealms":true,
-        "harnessPolicy":"legacy-exact-concatenation-with-independent-preflight-v1",
-        "negativePolicy":"phase-and-intrinsic-identity-v1","unmarkedMode":"non_strict","scope":"primary"})
-}
-fn line(reader: &mut BufReader<File>) -> Result<Option<Json>, String> {
-    let mut bytes = Vec::new();
-    let n = reader
-        .by_ref()
-        .take(MAX_LINE + 1)
-        .read_until(b'\n', &mut bytes)
-        .map_err(|e| e.to_string())?;
-    if n == 0 {
-        return Ok(None);
-    }
-    if n as u64 > MAX_LINE || bytes.last() != Some(&b'\n') {
-        return Err("Test262 package line is incomplete or too large".into());
-    }
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|e| format!("Invalid Test262 package JSON: {e}"))
-}
-fn open_package(path: &PathBuf, control: &Control) -> Result<(BufReader<File>, Json), String> {
-    let file = File::open(path).map_err(|e| format!("Test262 package unavailable: {e}"))?;
-    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_PACKAGE {
-        return Err("Test262 package exceeds 16 MiB".into());
-    }
-    let mut reader = BufReader::new(file);
-    let header = line(&mut reader)?.ok_or("Test262 package is empty")?;
-    if header["format"] != "mantle-test262-es5-v1"
-        || header["commit"] != COMMIT
-        || header["suiteSHA256"] != SUITE_SHA
-        || header["variants"] != TOTAL
-        || header["scope"] != "primary"
-        || header["unmarkedMode"] != "non_strict"
-        || header["bodySHA256"] != BODY_SHA
-        || header["harness"].as_str().is_none_or(|s| {
-            s.len() > 1024 * 1024 || format!("{:x}", Sha256::digest(s.as_bytes())) != HARNESS_SHA
-        })
-    {
-        return Err(
-            "Test262 package provenance or harness does not match the pinned ES5 suite".into(),
-        );
-    }
-    let start = reader.stream_position().map_err(|e| e.to_string())?;
-    let mut hash = Sha256::new();
-    let mut bytes = [0u8; 32768];
-    loop {
-        if !control.allowed() {
-            return Err("Run cancelled while validating package".into());
-        }
-        let n = reader.read(&mut bytes).map_err(|e| e.to_string())?;
-        if n == 0 {
-            break;
-        }
-        hash.update(&bytes[..n]);
-    }
-    let actual = format!("{:x}", hash.finalize());
-    if header["bodySHA256"] != actual {
-        return Err("Test262 package checksum mismatch".into());
-    }
-    reader
-        .seek(SeekFrom::Start(start))
-        .map_err(|e| e.to_string())?;
-    Ok((reader, header))
+        "harnessPolicy":"modern-separate-scripts-v2",
+        "negativePolicy":"modern-phase-and-intrinsic-identity-v2","variantPolicy":"strict-sloppy-raw-module-v1","scope":"es2025"})
 }
 fn save_summary(control: &Control, directory: &PathBuf) -> Result<(), String> {
     let state = control.state.lock().unwrap_or_else(|p| p.into_inner());
@@ -453,7 +548,7 @@ fn save_summary(control: &Control, directory: &PathBuf) -> Result<(), String> {
     .map_err(|e| e.to_string())?;
     std::fs::rename(temp, directory.join("summary.json")).map_err(|e| e.to_string())
 }
-fn run_suite(control: &Control, package: &PathBuf, directory: &PathBuf) -> Result<(), String> {
+fn run_suite(control: &Control, package: &Path, directory: &PathBuf) -> Result<(), String> {
     // One active native test worker avoids overlap after navigation/reload and
     // keeps the latest report coherent when multiple windows open the fixture.
     let _guard = loop {
@@ -485,6 +580,7 @@ fn run_suite(control: &Control, package: &PathBuf, directory: &PathBuf) -> Resul
         run_suite_inner(control, package, directory)
     }))
     .unwrap_or_else(|_| Err("Native Test262 worker panicked; run incomplete.".into()));
+    control.update(|state| state.source_buffer_bytes = 0);
     if control.cancelled.load(Ordering::Acquire) {
         control.update(|state| {
             state.mode = "cancelled";
@@ -502,162 +598,167 @@ fn run_suite(control: &Control, package: &PathBuf, directory: &PathBuf) -> Resul
     }
     result.and(saved)
 }
-fn run_suite_inner(
-    control: &Control,
-    package: &PathBuf,
-    directory: &PathBuf,
-) -> Result<(), String> {
-    create_dir_all(directory)
-        .map_err(|e| format!("Cannot create Test262 report directory: {e}"))?;
-    let (mut reader, header) = open_package(package, control)?;
-    control
-        .update(|state| state.body_sha = header["bodySHA256"].as_str().unwrap_or_default().into());
-    let harness = header["harness"].as_str().expect("validated header");
+fn run_suite_inner(control: &Control, path: &Path, directory: &PathBuf) -> Result<(), String> {
+    let mut package = Package::open(path, &mut || control.allowed())?;
+    control.try_update(|state| {
+        state.body_sha = BODY_SHA.into();
+        state.source_buffers(package.peak_buffers)?;
+        state.reserve_ui()
+    })?;
     let mut output =
         BufWriter::new(File::create(directory.join("results.jsonl")).map_err(|e| e.to_string())?);
+    let run_id = control
+        .state
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .run_id
+        .clone();
     let mut report_bytes = 0usize;
-    let mut previous = String::new();
-    for index in 0..TOTAL {
-        if !control.allowed() {
-            break;
-        }
-        let case = line(&mut reader)?.ok_or("Test262 package ended before all cases were read")?;
-        let path = case["path"].as_str().ok_or("Test262 case has no path")?;
-        let strict = case["strict"]
-            .as_bool()
-            .ok_or("Test262 case has no strictness")?;
-        let source = case["test"].as_str().ok_or("Test262 case has no source")?;
-        if path.is_empty()
-            || path.len() > 512
-            || path <= previous.as_str()
-            || source.len() > 1024 * 1024
-            || case
-                .get("negative")
-                .is_some_and(|v| v.as_str().is_none_or(|s| s.len() > 256))
-        {
-            return Err("Test262 case metadata, ordering or source length is invalid".into());
-        }
-        previous = path.into();
-        let id = format!("{path}#{}", if strict { "strict" } else { "non_strict" });
-        let prefix = if strict {
-            "\"use strict\";\nvar strict_mode = true;\n"
-        } else {
-            "var strict_mode = false; \n"
-        };
-        let harness_source = format!("{prefix}{harness}");
-        let request = json!({"url":format!("test262://{COMMIT}/{path}"),"source":format!("{harness_source}{source}\n"),
-            "testStartLine":harness_source.split('\n').count(),"harnessSource":harness_source,"strict":strict});
-        control.update(|state| {
-            state.current = id.clone();
-            state.phase = "compile".into();
-        });
-        let mut runner =
-            Test262Runner::start(&serde_json::to_vec(&request).map_err(|e| e.to_string())?)
-                .map_err(|e| format!("Test262 request rejected: {e}"))?;
-        let mut evidence = None;
-        let mut phase = "";
-        while control.allowed() {
-            if runner.phase() != phase {
-                phase = runner.phase();
-                control.update(|state| state.phase = phase.into());
+    'sources: while let Some(case) = package.next_test(&mut || control.allowed())? {
+        let source_index = control.try_update(|state| {
+            state.source_buffers(package.peak_buffers)?;
+            state.add_source(case.path())
+        })?;
+        for &variant in &case.variants {
+            if !control.allowed() {
+                break 'sources;
             }
-            let outcome = runner.step();
-            if runner.active_time() > Duration::from_secs(6) {
-                let mut timeout = runner.progress_statistics();
-                timeout["status"] = json!("error");
-                timeout["phase"] = json!(runner.phase());
-                timeout["category"] = json!("timeout");
-                timeout["message"] = json!("Cooperative active-work case deadline exceeded");
-                if let Some(outcome) = outcome {
-                    for key in ["statistics", "harnessStatistics"] {
-                        if let Some(value) = outcome.get(key) {
-                            timeout[key] = value.clone();
-                        }
-                    }
-                    timeout["terminalOutcome"] = outcome;
+            let id = format!("{}#{}", case.path(), variant.name());
+            let request = case.request(variant, &package.header)?;
+            let encoded = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
+            // Account native request serialization, the transient JSON parse,
+            // and the retained modern runner source copies independently of VM
+            // bytecode/heap accounting. The compiler's own memory is separate.
+            let buffers = package.retained_bytes()
+                + case.bytes
+                + package::json_bytes(&request) * 2
+                + encoded.capacity() * 2;
+            control.try_update(|state| {
+                state.source_buffers(buffers)?;
+                state.current = id.clone();
+                state.phase = "test_compile".into();
+                Ok(())
+            })?;
+            let mut runner = ModernTest262Runner::start(&encoded)
+                .map_err(|e| format!("Modern Test262 request rejected: {e}"))?;
+            drop(encoded);
+            drop(request);
+            let mut evidence = None;
+            let mut phase = "";
+            while control.allowed() {
+                if runner.phase() != phase {
+                    phase = runner.phase();
+                    control.update(|state| state.phase = phase.into());
                 }
-                evidence = Some(timeout);
-                break;
+                let outcome = runner.step();
+                if runner.active_time() > Duration::from_secs(6) {
+                    let mut timeout = runner.progress_statistics();
+                    timeout["status"] = json!("error");
+                    timeout["phase"] = json!(runner.phase());
+                    timeout["category"] = json!("timeout");
+                    timeout["message"] = json!("Cooperative active-work case deadline exceeded");
+                    if let Some(outcome) = outcome {
+                        if let Some(stats) = outcome.get("statistics") {
+                            timeout["statistics"] = stats.clone();
+                        }
+                        timeout["terminalOutcome"] = outcome;
+                    }
+                    evidence = Some(timeout);
+                    break;
+                }
+                if outcome.is_some() {
+                    evidence = outcome;
+                    break;
+                }
             }
-            if let Some(outcome) = outcome {
-                evidence = Some(outcome);
-                break;
+            let Some(evidence) = evidence else {
+                break 'sources;
+            };
+            let verdict = if evidence["category"] == "timeout" {
+                json!({"category":"timeout","reason":evidence["message"]})
+            } else {
+                classify_result(case.metadata(), &evidence)
+            };
+            let category = Category::parse(
+                verdict["category"]
+                    .as_str()
+                    .ok_or("Missing modern verdict category")?,
+            )?;
+            let reason = verdict["reason"].as_str().unwrap_or("");
+            let full_reason = format!("{reason} {}", evidence["message"].as_str().unwrap_or(""));
+            let row = Row {
+                source: source_index,
+                variant,
+                category,
+                reason: row_reason(&full_reason),
+            };
+            control.try_update(|state| state.admit_row(&row))?;
+            let active = runner.active_time().as_micros().min(u64::MAX as u128) as u64;
+            let uses_thread_cpu_time = runner.uses_thread_cpu_time();
+            drop(runner);
+            let peak = evidence["statistics"]["peakHeapBytes"]
+                .as_u64()
+                .unwrap_or(0);
+            let mut report = json!({"id":id,"path":case.path(),"variant":variant.name(),"sourceSHA256":case.source_sha(),
+                "category":category.name(),"reason":reason,"evidence":evidence,"activeMicros":active,
+                "usesThreadCPUTime":uses_thread_cpu_time,"runId":run_id,
+                "uiReasonTruncated":full_reason.len()>MAX_REASON_BYTES});
+            if let Some(negative) = case.metadata().get("negative") {
+                report["negative"] = negative.clone();
             }
-        }
-        let Some(evidence) = evidence else {
-            break;
-        };
-        let verdict = if evidence["category"] == "timeout" {
-            json!({"category":"timeout","reason":evidence["message"]})
-        } else {
-            classify_result(&case, &evidence)
-        };
-        let category = verdict["category"]
-            .as_str()
-            .ok_or("invalid Test262 verdict")?;
-        let reason = verdict["reason"].as_str().unwrap_or("");
-        let active = runner.active_time().as_micros().min(u64::MAX as u128) as u64;
-        let peak = evidence["statistics"]["peakHeapBytes"]
-            .as_u64()
-            .unwrap_or(0)
-            .max(
-                evidence["harnessStatistics"]["peakHeapBytes"]
-                    .as_u64()
-                    .unwrap_or(0),
-            );
-        let mut report = json!({"id":id,"path":path,"strict":strict,
-            "category":category,"reason":reason,"evidence":evidence,"activeMicros":active,
-            "usesThreadCPUTime":runner.uses_thread_cpu_time()});
-        if let Some(negative) = case.get("negative") {
-            report["negative"] = negative.clone();
-        }
-        report["runId"] = json!(
-            control
-                .state
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .run_id
-        );
-        let bytes = serde_json::to_vec(&report).map_err(|e| e.to_string())?;
-        report_bytes = report_bytes.saturating_add(bytes.len() + 1);
-        if report_bytes > MAX_REPORT {
-            return Err("Test262 evidence exceeded the 128 MiB report limit".into());
-        }
-        output
-            .write_all(&bytes)
-            .and_then(|_| output.write_all(b"\n"))
-            .map_err(|e| e.to_string())?;
-        control.update(|state| {
-            *state.counts.entry(category.into()).or_default() += 1;
-            if category != "pass" {
-                state.nonpasses.push(state.rows.len());
+            let bytes = serde_json::to_vec(&report).map_err(|e| e.to_string())?;
+            control.try_update(|state| {
+                state.source_buffers(
+                    package.retained_bytes()
+                        + case.bytes
+                        + package::json_bytes(&report)
+                        + bytes.capacity(),
+                )
+            })?;
+            let next_bytes = report_bytes.saturating_add(bytes.len() + 1);
+            if next_bytes > MAX_REPORT {
+                return Err("Test262 evidence exceeded the 128 MiB report limit".into());
             }
-            state.rows.push(Row {
-                path: id,
-                category: category.into(),
-                reason: bounded(
-                    &format!("{reason} {}", evidence["message"].as_str().unwrap_or("")),
-                    256,
-                ),
-            });
-            state.active_micros = state.active_micros.saturating_add(active);
-            state.peak_heap = state.peak_heap.max(peak);
-            state.phase = "completed".into();
-        });
-        if (index + 1) % 100 == 0 {
-            output.flush().map_err(|e| e.to_string())?;
-            save_summary(control, directory)?;
+            output
+                .write_all(&bytes)
+                .and_then(|_| output.write_all(b"\n"))
+                .map_err(|e| e.to_string())?;
+            report_bytes = next_bytes;
+            let completed = control.try_update(|state| {
+                state.push_row(row);
+                state.report_bytes = report_bytes;
+                state.active_micros = state.active_micros.saturating_add(active);
+                state.peak_heap = state.peak_heap.max(peak);
+                state.phase = "completed".into();
+                state.source_buffers(package.retained_bytes() + case.bytes)?;
+                Ok(state.rows.len())
+            })?;
+            drop(bytes);
+            drop(report);
+            if completed.is_multiple_of(100) {
+                output.flush().map_err(|e| e.to_string())?;
+                save_summary(control, directory)?;
+            }
         }
     }
     output.flush().map_err(|e| e.to_string())?;
     if !control.cancelled.load(Ordering::Acquire) {
-        if line(&mut reader)?.is_some() {
-            return Err("Test262 package has extra cases".into());
-        }
-        control.update(|state| {
+        control.update(|state| state.phase = "Verifying final resources and package EOF".into());
+        package.finish(&mut || control.allowed())?;
+        control.try_update(|state| {
+            if state.rows.len() != TOTAL
+                || state.paths.len() != SOURCES
+                || state.counts.values().sum::<usize>() != TOTAL
+            {
+                return Err(
+                    "Test262 completed variant/source counts do not match the pinned inventory"
+                        .into(),
+                );
+            }
             state.mode = "complete";
             state.phase = "All selected cases completed".into();
-        });
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -708,17 +809,22 @@ mod tests {
         let mut session = Session::new();
         session.control.update(|state| {
             state.mode = "cancelled";
+            state.reserve_ui().unwrap();
             for index in 0..12 {
-                let category = if index == 1 { "resource" } else { "pass" };
-                *state.counts.entry(category.into()).or_default() += 1;
-                if category != "pass" {
-                    state.nonpasses.push(index);
-                }
-                state.rows.push(Row {
-                    path: format!("case-{index}"),
-                    category: category.into(),
+                let category = if index == 1 {
+                    Category::Resource
+                } else {
+                    Category::Pass
+                };
+                let source = state.add_source(&format!("case-{index}")).unwrap();
+                let row = Row {
+                    source,
+                    variant: Variant::Sloppy,
+                    category,
                     reason: "evidence".into(),
-                });
+                };
+                state.admit_row(&row).unwrap();
+                state.push_row(row);
             }
         });
         let mut document = document();
@@ -736,6 +842,64 @@ mod tests {
         assert_eq!(text(&document, "t262-page"), "Results 1–1 of 1");
         assert!(text(&document, "t262-row-0").contains("RESOURCE · case-1"));
         assert_eq!(text(&document, "t262-row-1"), "");
+    }
+
+    #[test]
+    fn compact_ui_retains_every_variant_under_an_explicit_byte_cap() {
+        let mut state = State::default();
+        state.reserve_ui().unwrap();
+        let path = "p".repeat(512);
+        for _ in 0..SOURCES {
+            state.add_source(&path).unwrap();
+        }
+        for index in 0..TOTAL {
+            let row = Row {
+                source: (index % SOURCES) as u32,
+                variant: Variant::Strict,
+                category: Category::Unsupported,
+                reason: "x".repeat(MAX_REASON_BYTES).into_boxed_str(),
+            };
+            state.admit_row(&row).unwrap();
+            state.push_row(row);
+        }
+        assert_eq!(state.rows.len(), TOTAL);
+        assert_eq!(state.paths.len(), SOURCES);
+        assert_eq!(state.nonpasses.len(), TOTAL);
+        assert_eq!(state.counts["unsupported"], TOTAL);
+        assert!(state.ui_bytes() < MAX_UI_BYTES);
+        assert!(state.add_source("extra").is_err());
+        let row = Row {
+            source: 0,
+            variant: Variant::Raw,
+            category: Category::Pass,
+            reason: "".into(),
+        };
+        assert!(state.admit_row(&row).is_err());
+        state.mode = "blocked";
+        assert_eq!(snapshot(&state, false, None)["fullRun"], false);
+    }
+
+    #[test]
+    fn ui_reason_truncation_is_utf8_safe_and_does_not_modify_full_evidence() {
+        let full = "語".repeat(200);
+        let original = full.clone();
+        let abbreviated = row_reason(&full);
+        assert!(abbreviated.len() <= MAX_REASON_BYTES);
+        assert!(abbreviated.ends_with('…'));
+        assert_eq!(full, original);
+        assert_eq!(&*row_reason("short"), "short");
+        let snapshot = Session::new().snapshot();
+        assert_eq!(snapshot["edition"], 2025);
+        assert_eq!(snapshot["total"], TOTAL);
+        assert_eq!(snapshot["testSources"], SOURCES);
+        assert_eq!(snapshot["resources"], RESOURCES);
+        assert_eq!(snapshot["bodySHA256"], "");
+        assert_eq!(snapshot["headerSHA256"], HEADER_SHA);
+        assert_eq!(
+            snapshot["diagnosticMemory"]["sourceBufferLimitBytes"],
+            MAX_SOURCE_BUFFERS
+        );
+        assert_eq!(snapshot["diagnosticMemory"]["uiLimitBytes"], MAX_UI_BYTES);
     }
 
     #[test]
@@ -782,35 +946,28 @@ mod tests {
     }
 
     #[test]
-    fn package_rejects_malformed_and_unpinned_data() {
+    fn package_rejects_uncompressed_and_oversized_data() {
         let directory = Temporary::new();
         let path = directory.0.join("package.jsonl");
         let session = Session::new();
         std::fs::write(&path, b"{}\n").unwrap();
         assert!(
-            open_package(&path, &session.control)
+            Package::open(&path, &mut || session.control.allowed())
                 .err()
                 .unwrap()
-                .contains("provenance")
+                .contains("gzip")
         );
         std::fs::write(&path, b"{}").unwrap();
         assert!(
-            open_package(&path, &session.control)
+            Package::open(&path, &mut || session.control.allowed())
                 .err()
                 .unwrap()
-                .contains("incomplete")
-        );
-        std::fs::write(&path, vec![b' '; MAX_LINE as usize + 1]).unwrap();
-        assert!(
-            open_package(&path, &session.control)
-                .err()
-                .unwrap()
-                .contains("too large")
+                .contains("gzip")
         );
         let file = File::create(&path).unwrap();
-        file.set_len(MAX_PACKAGE + 1).unwrap();
+        file.set_len(package::MAX_COMPRESSED + 1).unwrap();
         assert!(
-            open_package(&path, &session.control)
+            Package::open(&path, &mut || session.control.allowed())
                 .err()
                 .unwrap()
                 .contains("16 MiB")

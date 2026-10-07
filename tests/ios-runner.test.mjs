@@ -1,7 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { parseArguments, selfTestArguments, reportWaitTimeout, validateReport, validateTest262Summary } from '../scripts/check-ios.mjs';
-import { manifest } from '../tools/test262/corpus.mjs';
+import { manifest } from '../tools/test262-es2025/corpus.mjs';
+const nativePackage = JSON.parse(readFileSync(new URL('../tools/test262-es2025/native-package.json', import.meta.url), 'utf8'));
 
 const device = '00008130-0012345678901234';
 
@@ -50,7 +52,7 @@ test('live Test262 forwards its explicit mode and extends only its report deadli
     const options = parseArguments([...destination, '--test262', '--configuration', 'Release', '--skip-build']);
     assert.deepEqual(selfTestArguments(options, 'suite-run'), ['--self-test', '--self-test-run-id', 'suite-run', '--test262']);
     assert.equal(options.test262, true);
-    assert.equal(reportWaitTimeout(options), 1_230_000);
+    assert.equal(reportWaitTimeout(options), 7_230_000);
   }
   assert.equal(reportWaitTimeout({}), 120_000);
   assert.equal(reportWaitTimeout({ html5test: true }), 150_000);
@@ -71,8 +73,8 @@ function test262Report() {
     'test262_final_gpu_capture', 'test262_filter_button', 'test262_pagination_buttons'];
   return { platform: 'iOS', simulator: false, runID: 'fresh', passed: true,
     tests: names.map(name => ({ name, passed: true })),
-    test262: { state: 'complete', running: false, completed: 11552, total: 11552, pending: 0,
-      counts: { pass: 10000, fail: 1400, unsupported: 100, resource: 20, timeout: 10, harness: 20, internal: 1, verification: 1, protocol: 0 },
+    test262: { ...modernProvenance(), state: 'complete', running: false, completed: 80410, total: 80410, pending: 0,
+      counts: { pass: 70000, fail: 9300, unsupported: 1000, resource: 50, timeout: 20, harness: 38, internal: 1, verification: 1, protocol: 0 },
       runId: 'native-fresh-run', environment: { timeZone: 'Atlantic/Reykjavik', secondsFromGMT: 0, locale: 'en_IS', platform: 'iOS' } } };
 }
 
@@ -90,24 +92,35 @@ test('live Test262 rejects partial, active, malformed or unaccounted execution r
     snapshot => { snapshot.counts.pass = -1; }, snapshot => { snapshot.counts.fake = 0; },
     snapshot => { snapshot.counts.pass = 9999.5; }, snapshot => { snapshot.counts = []; }]) {
     const report = test262Report(); change(report.test262);
-    assert.throws(() => validateReport(report, test262Context), /complete all 11552/);
+    assert.throws(() => validateReport(report, test262Context), /complete all 80410/);
   }
 });
 
-function test262Summary(snapshot) {
-  return { ...structuredClone(snapshot), fullRun: true, freshRealms: true,
-    corpusCommit: manifest.commit, suiteSHA256: manifest.suiteSHA256, bodySHA256: 'a'.repeat(64),
-    scope: 'primary', unmarkedMode: 'non_strict',
-    harnessPolicy: 'legacy-exact-concatenation-with-independent-preflight-v1',
-    negativePolicy: 'phase-and-intrinsic-identity-v1',
+function modernProvenance() {
+  return { fullRun: true, freshRealms: true, edition: 2025, testSources: 42126, resources: 242,
+    corpusCommit: manifest.commit, testTreeSHA256: manifest.test.sha256, harnessTreeSHA256: manifest.harness.sha256,
+    specificationSHA256: manifest.specification.sha256, headerSHA256: nativePackage.headerSHA256,
+    bodySHA256: nativePackage.bodySHA256, scopePolicySHA256: nativePackage.scopePolicySHA256,
+    scope: 'es2025', scopePolicy: 'es2025-frozen-edition16-v1', variantPolicy: 'strict-sloppy-raw-module-v1',
+    harnessPolicy: 'modern-separate-scripts-v2', negativePolicy: 'modern-phase-and-intrinsic-identity-v2',
     profile: { fuel: 10_000_000, activeMilliseconds: 2000, heapBytes: 16 * 1024 * 1024 },
-    caseDeadline: { activeMilliseconds: 6000, cooperative: true } };
+    caseDeadline: { activeMilliseconds: 6000, cooperative: true }, reportBytes: 20000, reportLimitBytes: 128 * 1024 * 1024,
+    diagnosticMemory: { retainedUIBytes: 2 * 1024 * 1024, uiLimitBytes: 64 * 1024 * 1024,
+      sourceBufferBytes: 0, peakSourceBufferBytes: 1024 * 1024, sourceBufferLimitBytes: 16 * 1024 * 1024,
+      uiReasonLimitBytes: 256, accounting: 'Separate bounded diagnostic buffers' } };
 }
+function test262Summary(snapshot) { return structuredClone(snapshot); }
 
 test('live Test262 raw summary preserves pin, production limits, environment and run identity', () => {
   const snapshot = test262Report().test262;
   assert.doesNotThrow(() => validateTest262Summary(test262Summary(snapshot), snapshot));
   for (const change of [summary => { summary.corpusCommit = 'old'; }, summary => { summary.bodySHA256 = ''; },
+    summary => { summary.bodySHA256 = 'a'.repeat(64); }, summary => { summary.headerSHA256 = 'a'.repeat(64); },
+    summary => { summary.scopePolicySHA256 = 'a'.repeat(64); }, summary => { summary.testTreeSHA256 = 'a'.repeat(64); },
+    summary => { summary.harnessTreeSHA256 = 'a'.repeat(64); }, summary => { summary.specificationSHA256 = 'a'.repeat(64); },
+    summary => { summary.edition = 5; }, summary => { summary.testSources--; }, summary => { summary.resources--; },
+    summary => { summary.harnessPolicy = 'legacy-exact-concatenation-with-independent-preflight-v1'; },
+    summary => { summary.negativePolicy = 'phase-and-intrinsic-identity-v1'; }, summary => { summary.variantPolicy = 'sloppy-only'; },
     summary => { summary.fullRun = false; }, summary => { summary.freshRealms = false; },
     summary => { summary.profile.fuel++; }, summary => { summary.profile.heapBytes *= 2; },
     summary => { summary.caseDeadline.cooperative = false; }, summary => { summary.scope = 'sample'; },
@@ -118,4 +131,25 @@ test('live Test262 raw summary preserves pin, production limits, environment and
   }
   const mismatch = test262Summary(snapshot); mismatch.counts.pass--; mismatch.counts.fail++;
   assert.throws(() => validateTest262Summary(mismatch, snapshot), /counts differ/);
+});
+
+test('live Test262 rejects historical snapshots and unbounded diagnostic evidence', () => {
+  for (const change of [snapshot => { snapshot.edition = 5; }, snapshot => { snapshot.scope = 'primary'; },
+    snapshot => { delete snapshot.headerSHA256; }, snapshot => { delete snapshot.diagnosticMemory; },
+    snapshot => { snapshot.reportBytes = snapshot.reportLimitBytes + 1; }, snapshot => { snapshot.reportLimitBytes *= 2; },
+    snapshot => { snapshot.diagnosticMemory.retainedUIBytes = 64 * 1024 * 1024 + 1; },
+    snapshot => { snapshot.diagnosticMemory.uiLimitBytes *= 2; }, snapshot => { snapshot.diagnosticMemory.sourceBufferBytes = 1; },
+    snapshot => { snapshot.diagnosticMemory.peakSourceBufferBytes = 16 * 1024 * 1024 + 1; },
+    snapshot => { snapshot.diagnosticMemory.sourceBufferLimitBytes *= 2; },
+    snapshot => { snapshot.diagnosticMemory.uiReasonLimitBytes++; },
+    snapshot => { snapshot.diagnosticMemory.retainedUIBytes = -1; }]) {
+    const report = test262Report(); change(report.test262);
+    assert.throws(() => validateReport(report, test262Context), /pinned full suite/);
+    const snapshot = test262Report().test262;
+    const summary = test262Summary(snapshot); change(summary);
+    assert.throws(() => validateTest262Summary(summary, snapshot), /pinned full suite/);
+  }
+  const old = test262Report(); old.test262.total = old.test262.completed = 11552;
+  old.test262.counts = { pass: 11552 };
+  assert.throws(() => validateReport(old, test262Context), /complete all 80410/);
 });

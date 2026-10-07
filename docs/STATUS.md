@@ -3,7 +3,93 @@
 Date: 2026-10-07. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
-## Current target: ES2025
+## Live ES2025 continuation
+
+The live fixture now selects the pinned **80,410 ES2025 variants / 42,126
+sources / 242 resources**, using the shared modern runner. Native loading is in
+Rust: three bounded gzip passes authenticate all bytes, validate all metadata
+and resources, then execute with per-record hashes and final CRC/EOF checks.
+The app bundles the **7,894,948-byte gzip** and upstream license; it does not
+retain the **110,140,397-byte** inflated corpus. Builds fully verify and reuse
+the compressed cache. The prior ES5 package is removed from generated bundles.
+
+Results retain all selected cases, fresh realms, source/variant identity,
+separate harness scripts and explicit unsupported outcomes. The UI has a 64 MiB
+retention cap and 256-byte displayed reasons; source/index/request buffers have
+a separate conservative 16 MiB cap, and complete disk evidence has a 128 MiB cap.
+These host diagnostic limits are separate from the unchanged global VM profile
+(10 million units, two seconds active work, 16 MiB accounted heap) and six-second
+cooperative active-work per-case deadline. Native full-suite automation has its
+own two-hour deadline; it cannot report a partial run as complete.
+
+All thirteen Annex B String HTML methods now implement yielding intrinsic
+CreateHTML, preserving UTF-16 and receiver-before-attribute coercion. The
+unchanged focused modern family contains **164 variants: 138 pass, 26
+unsupported, zero failures**. Those 26 require missing `Reflect.construct`.
+The broader Annex B String selection has **222 variants: 158 pass, 22 fail,
+42 unsupported**; its failures are in other methods. The same 200-case smoke
+used at the previous checkpoint improves from **74 to 128 passes**, with **22
+failures / 50 unsupported**. These are overlapping subsets, not a full score.
+
+Current evidence is under `artifacts/test262-es2025/live-modern/`. Portable checks
+pass **629 Rust tests / 677 Node tests**, formatting, Clippy, the WASM build and
+standalone native diagnostic probe. A separate actual-pin native test validates
+all 42,126 sources, 80,410 variant plans and 242 resources through complete EOF.
+All five Apple builds pass: command-line macOS plus Xcode macOS/iOS Debug and
+Release, serially with one compiler job. The paired physical iPhone passes
+**113 ordinary checks and 15 live HTML5test checks in each configuration**;
+both macOS configurations pass **194 ordinary assertions plus native button
+dispatch and 15 HTML5test checks**. This is automated evidence, not a new manual
+touch/keyboard acceptance claim. No simulator was started; pre-existing Xcode
+project/scheme edits retain their original hashes.
+
+Release logical bundles are **18,584,353 bytes CLI / 21,381,600 bytes Xcode Mac /
+21,215,207 bytes iPhone**, including the modern gzip and license. All remain
+below 64 MiB and contain no stale legacy package. Updated offscreen Metal
+measurements pass all eight targets: median launch-to-first-submission **224.95
+ms** (previous 232.85 ms), blank/counter physical footprint **35.25 / 40.63 MiB**,
+and 30-second idle CPU **0.217% / 0.135%** of one core. Startup samples range
+**210–1,233 ms**; the long outlier is retained. Idle GPU submissions stay **2/3**
+and VM frame calls **1/3**, respectively. Owned texture bytes are **12,443,201 /
+13,491,777**, buffer bytes **832 / 66,112**; swapchain bytes are excluded. This
+offscreen measurement is not visible-window presentation timing. The phone ran
+on separate hardware during measurement, with small host report polls and no
+concurrent builds.
+
+The first full modern **physical-iPhone Release** run completes all **80,410**
+variants: **31,851 pass / 10,478 fail / 37,864 unsupported / 94 harness /
+123 resource**, with **zero timeout, internal, verification or protocol errors**.
+All nine native live-suite checks pass, including filter/pagination and GPU
+readback; the completed capture was inspected. Independent streaming evidence
+validation confirms exact ordered case IDs, original source hashes and negative
+metadata, fresh-run identity, conserved counts, report bytes and package EOF.
+This validates evidence integrity, not independent JavaScript semantics or
+full standards conformance. The device's CreateHTML family agrees with the
+focused CLI: **138 pass / 26 unsupported / zero fail** across 164 variants.
+
+The run reports **124,474,190 microseconds active work**, **3,672,502 bytes peak
+VM heap**, **2,771,357 bytes peak accounted native source buffers** and
+**11,921,320 bytes retained diagnostic UI**. Complete evidence occupies
+**90,483,281 bytes**, below its 128 MiB cap. Current source buffers return to
+zero after completion. Reports/captures are under `live-modern/apple/ios-release-test262`;
+`live-modern/native-analysis.json` retains the identity/accounting audit and
+failure groups. No saved result replaces live execution in the app.
+
+Large remaining groups include missing Symbol, ArrayBuffer/DataView, Proxy,
+Promise, Map/Set, Reflect and iterator facilities, unsupported syntax/host
+services, and incomplete yielding coercion. The 94 harness outcomes include
+72 regular-expression-limit failures and 22 unsupported helper statements;
+they remain nonpasses. **320** modern variants still report the generic
+null/undefined property error at other missing APIs; the screenshot's specific
+legacy built-ins were fixed in the preceding checkpoint, not by suppressing
+valid JavaScript TypeErrors. Date.setYear yielding conversion and independent
+Function parameter/body grammar admission are documented next steps. ES2025
+parity, modern async/module/host support, and worldwide distribution stay pending.
+The verified Release app is reopened normally to the live fixture. A reproducible
+patch and temporary-index tree proof are retained as `live-modern/source.patch`
+and `live-modern/source-reproduction.json`, excluding the preserved Xcode edits.
+
+## Previous ES2025 preparation checkpoint (`a644c07`)
 
 The conformance target is now ECMAScript 2025 (ECMA-262, 16th edition).
 The ES5 corpus and results below remain historical checkpoints, not an ES2025

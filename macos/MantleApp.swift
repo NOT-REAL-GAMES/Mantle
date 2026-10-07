@@ -217,10 +217,10 @@ final class Browser: NSObject, NSWindowDelegate {
             }
         }
         if CommandLine.arguments.contains("--test262") {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1200) { [weak self] in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 7200) { [weak self] in
                 guard let self, !self.selfTestFinished else { return }
                 self.tests.append(["name": "test262_completed_before_deadline", "passed": false,
-                                   "details": "Live suite exceeded the 1200-second diagnostic deadline"])
+                                   "details": "Live suite exceeded the 7200-second diagnostic deadline"])
                 self.exportEvidence("test262-timeout")
                 self.finishSelfTest()
             }

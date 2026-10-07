@@ -52,22 +52,23 @@ and editable text. It accepts HTTPS and bundled fixture URLs. The default
 counter page runs Rustscript directly in its document VM; the form demonstrates
 input events, Unicode text and document mutation.
 
-`mantle://fixture/test262/index.html` runs all 11,552 pinned Test262 ES5 variants
+`mantle://fixture/test262/index.html` runs all 80,410 pinned Test262 ES2025 variants
 live in fresh Rustscript VM realms. Choose **Run suite** to see progress and
 pass, fail, unsupported, resource, timeout and runner-error counts. Stop keeps
 partial results; navigating away cancels execution. Filter non-passes and page
 through individual diagnostics. The counter fixture links to this page.
 
-The app bundles the unchanged test sources and their license (about 8 MiB).
-Prepare the pinned corpus once with `node tools/test262/prepare.mjs` before
-building; normal builds generate and verify the offline package. See
-[the Test262 runner guide](tools/test262/README.md) for evidence and limits.
+The app bundles the unchanged test sources and license as a 7.5 MiB gzip package.
+Prepare once with `node tools/test262-es2025/prepare.mjs`; normal builds reuse
+the cache after verifying its complete pinned content. Rust validates and streams
+the package without materializing a 105 MiB inflated file. See
+[the Test262 runner guide](tools/test262-es2025/README.md) for evidence and limits.
 
-The current conformance target is **ECMAScript 2025**. The live page above still
-runs the historical ES5 corpus. The separate [ES2025 workflow](tools/test262-es2025/README.md)
+The current conformance target is **ECMAScript 2025**. The [ES2025 workflow](tools/test262-es2025/README.md)
 pins modern Test262, audits edition scope, and runs strict/sloppy variants with
 separate harness scripts. Async/module/host limitations are reported explicitly;
 ES2025 parity is not established.
+The archived [ES5 workflow](tools/test262/README.md) remains reproducible separately.
 
 `mantle://fixture/generated-content/index.html` starts with an empty body. An
 external JavaScript module creates the content and adds cards through a button

@@ -23,9 +23,10 @@ variants receive the upstream-prescribed initial strict directive.
 Modern async completion, module linking/evaluation in the test harness, agent
 constraints and `$262` host capabilities remain explicit runner blockers.
 Unsupported translation/resource failures cannot satisfy negative expectations.
-The native live fixture still runs the labeled historical ES5 corpus; its score
-must not be described as ES2025 coverage. Both workflows use the same production
-compiler and VM limits. See STATUS.md for measured results.
+The native live fixture uses the same modern runner and all 80,410 primary
+variants from the pinned compressed package. Archived ES5 results remain
+separate historical evidence. Both workflows use the same production compiler
+and VM limits. See STATUS.md for measured results and remaining blockers.
 
 The web-compatibility built-ins now include UTF-16 `escape`/`unescape`,
 `Date.prototype.toUTCString` and its identical `toGMTString` alias, and bounded
@@ -34,6 +35,13 @@ normal VM frames. `Date.prototype` is now an ordinary object, matching the moder
 edition; Date methods requiring a Date value reject it. This intentionally differs
 from the archived ES5 prototype behavior. Existing RegExp own-property/accessor
 representation and unsupported regex modes remain separate parity gaps.
+
+All thirteen Annex B String HTML wrappers (`anchor`, `big`, `blink`, `bold`,
+`fixed`, `fontcolor`, `fontsize`, `italics`, `link`, `small`, `strike`, `sub`,
+`sup`) share bounded CreateHTML processing. Intrinsic receiver conversion runs
+before attribute conversion, can yield, and preserves UTF-16; only attribute
+double quotes become `&quot;`. These legacy methods return strings, without
+parsing HTML or sanitizing content.
 
 ## Reproduce
 

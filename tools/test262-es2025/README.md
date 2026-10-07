@@ -1,6 +1,6 @@
 # Frozen ES2025 corpus workflow
 
-This is a separate workflow from the historical ES5 fixture under `tools/test262`.
+This is the current live-fixture workflow; historical ES5 tools remain under `tools/test262`.
 It prepares real source tests and execution plans. It does not establish ES2025
 parity and does not select tests based on what Mantle currently implements.
 
@@ -66,8 +66,13 @@ The package stores every selected original test source once with its metadata
 and variant list. All pinned fixture/data resources are stored once as base64,
 and the 43 shared harness sources occur once in the header. The body is SHA-256
 hashed; publication uses a same-directory temporary file and atomic rename.
-The exact upstream LICENSE accompanies it. A deterministic gzip copy measures
-potential storage cost; it does not imply native decompression/integration exists.
+The exact upstream LICENSE accompanies it. Native builds bundle only the gzip
+and license, removing the former generated ES5 package. The checked-in
+`native-package.json` pins the complete uncompressed header/body identity.
+Builds stream-verify a cached gzip, including its CRC, single-member framing,
+license and size bounds, before reuse; they need no checkout or inflated copy
+when that cache is present. A corrupt cache fails explicitly. On a cache miss,
+the verified corpus generates the package. Other scopes remain preparation-only.
 
 Default output is `artifacts/test262-es2025/package/`; `--output DIRECTORY` and
 `--scope es2025|intl402|proposal|post-edition|staging|harness|all` are explicit.
@@ -90,10 +95,18 @@ source hashes, translation/runtime diagnostics, resource statistics and feature
 counts. Crashes, protocol errors, timeouts and unimplemented capabilities remain
 separate nonpasses. The driver uses the global production VM profile unchanged.
 
-`ModernTest262Runner` is a shared incremental Rust API. The native live fixture
-has not yet switched to the modern compressed package; it still runs the clearly
-labeled historical ES5 corpus. Native decompression, live modern-suite delivery,
-async completion and module/host services remain further work.
+`ModernTest262Runner` is a shared incremental Rust API used by the native live
+fixture. Rust streams three passes over the same opened gzip: complete byte
+authentication precedes JSON parsing, then source/metadata/resource validation
+precedes execution; each record and the final EOF are verified again during the
+execution pass. Neither the full inflated
+package nor every source is retained. Diagnostic buffers, retained UI rows and
+report bytes have separate explicit caps; these are not guest heap allowances.
+The UI retains compact source paths, verdicts and bounded reasons, with full
+evidence in the native report. Navigation cancels and backgrounding pauses the
+worker. Full native self-tests have a separate two-hour suite deadline; the
+six-second active-work per-case deadline and global VM profile remain unchanged.
+Async completion and module/host services remain further work.
 
 ### Harness capability admission
 

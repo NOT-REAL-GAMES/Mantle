@@ -7,6 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import { fileURLToPath } from 'node:url';
 import { createGzip } from 'node:zlib';
 import { auditCorpus, defaultCorpus, manifest, repositoryRoot, sha256 } from './corpus.mjs';
+import { verifyCachedPackage } from './package-cache.mjs';
 
 export const packageFormat = 'mantle-test262-es2025-sources-v1';
 export const defaultOutput = join(repositoryRoot, 'artifacts/test262-es2025/package');
@@ -46,10 +47,14 @@ function sameFile(a, b) {
 
 export async function generatePackage({ corpus = defaultCorpus, output = defaultOutput, scope = 'es2025' } = {}) {
   if (!validScopes.includes(scope)) throw new Error('Unknown package scope');
+  const directory = resolve(output);
+  if (scope === 'es2025' && existsSync(join(directory, 'test262.jsonl.gz'))) {
+    return verifyCachedPackage(directory);
+  }
   const audit = auditCorpus({ corpus });
   if (audit.errors.length) throw new Error(`Audit has ${audit.errors.length} errors; run audit.mjs for inventory`);
   const selected = audit.cases.filter(entry => scope === 'all' || entry.scope === scope);
-  const directory = resolve(output); mkdirSync(directory, { recursive: true });
+  mkdirSync(directory, { recursive: true });
   const nonce = randomUUID(), bodyFile = join(directory, `body.${nonce}.tmp`), temporary = join(directory, `package.${nonce}.tmp`);
   const path = join(directory, 'test262.jsonl'), gzipPath = `${path}.gz`, gzipTemporary = `${temporary}.gz`;
   const hash = createHash('sha256'); let bodyBytes = 0, sourceBytes = 0, duplicateVariantSourceBytes = 0;
@@ -93,11 +98,12 @@ export async function generatePackage({ corpus = defaultCorpus, output = default
     if (changed) renameSync(temporary, path); else rmSync(temporary);
     await pipeline(createReadStream(path), createGzip({ level: 9, mtime: 0 }), createWriteStream(gzipTemporary, { flags: 'wx' }));
     renameSync(gzipTemporary, gzipPath);
-    const measurement = { path, gzipPath, changed, scope, testSources: header.testSources, variants: header.variants,
+    if (scope === 'es2025') await verifyCachedPackage(directory);
+    const measurement = { path, gzipPath, changed, cacheHit: false, scope, testSources: header.testSources, variants: header.variants,
       bytes: statSync(path).size, gzipBytes: statSync(gzipPath).size, originalSourceBytes: sourceBytes,
       duplicateVariantSourceBytes, avoidedSourceDuplicationBytes: duplicateVariantSourceBytes - sourceBytes,
       bodySHA256: header.bodySHA256, bodyBytes, resources: header.resources,
-      runtimeIntegration: 'Preparation only; modern package execution and full native acceptance remain separate gates' };
+      runtimeIntegration: 'Verified source package; execution results and native acceptance are separate evidence' };
     return measurement;
   } finally {
     for (const file of [bodyFile, temporary, gzipTemporary]) rmSync(file, { force: true });

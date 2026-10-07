@@ -50,10 +50,6 @@ case "${CONFIGURATION:-Debug}" in
     *) echo "error: Unsupported configuration ${CONFIGURATION}." >&2; exit 1 ;;
 esac
 cd "$repository_root"
-if [[ ! -d "$repository_root/vendor/test262-es5/test/suite" ]]; then
-    echo "error: The pinned Test262 corpus is missing. Run node tools/test262/prepare.mjs from the repository before building Mantle." >&2
-    exit 1
-fi
 node_command="$(command -v node || true)"
 if [[ -z "$node_command" ]]; then
     for candidate in /opt/homebrew/bin/node /usr/local/bin/node; do
@@ -61,16 +57,17 @@ if [[ -z "$node_command" ]]; then
     done
 fi
 [[ -n "$node_command" ]] || { echo "error: Install Node.js or add it to PATH to package the pinned Test262 corpus." >&2; exit 1; }
-"$node_command" tools/test262/package.mjs
+"$node_command" tools/test262-es2025/package.mjs
 python3 tools/prepare-js-parser.py
 rustup run "$toolchain" cargo "${arguments[@]}"
-# Only this generated fixture directory inside Xcode's app bundle is replaced.
+# Only generated fixture/package directories inside Xcode's app bundle are replaced.
 : "${TARGET_BUILD_DIR:?Xcode target output is required}"
 : "${UNLOCALIZED_RESOURCES_FOLDER_PATH:?Xcode resource path is required}"
 resources="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH"
 mkdir -p "$resources"
 rm -rf "$resources/fixtures"
 /usr/bin/ditto "$repository_root/fixtures/browser" "$resources/fixtures"
+rm -rf "$resources/test262"
 mkdir -p "$resources/test262"
-/usr/bin/ditto "$repository_root/artifacts/test262-es5/browser-pack/test262.jsonl" "$resources/test262/test262.jsonl"
-/usr/bin/ditto "$repository_root/artifacts/test262-es5/browser-pack/LICENSE.test262" "$resources/test262/LICENSE.test262"
+/usr/bin/ditto "$repository_root/artifacts/test262-es2025/package/test262.jsonl.gz" "$resources/test262/test262.jsonl.gz"
+/usr/bin/ditto "$repository_root/artifacts/test262-es2025/package/LICENSE.test262" "$resources/test262/LICENSE.test262"

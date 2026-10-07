@@ -1,11 +1,13 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createWriteStream } from 'node:fs';
+import { createWriteStream, readFileSync } from 'node:fs';
 import { access, copyFile, lstat, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { manifest as test262Manifest } from '../tools/test262/corpus.mjs';
+import { manifest as test262Manifest } from '../tools/test262-es2025/corpus.mjs';
+
+const test262Package = JSON.parse(readFileSync(new URL('../tools/test262-es2025/native-package.json', import.meta.url), 'utf8'));
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bundleID = 'games.not-real.mantle.prototype.ios';
@@ -21,8 +23,8 @@ The runner never creates, boots, downloads or deletes simulators and never falls
 Builds run serially and reuse artifacts/xcode. Reports default to artifacts/ios-device-checks
 or artifacts/ios-simulator-checks. Physical-device builds use the project's signing team.
 --drawable-ab compares two and three CAMetalLayer drawables on the spatial fixture,
-then restores the original count. --test262 runs all 11,552 pinned ES5 variants
-live on the selected device and waits up to 1230 seconds for its report.
+then restores the original count. --test262 runs all 80,410 pinned ES2025 variants
+from 42,126 sources live on the selected device and waits up to 7230 seconds for its report.
 These three fixture modes are mutually exclusive. Test262 case failures remain
 conformance results; this runner verifies execution, full accounting and native UI.
 `;
@@ -67,16 +69,43 @@ export function selfTestArguments(options, runID) {
 }
 
 export function reportWaitTimeout(options) {
-  return options.test262 ? 1_230_000 : options.html5test ? 150_000 : reportTimeoutMs;
+  return options.test262 ? 7_230_000 : options.html5test ? 150_000 : reportTimeoutMs;
 }
 
 function validTest262Completion(snapshot) {
   const categories = new Set(['pass', 'fail', 'unsupported', 'resource', 'timeout', 'harness', 'internal', 'verification', 'protocol']);
   return snapshot?.state === 'complete' && snapshot.running === false
-    && snapshot.total === 11552 && snapshot.completed === 11552 && snapshot.pending === 0
+    && snapshot.total === test262Package.variants && snapshot.completed === test262Package.variants && snapshot.pending === 0
     && snapshot.counts && typeof snapshot.counts === 'object' && !Array.isArray(snapshot.counts)
-    && Object.entries(snapshot.counts).every(([key, count]) => categories.has(key) && Number.isSafeInteger(count) && count >= 0 && count <= 11552)
-    && Object.values(snapshot.counts).reduce((a, b) => a + b, 0) === 11552;
+    && Object.entries(snapshot.counts).every(([key, count]) => categories.has(key) && Number.isSafeInteger(count) && count >= 0 && count <= test262Package.variants)
+    && Object.values(snapshot.counts).reduce((a, b) => a + b, 0) === test262Package.variants;
+}
+
+function validTest262Provenance(snapshot) {
+  const memory = snapshot?.diagnosticMemory;
+  const bounded = (value, maximum) => Number.isSafeInteger(value) && value >= 0 && value <= maximum;
+  return snapshot?.fullRun === true && snapshot.freshRealms === true
+    && snapshot.edition === test262Package.edition && snapshot.scope === test262Package.scope
+    && snapshot.testSources === test262Package.testSources && snapshot.resources === test262Package.resources
+    && snapshot.corpusCommit === test262Manifest.commit
+    && snapshot.testTreeSHA256 === test262Manifest.test.sha256
+    && snapshot.harnessTreeSHA256 === test262Manifest.harness.sha256
+    && snapshot.specificationSHA256 === test262Manifest.specification.sha256
+    && snapshot.headerSHA256 === test262Package.headerSHA256
+    && snapshot.bodySHA256 === test262Package.bodySHA256
+    && snapshot.scopePolicySHA256 === test262Package.scopePolicySHA256
+    && snapshot.scopePolicy === 'es2025-frozen-edition16-v1'
+    && snapshot.harnessPolicy === 'modern-separate-scripts-v2'
+    && snapshot.negativePolicy === 'modern-phase-and-intrinsic-identity-v2'
+    && snapshot.variantPolicy === 'strict-sloppy-raw-module-v1'
+    && snapshot.profile?.fuel === 10_000_000 && snapshot.profile?.activeMilliseconds === 2000
+    && snapshot.profile?.heapBytes === 16 * 1024 * 1024
+    && snapshot.caseDeadline?.activeMilliseconds === 6000 && snapshot.caseDeadline?.cooperative === true
+    && snapshot.reportLimitBytes === 128 * 1024 * 1024 && bounded(snapshot.reportBytes, snapshot.reportLimitBytes)
+    && memory?.uiLimitBytes === 64 * 1024 * 1024 && bounded(memory.retainedUIBytes, memory.uiLimitBytes)
+    && memory.sourceBufferLimitBytes === 16 * 1024 * 1024 && memory.sourceBufferBytes === 0
+    && bounded(memory.peakSourceBufferBytes, memory.sourceBufferLimitBytes)
+    && memory.uiReasonLimitBytes === 256 && typeof memory.accounting === 'string' && memory.accounting.length > 0;
 }
 
 export function validateReport(report, { simulator, runID, drawableAB = false, test262 = false }) {
@@ -102,22 +131,15 @@ export function validateReport(report, { simulator, runID, drawableAB = false, t
       'test262_live_progress', 'test262_full_primary_suite_completed', 'test262_case_counts_conserved',
       'test262_final_gpu_capture', 'test262_filter_button', 'test262_pagination_buttons'];
     if (required.some(name => !names.has(name))) throw new Error('The report is missing live Test262 execution/UI checks. Rebuild Mantle-iOS with --test262 support.');
-    if (!validTest262Completion(report.test262)) throw new Error('Live Test262 must complete all 11552 cases with conserved counts and no pending cases.');
+    if (!validTest262Completion(report.test262)) throw new Error('Live Test262 must complete all 80410 cases with conserved counts and no pending cases.');
+    if (!validTest262Provenance(report.test262)) throw new Error('Live Test262 snapshot does not prove the pinned full suite, modern corpus identity and bounded diagnostics.');
   }
   return report.tests.length;
 }
 
 export function validateTest262Summary(summary, snapshot) {
   if (!validTest262Completion(summary) || !validTest262Completion(snapshot)
-      || summary.fullRun !== true || summary.freshRealms !== true
-      || summary.corpusCommit !== test262Manifest.commit || summary.suiteSHA256 !== test262Manifest.suiteSHA256
-      || !/^[a-f0-9]{64}$/.test(summary.bodySHA256 ?? '')
-      || summary.scope !== 'primary' || summary.unmarkedMode !== 'non_strict'
-      || summary.harnessPolicy !== 'legacy-exact-concatenation-with-independent-preflight-v1'
-      || summary.negativePolicy !== 'phase-and-intrinsic-identity-v1'
-      || summary.profile?.fuel !== 10_000_000 || summary.profile?.activeMilliseconds !== 2000
-      || summary.profile?.heapBytes !== 16 * 1024 * 1024
-      || summary.caseDeadline?.activeMilliseconds !== 6000 || summary.caseDeadline?.cooperative !== true
+      || !validTest262Provenance(summary) || !validTest262Provenance(snapshot)
       || typeof summary.runId !== 'string' || !summary.runId || summary.runId !== snapshot.runId
       || !summary.environment || typeof summary.environment.timeZone !== 'string' || !summary.environment.timeZone
       || !Number.isInteger(summary.environment.secondsFromGMT) || Math.abs(summary.environment.secondsFromGMT) > 86400

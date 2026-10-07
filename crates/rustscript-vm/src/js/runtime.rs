@@ -30,6 +30,8 @@ mod json;
 mod legacy_builtins;
 #[path = "regexp_compile.rs"]
 mod regexp_compile;
+#[path = "string_html.rs"]
+mod string_html;
 #[path = "strings_exotic.rs"]
 mod strings_exotic;
 pub use inspection::JsExceptionInfo;
@@ -186,6 +188,7 @@ enum ObjectKind {
     Namespace(&'static str),
     Json(Box<json::JsonState>),
     LegacyString(Box<legacy_builtins::StringTransform>),
+    HtmlString(Box<string_html::HtmlString>),
     Error,
     Array(u32),
     Arguments {
@@ -3340,6 +3343,7 @@ impl JsRuntime {
         self.define_global("Math", math);
         self.install_json()?;
         self.install_legacy_builtins()?;
+        self.install_html_strings()?;
         self.install_content_prototype_accessors()?;
         self.finish_intrinsic_metadata()?;
         self.collect();
@@ -3354,6 +3358,9 @@ impl JsRuntime {
         construct: bool,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
+        if Self::is_html_string_builtin(name) {
+            return self.call_html_string_builtin(name, this, args, destination, host);
+        }
         if Self::is_regexp_compile_builtin(name) {
             return self.call_regexp_compile_builtin(name, this, args, destination, host);
         }
@@ -5408,6 +5415,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         ObjectKind::Boxed(value) => value_bytes(value),
                         ObjectKind::Json(state) => state.heap_bytes(),
                         ObjectKind::LegacyString(state) => state.heap_bytes(),
+                        ObjectKind::HtmlString(state) => state.heap_bytes(),
                         ObjectKind::Bound { target, this, args } => {
                             value_bytes(target)
                                 + value_bytes(this)

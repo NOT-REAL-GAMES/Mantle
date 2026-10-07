@@ -10,6 +10,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 encoding_rs = "=0.8.35"
+flate2 = { version = "=1.1.10", default-features = false, features = ["rust_backend"] }
 mantle-engine = { path = "../mantle-engine" }
 mantle-renderer = { path = "../mantle-renderer" }
 rustscript-compiler = { path = "../rustscript-compiler" }

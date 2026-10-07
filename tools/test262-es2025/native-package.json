@@ -1,0 +1,17 @@
+{
+  "format": "mantle-test262-es2025-sources-v1",
+  "edition": 2025,
+  "scope": "es2025",
+  "scopePolicySHA256": "ba5373cf9ab3ca26a5d560bfb25796a4dff957c76f7b10bd297e0936c68e31d2",
+  "headerSHA256": "0728a033b0e806e4b2fdbd3e509cc863e23e98784354c6d622796f62b1ddbd11",
+  "bodySHA256": "44305eb0831db37ab10e98ffef13d76dc7a84f6babacb9fe51317812ff6a3881",
+  "headerBytes": 317259,
+  "bodyBytes": 109823138,
+  "bytes": 110140397,
+  "testSources": 42126,
+  "variants": 80410,
+  "resources": 242,
+  "maximumGzipBytes": 16777216,
+  "maximumPlainBytes": 134217728,
+  "maximumHeaderBytes": 1048576
+}

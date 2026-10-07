@@ -128,7 +128,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         let initial = args.contains("--test262") ? test262FixtureAddress : (initialAddress ?? args.firstIndex(of: "--url").flatMap { index in index + 1 < args.count ? args[index + 1] : nil } ?? (args.contains("--html5test") ? "https://html5test.co/" : "mantle://fixture/counter/index.html"))
         navigate(initial)
         if selfTesting {
-            let deadline: Double = args.contains("--test262") ? 1200 : (args.contains("--html5test") ? 120 : (args.contains("--drawable-ab") ? 50 : 35))
+            let deadline: Double = args.contains("--test262") ? 7200 : (args.contains("--html5test") ? 120 : (args.contains("--drawable-ab") ? 50 : 35))
             DispatchQueue.main.asyncAfter(deadline: .now() + deadline) { [weak self] in
                 guard let self, !self.selfTestFinished else { return }
                 self.record("self_test_completed_before_deadline", false, details: self.canvas.lastError ?? self.status.text ?? "No GPU frame")

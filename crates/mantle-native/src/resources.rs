@@ -60,7 +60,7 @@ impl NativeResources {
     pub(super) fn test262_session(&self, active: bool) -> test262::Session {
         let mut session = test262::Session::new();
         let configured = self
-            .bundled_file("test262/test262.jsonl")
+            .bundled_file("test262/test262.jsonl.gz")
             .and_then(|package| {
                 let reports = self.reports.join("test262");
                 session.configure(
@@ -133,7 +133,7 @@ mod tests {
         let bundle = root.join("bundle");
         std::fs::create_dir_all(bundle.join("test262")).unwrap();
         std::fs::write(
-            bundle.join("test262/test262.jsonl"),
+            bundle.join("test262/test262.jsonl.gz"),
             b"not a verified package",
         )
         .unwrap();
@@ -143,7 +143,7 @@ mod tests {
             "{\"platform\":\"portable-test\"}",
         )
         .unwrap();
-        assert!(roots.bundled_file("test262/test262.jsonl").is_ok());
+        assert!(roots.bundled_file("test262/test262.jsonl.gz").is_ok());
         for path in ["", "/etc/passwd", "../outside", "test262/../test262.jsonl"] {
             assert!(roots.bundled_file(path).is_err());
         }
