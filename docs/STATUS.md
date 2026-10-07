@@ -3,7 +3,112 @@
 Date: 2026-10-07. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
-## Live ES2025 continuation
+## Date and Function ES2025 continuation
+
+All sixteen Date setters now perform yielding intrinsic `ToNumber`, preserving
+receiver validation, the specified original-date snapshot, optional argument
+order, callback mutations and thrown values. Ordinary setters whose captured
+date was invalid return NaN without overwriting a callback's repair; the full-
+year and legacy-year recovery paths remain distinct. Local-time conversion is
+placed at each algorithm's specified point.
+
+The ordinary `Function` constructor now converts parameter arguments left to
+right before the body, using intrinsic yielding `ToString`. A dedicated bounded
+frontend separately admits parameters and body, then validates their combined
+early errors under one cumulative parser/arena/AST quota. Exact expression and
+delimiter spans reject fragment escape. The VM directly creates the compiled
+function in the global environment, with its name as metadata rather than an
+extra self binding; it never executes the synthetic wrapper. Function subclasses
+preserve `new.target`/prototype selection and normal super completion. Browser,
+legacy Test262, modern Test262 and CLI hosts use the same compiler interface.
+
+Unchanged Release CLI selections, compared by case ID and source hash with the
+previous physical-iPhone baseline:
+
+| Selection | Variants | Previous pass | Current pass | Fail | Unsupported | Harness |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Date setters | 412 | 210 | 362 | 18 | 32 | 0 |
+| Function, including Annex B | 905 | 583 | 623 | 104 | 106 | 72 |
+| First 200 smoke | 200 | 128 | 136 | 14 | 50 | 0 |
+
+These overlap and are not a full score. The remaining 18 Date failures all reach
+missing Symbol before the setter assertions; its 32 unsupported cases require
+Reflect.construct. Function failures include restricted caller/arguments
+properties, Symbol, bound-function metadata, apply/getter behavior, Reflect,
+Proxy, other intrinsic subclassing and callable-Date formatting. Genuine
+null/undefined TypeErrors remain visible; missing APIs are not fabricated.
+
+Portable checks pass **664 Rust tests and 750 Node checks**, formatting, Clippy,
+the WASM build and the standalone native diagnostic probe. The new checks cover
+GC/yielding/reentrancy, coercion order and throws, global scope, dynamic-source
+breakout, metadata, subclass construction, UTF-16 boundaries, shared compiler
+quotas and uncatchable resource termination. Node 18.16.1/V8 10.2 on this Mac is
+not an oracle for ES2025 Date snapshot and invalid-date optional-conversion
+ordering. Ordinary Node differentials remain; those cases use explicit ES2025
+expectations and independent unmutated native Dates for calendar arithmetic.
+Initial reference-test failures and probe evidence are preserved. No VM limit
+was raised and no failing conformance cases were removed.
+
+The full **macOS Release, offscreen GPU** live run completes **80,410/80,410** variants:
+**32,014 pass / 10,272 fail / 37,864 unsupported / 94 harness / 166 resource**,
+with **zero timeout, internal, verification or protocol errors**. Compared by
+original case ID and source hash with the preceding iPhone run, **206 failures
+become passes**, **43 passes become resource outcomes**, and **80,161 outcomes
+are unchanged**. All 43 additional resource outcomes are runtime active-time
+exhaustion at the unchanged two-second job limit: **3 Array, 36 URI decoding
+and 4 numeric parsing variants**, with no external compiler CPU and ample fuel/
+heap headroom. They do not hit new compiler, fuel or heap limits. They remain optimization blockers/nonpasses. This compares
+different hardware/presentation contexts and is not evidence of a same-hardware
+regression or speedup;
+the current iPhone run is blocked below. No resource allowance was expanded.
+
+All nine native live-suite checks pass, including intermediate progress,
+filter/pagination and GPU readback; the completed capture was inspected.
+Independent streaming verification confirms ordered IDs, original source hashes,
+negative-test metadata, run identity, conserved counts, package integrity and
+complete report EOF. That verifies evidence integrity, not independent semantic
+correctness. The run reports **278,376,524 microseconds active work**, **3,672,502
+bytes peak VM heap**, **2,771,357 bytes peak native source buffers** and
+**11,912,346 bytes retained diagnostic UI**. The full report occupies **90,509,775
+bytes**; source buffers return to zero. All remain within their separate caps.
+The generic null/undefined property reason remains on **320 other variants**;
+the screenshot's original missing legacy built-ins were fixed previously.
+
+All five Apple builds pass: CLI macOS and Xcode macOS/iOS Debug/Release, serially
+with one compiler job and existing caches. Both macOS configurations pass
+**194 ordinary assertions plus native button dispatch and 15 live HTML5test
+checks**. **Current physical-iPhone execution is pending:** the device is paired
+and connected, but Debug launch was denied by iOS because it was locked
+(CoreDevice 10002 / FBSOpenApplicationErrorDomain 7). The latest Release app is
+installed again successfully; its launch and current Debug/Release device checks
+are not claimed. No simulator was started and no manual-input reacceptance was
+performed. Existing Xcode-generated project/scheme files retain their saved hashes.
+
+Release logical bundles, including the authenticated gzip and license, are
+**18,670,353 bytes CLI / 21,465,552 bytes Xcode macOS / 21,315,639 bytes iPhone**
+(**17.81 / 20.47 / 20.33 MiB**), all below 64 MiB with no stale plain/ES5 package.
+Offscreen Metal measurements meet all eight existing targets: median
+launch-to-first-submission **220.18 ms** (previous 224.95), range **200–1,220 ms**
+with the long outlier retained; blank/counter post-idle physical footprint
+**35.28 / 39.41 MiB** and 30-second idle CPU **0.093% / 0.143%** of one core.
+Idle GPU submissions remain **2/3**, VM frame calls **1/3**, respectively.
+Owned texture bytes are **12,443,201 / 13,491,777**, buffer bytes **832 / 66,112**;
+swapchain bytes are excluded. These runs occurred after builds and the full suite,
+without concurrent native checks; they do not measure visible presentation.
+
+Evidence, initial failing test attempts, focused/full comparisons and audits are
+under `artifacts/test262-es2025/date-function/`. `source.patch` and
+`source-reproduction.json` preserve a reproducible temporary-index tree proof,
+excluding the preserved Xcode edits. Apple builds, the macOS browser runtime,
+current physical-device execution and worldwide distribution remain separate gates.
+
+Default/rest/destructured Function parameters, raw lone-surrogate dynamic source,
+original guest Function source-toString, Symbol and larger ES2025 facilities
+remain incomplete. The Symbol representation audit and exact 94-harness-blocker
+inventory are retained for the next foundation work. ES2025 parity and worldwide
+shipping gates remain open.
+
+## Previous live ES2025 checkpoint (`ebff69e`)
 
 The live fixture now selects the pinned **80,410 ES2025 variants / 42,126
 sources / 242 resources**, using the shared modern runner. Native loading is in

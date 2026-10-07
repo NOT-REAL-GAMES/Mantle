@@ -9,11 +9,11 @@
 //! a currently executing compilation/native builtin is not forcibly interrupted.
 use crate::{
     CompileGoal, CompileLimits, CompilePhase, Diagnostic, DiagnosticKind, SourceTrust,
-    compile_eval_profiled, compile_profiled,
+    compile_eval_profiled, compile_function_profiled, compile_profiled,
 };
 use rustscript_vm::js::{
-    JsActiveClock, JsError, JsException, JsHost, JsLimits, JsProgram, JsRunResult, JsRuntime,
-    JsValue,
+    JsActiveClock, JsDynamicFunction, JsError, JsException, JsHost, JsLimits, JsProgram,
+    JsRunResult, JsRuntime, JsValue,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -194,6 +194,28 @@ impl JsHost for Host {
     fn compile(&mut self, source: &[u16], url: &str) -> Result<JsProgram, JsException> {
         self.compile_source(source, url, None)
     }
+    fn compile_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<JsDynamicFunction, JsException> {
+        let (result, profile) = compile_function_profiled(
+            url,
+            parameters,
+            body,
+            SourceTrust::UntrustedDocument,
+            CompileLimits::default(),
+        );
+        self.compiler_time = self
+            .compiler_time
+            .saturating_add(profile.worker_active_time);
+        let stage = profile
+            .phases
+            .last()
+            .map_or(CompilePhase::Worker, |phase| phase.phase);
+        self.dynamic_result(result.map_err(|diagnostic| CompileFailure { diagnostic, stage }))
+    }
     fn compile_eval(
         &mut self,
         source: &[u16],
@@ -235,6 +257,9 @@ impl Host {
                 "dynamic source containing lone UTF-16 surrogates is unsupported",
             ))
         };
+        self.dynamic_result(result)
+    }
+    fn dynamic_result<T>(&mut self, result: Result<T, CompileFailure>) -> Result<T, JsException> {
         result.map_err(|error| {
             if error.is_genuine_syntax() {
                 JsException::syntax_error(error.diagnostic.to_string())

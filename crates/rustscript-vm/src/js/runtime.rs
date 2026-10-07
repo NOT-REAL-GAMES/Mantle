@@ -18,8 +18,12 @@ mod builtin_metadata;
 mod builtins_content;
 #[path = "classes.rs"]
 mod classes;
+#[path = "date_coercion.rs"]
+mod date_coercion;
 #[path = "descriptors.rs"]
 mod descriptors;
+#[path = "dynamic_function.rs"]
+mod dynamic_function;
 #[path = "gc_heap.rs"]
 mod gc_heap;
 #[path = "inspection.rs"]
@@ -133,7 +137,7 @@ pub trait JsHost {
     fn roots(&self) -> Vec<JsValue> {
         Vec::new()
     }
-    /// Compiler callback for eval/Function: implementations must apply exactly
+    /// Compiler callback for eval: implementations must apply exactly
     /// the same bounded frontend policy as externally loaded scripts.
     fn compile(&mut self, _source: &[u16], _url: &str) -> Result<JsProgram, JsException> {
         Err(JsException::syntax_error(
@@ -154,6 +158,18 @@ pub trait JsHost {
             ));
         }
         self.compile(source, url)
+    }
+    /// Parameters and body require separate grammar admission before combined
+    /// early-error validation. A generic Script compiler is not sufficient.
+    fn compile_function(
+        &mut self,
+        _parameters: &[Arc<[u16]>],
+        _body: &[u16],
+        _url: &str,
+    ) -> Result<JsDynamicFunction, JsException> {
+        Err(JsException::unsupported(
+            "bounded Function constructor compilation is unavailable",
+        ))
     }
 }
 #[derive(Default)]
@@ -189,6 +205,7 @@ enum ObjectKind {
     Json(Box<json::JsonState>),
     LegacyString(Box<legacy_builtins::StringTransform>),
     HtmlString(Box<string_html::HtmlString>),
+    DynamicFunction(Box<dynamic_function::DynamicFunctionState>),
     Error,
     Array(u32),
     Arguments {
@@ -2347,6 +2364,14 @@ impl JsRuntime {
                     if construct && !builtin_metadata::is_constructor(&name) {
                         return Err(JsException::type_error("builtin is not a constructor").into());
                     }
+                    if name == "Function" {
+                        return self.construct_dynamic_function(
+                            args,
+                            new_target.unwrap_or(JsValue::Object(id)),
+                            destination,
+                            host,
+                        );
+                    }
                     self.call_builtin(&name, this, args, destination, construct, host)
                 }
                 ObjectKind::Bound {
@@ -3358,6 +3383,12 @@ impl JsRuntime {
         construct: bool,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
+        if Self::is_dynamic_function_builtin(name) {
+            return self.call_dynamic_function_builtin(name, args, host);
+        }
+        if Self::is_date_setter_builtin(name) {
+            return self.call_date_setter_builtin(name, this, args, destination, host);
+        }
         if Self::is_html_string_builtin(name) {
             return self.call_html_string_builtin(name, this, args, destination, host);
         }
@@ -3633,10 +3664,7 @@ impl JsRuntime {
                     return Err(JsException::type_error("Date method receiver").into());
                 }
             }
-            method
-                if method.starts_with("Date.prototype.get")
-                    || method.starts_with("Date.prototype.set") =>
-            {
+            method if method.starts_with("Date.prototype.get") => {
                 let JsValue::Object(id) = this else {
                     return Err(JsException::type_error("Date method receiver").into());
                 };
@@ -3644,25 +3672,7 @@ impl JsRuntime {
                     return Err(JsException::type_error("Date method receiver").into());
                 };
                 let field = method.strip_prefix("Date.prototype.").expect("Date method");
-                let value = if field.starts_with("get") {
-                    super::date::get(value, field)?
-                } else {
-                    let count = match field {
-                        "setFullYear" | "setUTCFullYear" | "setMinutes" | "setUTCMinutes" => 3,
-                        "setMonth" | "setUTCMonth" | "setSeconds" | "setUTCSeconds" => 2,
-                        "setHours" | "setUTCHours" => 4,
-                        _ => 1,
-                    };
-                    let arguments = args
-                        .iter()
-                        .take(count)
-                        .map(|argument| self.number_value(argument))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let result = super::date::set(value, field, &arguments)?;
-                    self.get_object_mut(id)?.kind = ObjectKind::Date(result);
-                    result
-                };
-                JsValue::Number(value)
+                JsValue::Number(super::date::get(value, field)?)
             }
             "Error" | "TypeError" | "ReferenceError" | "SyntaxError" | "RangeError"
             | "URIError" | "EvalError" => {
@@ -3707,41 +3717,6 @@ impl JsRuntime {
                 };
                 self.charge(source.len() as u64)?;
                 let result = host.compile_eval(&source, "<eval>", false);
-                let program = self.finish_host(host, result)?;
-                let id = self.add_program(program)?;
-                let function = self.programs[id as usize].entry;
-                self.push_frame(
-                    id,
-                    function,
-                    self.global_env,
-                    JsValue::Object(self.global_object),
-                    Vec::new(),
-                    destination,
-                    None,
-                    FrameKind::Eval {
-                        variable: self.global_env,
-                    },
-                )?;
-                return Ok(InvocationResult::Frame);
-            }
-            "Function" => {
-                let body = if args.is_empty() {
-                    Vec::new()
-                } else {
-                    self.to_key(&arg(args.len() - 1))?
-                };
-                let mut source = key("(function anonymous(");
-                for (index, value) in args.iter().take(args.len().saturating_sub(1)).enumerate() {
-                    if index > 0 {
-                        source.push(44)
-                    }
-                    source.extend(self.to_key(value)?);
-                }
-                source.extend(key("){\n"));
-                source.extend(body);
-                source.extend(key("\n})"));
-                self.charge(source.len() as u64)?;
-                let result = host.compile(&source, "<Function>");
                 let program = self.finish_host(host, result)?;
                 let id = self.add_program(program)?;
                 let function = self.programs[id as usize].entry;
@@ -5228,6 +5203,7 @@ impl JsRuntime {
                         }
                         ObjectKind::Boxed(JsValue::Object(id)) => pending.push(*id),
                         ObjectKind::Json(state) => state.trace(&mut pending),
+                        ObjectKind::DynamicFunction(state) => state.trace(&mut pending),
                         _ => {}
                     }
                 }
@@ -5416,6 +5392,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         ObjectKind::Json(state) => state.heap_bytes(),
                         ObjectKind::LegacyString(state) => state.heap_bytes(),
                         ObjectKind::HtmlString(state) => state.heap_bytes(),
+                        ObjectKind::DynamicFunction(state) => state.heap_bytes(),
                         ObjectKind::Bound { target, this, args } => {
                             value_bytes(target)
                                 + value_bytes(this)

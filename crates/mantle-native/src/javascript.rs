@@ -1411,6 +1411,49 @@ impl JsHost for WebHost {
     ) -> Result<rustscript_vm::js::JsProgram, JsException> {
         self.compile_eval(source, url, false)
     }
+    fn compile_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
+        let (compiled, profile) = rustscript_js::compile_function_profiled(
+            url,
+            parameters,
+            body,
+            self.trust,
+            rustscript_js::CompileLimits::default(),
+        );
+        self.external_active_time = self
+            .external_active_time
+            .saturating_add(profile.worker_active_time);
+        let units = parameters
+            .iter()
+            .fold(body.len(), |sum, value| sum.saturating_add(value.len()));
+        self.work_units.set(
+            self.work_units
+                .get()
+                .saturating_add(units.saturating_mul(2).div_ceil(16) as u64),
+        );
+        let stage = profile.phases.last().map(|entry| entry.phase);
+        compiled.map_err(|error| match error.kind {
+            rustscript_js::DiagnosticKind::Resource | rustscript_js::DiagnosticKind::Internal => {
+                JsException::resource(error.to_string())
+            }
+            rustscript_js::DiagnosticKind::Syntax
+                if matches!(
+                    stage,
+                    Some(
+                        rustscript_js::CompilePhase::Parser | rustscript_js::CompilePhase::Semantic
+                    )
+                ) =>
+            {
+                JsException::syntax_error(error.to_string())
+            }
+            // A lowering rejection must not be caught as a successful grammar probe.
+            _ => JsException::unsupported(error.to_string()),
+        })
+    }
     fn compile_eval(
         &mut self,
         source: &[u16],
@@ -2845,6 +2888,14 @@ impl JsHost for MeasuredHost<'_, '_> {
         url: &str,
     ) -> Result<rustscript_vm::js::JsProgram, JsException> {
         self.host.compile(source, url)
+    }
+    fn compile_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
+        self.host.compile_function(parameters, body, url)
     }
     fn compile_eval(
         &mut self,

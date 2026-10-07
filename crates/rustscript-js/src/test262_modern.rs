@@ -13,8 +13,8 @@ use crate::test262::{
 };
 use crate::{CompileGoal, CompileLimits, CompilePhase, SourceTrust, compile_profiled};
 use rustscript_vm::js::{
-    JsActiveClock, JsError, JsException, JsHost, JsLimits, JsProgram, JsRunResult, JsRuntime,
-    JsValue,
+    JsActiveClock, JsDynamicFunction, JsError, JsException, JsHost, JsLimits, JsProgram,
+    JsRunResult, JsRuntime, JsValue,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -532,6 +532,14 @@ impl JsHost for ModernHost {
     }
     fn compile(&mut self, source: &[u16], url: &str) -> Result<JsProgram, JsException> {
         self.compiler.compile(source, url)
+    }
+    fn compile_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<JsDynamicFunction, JsException> {
+        self.compiler.compile_function(parameters, body, url)
     }
     fn compile_eval(
         &mut self,

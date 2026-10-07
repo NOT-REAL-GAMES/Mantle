@@ -498,6 +498,9 @@ impl JsRuntime {
                     ..
                 } => return Ok(()),
                 ObjectKind::Bound { target, .. } => candidate = target.clone(),
+                // CreateDynamicFunction now preserves newTarget and returns its
+                // callable result through the normal super continuation.
+                ObjectKind::Builtin(name) if name == "Function" => return Ok(()),
                 ObjectKind::Builtin(_) => {
                     return Err(JsException::type_error(
                         "subclassing intrinsic constructors is not implemented",

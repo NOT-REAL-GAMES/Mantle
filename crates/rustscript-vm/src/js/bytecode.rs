@@ -6,6 +6,13 @@ pub struct JsProgram {
     pub functions: Vec<JsFunction>,
     pub entry: u32,
 }
+/// A separately admitted Function-constructor body. The wrapper entry is never
+/// executed: the VM creates this function directly in the realm's global scope.
+#[derive(Clone, Debug)]
+pub struct JsDynamicFunction {
+    pub program: JsProgram,
+    pub function: u32,
+}
 #[derive(Clone, Debug)]
 pub struct JsLexicalBinding {
     pub name: String,

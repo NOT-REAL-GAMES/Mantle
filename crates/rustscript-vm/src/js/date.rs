@@ -16,6 +16,12 @@ pub(super) fn get(value: f64, field: &str) -> Result<f64, JsException> {
 pub(super) fn set(value: f64, field: &str, args: &[f64]) -> Result<f64, JsException> {
     accessors::set(value, field, args)
 }
+pub(super) fn full_year_base(value: f64) -> Result<f64, JsException> {
+    accessors::full_year_base(value)
+}
+pub(super) fn set_full_year_prepared(wall: f64, args: &[f64]) -> Result<f64, JsException> {
+    accessors::set_full_year_prepared(wall, args)
+}
 const DAY: f64 = 86_400_000.0;
 pub(super) fn clip(value: f64) -> f64 {
     if !value.is_finite() || value.abs() > 8_640_000_000_000_000.0 {

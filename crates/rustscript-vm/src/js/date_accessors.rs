@@ -47,6 +47,22 @@ pub(super) fn set(value: f64, field: &str, args: &[f64]) -> Result<f64, JsExcept
     } else {
         local_wall(value)?
     };
+    set_wall(wall, field, utc, args)
+}
+
+/// A setFullYear wall-time snapshot is captured before optional conversions.
+pub(super) fn full_year_base(value: f64) -> Result<f64, JsException> {
+    if value.is_nan() {
+        Ok(0.0)
+    } else {
+        local_wall(value)
+    }
+}
+pub(super) fn set_full_year_prepared(wall: f64, args: &[f64]) -> Result<f64, JsException> {
+    set_wall(wall, Some("FullYear"), false, args)
+}
+fn set_wall(wall: f64, field: Option<&str>, utc: bool, args: &[f64]) -> Result<f64, JsException> {
+    let first = args.first().copied().unwrap_or(f64::NAN);
     let (year, month, day, hour, minute, second, millis) = components(wall);
     let mut parts = [
         year as f64,

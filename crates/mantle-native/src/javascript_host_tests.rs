@@ -98,6 +98,32 @@ fn native_optional_language_probes_distinguish_unsupported_from_syntax() {
 }
 
 #[test]
+fn native_function_compiler_preserves_fragments_and_argument_conversion_order() {
+    assert_eq!(
+        run_native(
+            r#"
+        var log='',marker={},count=0,touched=0;
+        try{Function({toString:function(){log+='p';return ')';}},{toString:function(){log+='b';throw marker;}});}catch(e){if(e===marker&&log==='pb')count++;}
+        try{Function('}); touched=1; (function anonymous(){');}catch(e){if(e instanceof SyntaxError&&touched===0)count++;}
+        var f=Function('a // trailing','return a+1;');
+        var result=count===2&&f(41)===42;
+    "#
+        ),
+        JsValue::Boolean(true)
+    );
+}
+
+#[test]
+fn native_function_compiler_distinguishes_missing_translation_from_syntax() {
+    assert_eq!(
+        run_native(
+            "var names=[];try{Function('return /a/u;');}catch(e){names.push(e.name);}try{Function(')');}catch(e){names.push(e.name);}var result=names.join(',');"
+        ),
+        JsValue::string("UnsupportedError,SyntaxError")
+    );
+}
+
+#[test]
 fn native_dynamic_compiler_preserves_strict_eval_context() {
     assert_eq!(
         run_native(

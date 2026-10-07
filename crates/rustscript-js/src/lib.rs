@@ -1,6 +1,8 @@
 //! JavaScript frontend for Mantle's document-owned compatibility lane.
 //! No JavaScript execution engine is embedded by this crate.
+mod dynamic_function;
 mod lower;
+pub use dynamic_function::{compile_function_measured, compile_function_profiled};
 pub mod test262;
 pub mod test262_modern;
 
@@ -451,96 +453,22 @@ fn compile_inner(
     let mut phase = PhaseTracker::new(profile.is_some());
     let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let allocator = Allocator::default();
-        // default-features=false excludes Oxc's separate regex parser from
-        // this build. The compatibility lane uses its own bounded parser.
-        let mut parsed = Parser::new(&allocator, source, source_type).parse();
-        if parsed.fatal_error || !parsed.diagnostics.is_empty() {
-            let error = parsed.diagnostics.first();
-            let span = error
-                .and_then(|e| e.labels.first())
-                .map_or(Span::default(), |s| s.span());
-            let message = error.map_or_else(
-                || "fatal parser error".into(),
-                |e| e.message.chars().take(1024).collect::<String>(),
-            );
-            let mut error = diagnostic(
-                source_url,
-                span,
-                format!("JavaScript parse error: {message}"),
-            );
-            error.kind = DiagnosticKind::Syntax;
-            return Err(error);
-        }
-        // Oxc determines strict semantic checks from the program directives.
-        // A synthetic AST directive represents the execution context while
-        // leaving original source locations and bytes intact. Remove it before
-        // lowering so it cannot affect the eval completion value.
-        let synthetic_strict = inherited_strict && !parsed.program.has_use_strict_directive();
-        if synthetic_strict {
-            parsed
-                .program
-                .directives
-                .push(Directive::new_use_strict(&AstBuilder::new(&allocator)));
-        }
-        phase.next(&mut profile, CompilePhase::AstGuard);
-        struct AstGuard<'p> {
-            profile: Option<&'p mut AstProfile>,
-            depth: usize,
-            nodes: usize,
-            depth_limit: usize,
-            node_limit: usize,
-        }
-        impl<'a> Visit<'a> for AstGuard<'_> {
-            fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
-                if self.depth >= self.depth_limit {
-                    mantle_guard::fail("JavaScript AST depth limit exceeded");
-                }
-                if self.nodes >= self.node_limit {
-                    mantle_guard::fail("JavaScript AST node limit exceeded");
-                }
-                self.depth += 1;
-                self.nodes += 1;
-                if let Some(profile) = &mut self.profile {
-                    profile.nodes = self.nodes;
-                    profile.peak_depth = profile.peak_depth.max(self.depth);
-                }
-            }
-            fn leave_node(&mut self, _: oxc_ast::AstKind<'a>) {
-                self.depth -= 1;
-            }
-        }
-        AstGuard {
-            profile: profile.as_deref_mut().map(|profile| &mut profile.ast),
-            depth: 0,
-            nodes: 0,
-            depth_limit: limits.lowering_depth,
-            node_limit: limits.ast_nodes,
-        }
-        .visit_program(&parsed.program);
-        phase.next(&mut profile, CompilePhase::Semantic);
-        let semantic = SemanticBuilder::new_compiler().build(&parsed.program);
-        if let Some(error) = semantic.diagnostics.first() {
-            let span = error.labels.first().map_or(Span::default(), |s| s.span());
-            let message: String = error.message.chars().take(1024).collect();
-            let mut error = diagnostic(
-                source_url,
-                span,
-                format!("JavaScript scope error: {message}"),
-            );
-            error.kind = DiagnosticKind::Syntax;
-            return Err(error);
-        }
-        phase.next(&mut profile, CompilePhase::Lowering);
-        if synthetic_strict {
-            parsed.program.directives.pop();
-        }
-        lower::compile(
+        let mut ast_nodes = 0;
+        let program = parse_checked(
             source_url,
             source,
-            &parsed.program,
-            limits,
-            inherited_strict,
-        )
+            &allocator,
+            ParseContext {
+                limits,
+                source_type,
+                inherited_strict,
+            },
+            &mut phase,
+            &mut profile,
+            &mut ast_nodes,
+        )?;
+        phase.next(&mut profile, CompilePhase::Lowering);
+        lower::compile(source_url, source, &program, limits, inherited_strict)
     }));
     let result = match attempt {
         Ok(result) => result,
@@ -563,6 +491,115 @@ fn compile_inner(
         profile.parser = quota.take_profile();
     }
     result
+}
+
+#[derive(Clone, Copy)]
+struct ParseContext {
+    limits: CompileLimits,
+    source_type: SourceType,
+    inherited_strict: bool,
+}
+
+// All entry points share syntax checking and AST/semantic admission. The caller
+// owns the parser quota; dynamic functions keep it alive across all three passes.
+fn parse_checked<'a>(
+    source_url: &str,
+    source: &'a str,
+    allocator: &'a Allocator,
+    context: ParseContext,
+    phase: &mut PhaseTracker,
+    profile: &mut Option<&mut CompileProfile>,
+    ast_nodes: &mut usize,
+) -> Result<oxc_ast::ast::Program<'a>, Diagnostic> {
+    let ParseContext {
+        limits,
+        source_type,
+        inherited_strict,
+    } = context;
+    // default-features=false excludes Oxc's separate regex parser from
+    // this build. The compatibility lane uses its own bounded parser.
+    let mut parsed = Parser::new(allocator, source, source_type).parse();
+    if parsed.fatal_error || !parsed.diagnostics.is_empty() {
+        let error = parsed.diagnostics.first();
+        let span = error
+            .and_then(|e| e.labels.first())
+            .map_or(Span::default(), |s| s.span());
+        let message = error.map_or_else(
+            || "fatal parser error".into(),
+            |e| e.message.chars().take(1024).collect::<String>(),
+        );
+        let mut error = diagnostic(
+            source_url,
+            span,
+            format!("JavaScript parse error: {message}"),
+        );
+        error.kind = DiagnosticKind::Syntax;
+        return Err(error);
+    }
+    // Oxc determines strict semantic checks from the program directives.
+    // A synthetic AST directive represents the execution context while
+    // leaving original source locations and bytes intact. Remove it before
+    // lowering so it cannot affect the eval completion value.
+    let synthetic_strict = inherited_strict && !parsed.program.has_use_strict_directive();
+    if synthetic_strict {
+        parsed
+            .program
+            .directives
+            .push(Directive::new_use_strict(&AstBuilder::new(allocator)));
+    }
+    phase.next(profile, CompilePhase::AstGuard);
+    struct AstGuard<'p> {
+        profile: Option<&'p mut AstProfile>,
+        depth: usize,
+        nodes: usize,
+        depth_limit: usize,
+        node_limit: usize,
+    }
+    impl<'a> Visit<'a> for AstGuard<'_> {
+        fn enter_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            if self.depth >= self.depth_limit {
+                mantle_guard::fail("JavaScript AST depth limit exceeded");
+            }
+            if self.nodes >= self.node_limit {
+                mantle_guard::fail("JavaScript AST node limit exceeded");
+            }
+            self.depth += 1;
+            self.nodes += 1;
+            if let Some(profile) = &mut self.profile {
+                profile.nodes = self.nodes;
+                profile.peak_depth = profile.peak_depth.max(self.depth);
+            }
+        }
+        fn leave_node(&mut self, _: oxc_ast::AstKind<'a>) {
+            self.depth -= 1;
+        }
+    }
+    let mut guard = AstGuard {
+        profile: profile.as_deref_mut().map(|profile| &mut profile.ast),
+        depth: 0,
+        nodes: *ast_nodes,
+        depth_limit: limits.lowering_depth,
+        node_limit: limits.ast_nodes,
+    };
+    guard.visit_program(&parsed.program);
+    *ast_nodes = guard.nodes;
+    phase.next(profile, CompilePhase::Semantic);
+    let semantic = SemanticBuilder::new_compiler().build(&parsed.program);
+    if let Some(error) = semantic.diagnostics.first() {
+        let span = error.labels.first().map_or(Span::default(), |s| s.span());
+        let message: String = error.message.chars().take(1024).collect();
+        let mut error = diagnostic(
+            source_url,
+            span,
+            format!("JavaScript scope error: {message}"),
+        );
+        error.kind = DiagnosticKind::Syntax;
+        return Err(error);
+    }
+    if synthetic_strict {
+        parsed.program.directives.pop();
+    }
+    Ok(parsed.program)
 }
 
 pub(crate) fn diagnostic(url: &str, span: Span, message: impl Into<String>) -> Diagnostic {
