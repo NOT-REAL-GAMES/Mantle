@@ -3,6 +3,7 @@
 mod lower;
 
 use oxc_allocator::{Allocator, mantle_guard};
+use oxc_ast::{ast::Directive, builder::AstBuilder};
 use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
 use oxc_semantic::SemanticBuilder;
@@ -171,11 +172,51 @@ pub fn compile_profiled(
     limits: CompileLimits,
 ) -> (Result<JsProgram, Diagnostic>, CompileProfile) {
     let source_type = match goal {
-        CompileGoal::Script => SourceType::cjs(),
+        CompileGoal::Script => SourceType::cjs().with_script(true),
         CompileGoal::Module => SourceType::mjs(),
     };
-    let (result, _, profile) = compile_goal(source_url, source, trust, limits, source_type, true);
+    let (result, _, profile) =
+        compile_goal(source_url, source, trust, limits, source_type, false, true);
     (result, profile.expect("profiling was requested"))
+}
+
+/// Profile eval using its real Script grammar and inherited strict context.
+/// Source bytes, spans, and URLs remain unchanged.
+pub fn compile_eval_profiled(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+    inherited_strict: bool,
+    limits: CompileLimits,
+) -> (Result<JsProgram, Diagnostic>, CompileProfile) {
+    let (result, _, profile) = compile_goal(
+        source_url,
+        source,
+        trust,
+        limits,
+        SourceType::cjs().with_script(true),
+        inherited_strict,
+        true,
+    );
+    (result, profile.expect("profiling was requested"))
+}
+
+/// Eval uses the same bounds as loaded scripts. A direct caller can supply
+/// strictness without inserting text or shifting diagnostic locations.
+pub fn compile_eval_measured(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+    inherited_strict: bool,
+) -> (Result<JsProgram, Diagnostic>, Duration) {
+    compile_goal_measured(
+        source_url,
+        source,
+        trust,
+        CompileLimits::default(),
+        SourceType::cjs().with_script(true),
+        inherited_strict,
+    )
 }
 
 pub fn compile(
@@ -208,6 +249,7 @@ pub fn compile_module_measured(
         trust,
         CompileLimits::default(),
         SourceType::mjs(),
+        false,
     )
 }
 
@@ -237,7 +279,14 @@ pub fn compile_with_limits_measured(
     trust: SourceTrust,
     limits: CompileLimits,
 ) -> (Result<JsProgram, Diagnostic>, Duration) {
-    compile_goal_measured(source_url, source, trust, limits, SourceType::cjs())
+    compile_goal_measured(
+        source_url,
+        source,
+        trust,
+        limits,
+        SourceType::cjs().with_script(true),
+        false,
+    )
 }
 
 fn compile_goal_measured(
@@ -246,8 +295,17 @@ fn compile_goal_measured(
     trust: SourceTrust,
     limits: CompileLimits,
     source_type: SourceType,
+    inherited_strict: bool,
 ) -> (Result<JsProgram, Diagnostic>, Duration) {
-    let (result, active, _) = compile_goal(source_url, source, trust, limits, source_type, false);
+    let (result, active, _) = compile_goal(
+        source_url,
+        source,
+        trust,
+        limits,
+        source_type,
+        inherited_strict,
+        false,
+    );
     (result, active)
 }
 
@@ -257,6 +315,7 @@ fn compile_goal(
     trust: SourceTrust,
     limits: CompileLimits,
     source_type: SourceType,
+    inherited_strict: bool,
     profiling: bool,
 ) -> (
     Result<JsProgram, Diagnostic>,
@@ -307,8 +366,14 @@ fn compile_goal(
             .spawn_scoped(scope, || {
                 let clock = JsActiveClock::start();
                 let mut profile = empty_profile();
-                let result =
-                    compile_inner(source_url, source, limits, source_type, profile.as_mut());
+                let result = compile_inner(
+                    source_url,
+                    source,
+                    limits,
+                    source_type,
+                    inherited_strict,
+                    profile.as_mut(),
+                );
                 let active = clock.elapsed();
                 if let Some(profile) = &mut profile {
                     profile.worker_active_time = active;
@@ -369,6 +434,7 @@ fn compile_inner(
     source: &str,
     limits: CompileLimits,
     source_type: SourceType,
+    inherited_strict: bool,
     mut profile: Option<&mut CompileProfile>,
 ) -> Result<JsProgram, Diagnostic> {
     let quota = mantle_guard::Scope::with_profile(
@@ -385,7 +451,7 @@ fn compile_inner(
         let allocator = Allocator::default();
         // default-features=false excludes Oxc's separate regex parser from
         // this build. The compatibility lane uses its own bounded parser.
-        let parsed = Parser::new(&allocator, source, source_type).parse();
+        let mut parsed = Parser::new(&allocator, source, source_type).parse();
         if parsed.fatal_error || !parsed.diagnostics.is_empty() {
             let error = parsed.diagnostics.first();
             let span = error
@@ -402,6 +468,17 @@ fn compile_inner(
             );
             error.kind = DiagnosticKind::Syntax;
             return Err(error);
+        }
+        // Oxc determines strict semantic checks from the program directives.
+        // A synthetic AST directive represents the execution context while
+        // leaving original source locations and bytes intact. Remove it before
+        // lowering so it cannot affect the eval completion value.
+        let synthetic_strict = inherited_strict && !parsed.program.has_use_strict_directive();
+        if synthetic_strict {
+            parsed
+                .program
+                .directives
+                .push(Directive::new_use_strict(&AstBuilder::new(&allocator)));
         }
         phase.next(&mut profile, CompilePhase::AstGuard);
         struct AstGuard<'p> {
@@ -452,7 +529,16 @@ fn compile_inner(
             return Err(error);
         }
         phase.next(&mut profile, CompilePhase::Lowering);
-        lower::compile(source_url, source, &parsed.program, limits)
+        if synthetic_strict {
+            parsed.program.directives.pop();
+        }
+        lower::compile(
+            source_url,
+            source,
+            &parsed.program,
+            limits,
+            inherited_strict,
+        )
     }));
     let result = match attempt {
         Ok(result) => result,

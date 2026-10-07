@@ -457,20 +457,59 @@ fn eval_program(strict: bool, argument: JsConstant) -> JsProgram {
     code
 }
 #[test]
-fn strict_direct_eval_string_is_an_explicit_error() {
+fn strict_direct_eval_forwards_inherited_context_and_keeps_declarations_local() {
+    struct Compiler {
+        called: bool,
+    }
+    impl JsHost for Compiler {
+        fn call(&mut self, _: &str, _: &JsValue, _: &[JsValue]) -> Result<JsValue, JsException> {
+            unreachable!()
+        }
+        fn compile(&mut self, _: &[u16], _: &str) -> Result<JsProgram, JsException> {
+            panic!("strict direct eval must use the contextual compiler callback")
+        }
+        fn compile_eval(
+            &mut self,
+            source: &[u16],
+            url: &str,
+            inherited_strict: bool,
+        ) -> Result<JsProgram, JsException> {
+            assert!(inherited_strict);
+            assert_eq!(source, "var secret=1".encode_utf16().collect::<Vec<_>>());
+            assert_eq!(url, "<eval>");
+            self.called = true;
+            let mut result = program(
+                vec![
+                    JsInstruction::Constant {
+                        dst: 0,
+                        value: JsConstant::Number(1.0),
+                    },
+                    JsInstruction::SetName {
+                        name: "secret".into(),
+                        src: 0,
+                    },
+                    JsInstruction::Return { value: 0 },
+                ],
+                1,
+            );
+            result.functions[0].strict = true;
+            result.functions[0].locals.push("secret".into());
+            Ok(result)
+        }
+    }
     let mut runtime = JsRuntime::new(JsLimits::default());
+    runtime.define_global("secret", JsValue::Number(7.0));
     runtime
         .install(eval_program(
             true,
             JsConstant::String("var secret=1".encode_utf16().collect()),
         ))
         .unwrap();
-    let error = runtime.run(&mut JsEmptyHost).unwrap_err();
-    assert!(
-        runtime
-            .describe_error(&error)
-            .contains("SyntaxError: strict eval scope is not implemented")
-    );
+    let mut compiler = Compiler { called: false };
+    while runtime.run(&mut compiler).unwrap() == JsRunResult::Yielded {}
+    assert!(compiler.called);
+    assert_eq!(runtime.last_result(), &JsValue::Number(1.0));
+    assert_eq!(runtime.get_global("secret"), JsValue::Number(7.0));
 }
 #[test]
 fn strict_direct_eval_preserves_nonstring_and_shadowed_calls() {
@@ -497,7 +536,7 @@ fn strict_direct_eval_preserves_nonstring_and_shadowed_calls() {
     assert_eq!(runtime.last_result(), &JsValue::Number(17.0));
 }
 #[test]
-fn eval_source_with_own_strict_directive_is_rejected_before_execution() {
+fn eval_source_with_own_strict_directive_is_isolated_for_direct_and_indirect_calls() {
     struct Compiler;
     impl JsHost for Compiler {
         fn call(&mut self, _: &str, _: &JsValue, _: &[JsValue]) -> Result<JsValue, JsException> {
@@ -519,6 +558,7 @@ fn eval_source_with_own_strict_directive_is_rejected_before_execution() {
                 1,
             );
             result.functions[0].strict = true;
+            result.functions[0].locals.push("leaked".into());
             Ok(result)
         }
     }
@@ -529,12 +569,8 @@ fn eval_source_with_own_strict_directive_is_rejected_before_execution() {
             JsConstant::String("'use strict'; var leaked=99".encode_utf16().collect()),
         ))
         .unwrap();
-    let error = runtime.run(&mut Compiler).unwrap_err();
-    assert!(
-        runtime
-            .describe_error(&error)
-            .contains("strict eval scope is not implemented")
-    );
+    while runtime.run(&mut Compiler).unwrap() == JsRunResult::Yielded {}
+    assert_eq!(runtime.last_result(), &JsValue::Number(99.0));
     assert_eq!(runtime.get_global("leaked"), JsValue::Undefined);
     let indirect = runtime.get_global("eval");
     runtime
@@ -544,12 +580,8 @@ fn eval_source_with_own_strict_directive_is_rejected_before_execution() {
             vec![JsValue::string("'use strict'")],
         )
         .unwrap();
-    let error = runtime.run(&mut Compiler).unwrap_err();
-    assert!(
-        runtime
-            .describe_error(&error)
-            .contains("strict eval scope is not implemented")
-    );
+    while runtime.run(&mut Compiler).unwrap() == JsRunResult::Yielded {}
+    assert_eq!(runtime.last_result(), &JsValue::Number(99.0));
     assert_eq!(runtime.get_global("leaked"), JsValue::Undefined);
 }
 

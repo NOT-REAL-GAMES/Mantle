@@ -7,6 +7,9 @@ import { fileURLToPath } from 'node:url';
 
 const binary = process.env.MANTLE_JS_EVAL ?? fileURLToPath(new URL('../target/debug/examples/eval', import.meta.url));
 const cases = [
+  ['strict direct eval', "function f(){'use strict';return eval('var secret=1;secret;');}var result=f();"],
+  ['strict source direct eval', `function f(){return eval('"use strict";var secret=1;secret;');}var result=f();`],
+  ['strict eval isolates declarations and closes over caller', "function f(x){'use strict';var saved=eval('var local=x+1;(function(){return local;});');return typeof local+':'+saved();}var result=f(41);"],
   ['class rejects bound arrow heritage', "var B=(()=>0).bind(null);B.prototype={};var result='accepted';try{class C extends B{}}catch(e){result=e.name;}"],
   ['class bound ordinary heritage constructible', "function A(v){this.n=v;}var Bound=A.bind(null,40);Bound.prototype=A.prototype;class B extends Bound{}var result=new B().n;"],
   ['class super array length receiver truncates', "class A{}class C extends A{m(){super.length=1;}}var a=[1,2,3];C.prototype.m.call(a);var result=a.length+':'+a[1];"],
@@ -267,8 +270,6 @@ for (const [name, setup, expected] of [
 // explicitly until it implements their scope/prototype semantics.
 for (const [name, source, stage] of [
   ['prototype initializer', 'var o={__proto__:{x:42}};var result=o.x;', 'compile'],
-  ['strict direct eval', "function f(){'use strict';return eval('var secret=1;secret;');}var result=f();", 'runtime'],
-  ['strict source direct eval', `function f(){return eval('"use strict";var secret=1;secret;');}var result=f();`, 'runtime'],
 ]) {
   test(`Unsupported JS rejects explicitly: ${name}`, {skip: !existsSync(binary) ? 'Build rustscript-js examples before differential execution' : false}, () => {
     new vm.Script(source).runInContext(vm.createContext(Object.create(null)), {timeout:250});

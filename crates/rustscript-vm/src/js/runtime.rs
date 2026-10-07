@@ -8,12 +8,19 @@ use super::*;
 
 #[path = "annex_b.rs"]
 mod annex_b;
+#[path = "arrays.rs"]
+mod arrays;
+#[path = "builtin_metadata.rs"]
+mod builtin_metadata;
 #[path = "builtins_content.rs"]
 mod builtins_content;
 #[path = "classes.rs"]
 mod classes;
 #[path = "gc_heap.rs"]
 mod gc_heap;
+#[path = "inspection.rs"]
+mod inspection;
+pub use inspection::JsExceptionInfo;
 
 const MAX_HEAP: usize = 32 * 1024 * 1024;
 static NEXT_REALM: AtomicU64 = AtomicU64::new(1);
@@ -117,6 +124,21 @@ pub trait JsHost {
         Err(JsException::syntax_error(
             "dynamic compilation is unavailable",
         ))
+    }
+    /// Direct eval inherits its caller's strictness during parsing/semantic
+    /// validation, before bytecode is generated. Function constructors do not.
+    fn compile_eval(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        inherited_strict: bool,
+    ) -> Result<JsProgram, JsException> {
+        if inherited_strict {
+            return Err(JsException::syntax_error(
+                "host compiler does not support inherited strict eval",
+            ));
+        }
+        self.compile(source, url)
     }
 }
 #[derive(Default)]
@@ -782,9 +804,23 @@ impl JsRuntime {
         Ok(id)
     }
     fn object(&mut self, kind: ObjectKind, prototype: Option<u64>) -> Result<JsValue, JsError> {
+        let properties = if let ObjectKind::Array(length) = kind {
+            vec![Property {
+                key: key("length"),
+                value: JsValue::Number(f64::from(length)),
+                getter: None,
+                setter: None,
+                accessor: false,
+                writable: true,
+                enumerable: false,
+                configurable: false,
+            }]
+        } else {
+            Vec::new()
+        };
         self.allocate(HeapEntry::Object(Object {
             prototype,
-            properties: Vec::new(),
+            properties,
             kind,
             extensible: true,
         }))
@@ -845,7 +881,14 @@ impl JsRuntime {
         if let ObjectKind::Array(length) = &mut object.kind
             && let Some(index) = array_index(&name)
         {
-            *length = (*length).max(index.saturating_add(1));
+            *length = (*length).max(index + 1);
+            let value = JsValue::Number(f64::from(*length));
+            object
+                .properties
+                .iter_mut()
+                .find(|p| p.key == key("length"))
+                .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
+                .value = value;
         }
         Ok(())
     }
@@ -862,10 +905,15 @@ impl JsRuntime {
         Ok(())
     }
     fn builtin(&mut self, name: &str) -> Result<JsValue, JsError> {
-        self.object(
+        let value = self.object(
             ObjectKind::Builtin(name.to_owned()),
             Some(self.function_prototype),
-        )
+        )?;
+        let JsValue::Object(id) = value else {
+            unreachable!()
+        };
+        self.initialize_builtin_metadata(id, name)?;
+        Ok(value)
     }
     fn method(&mut self, object: u64, name: &str, builtin: &str) -> Result<(), JsError> {
         let function = self.builtin(builtin)?;
@@ -1114,11 +1162,13 @@ impl JsRuntime {
             })?
         };
         let variable_environment = if let FrameKind::Eval { variable } = kind {
-            variable
+            if strict { environment } else { variable }
         } else {
             environment
         };
-        if let FrameKind::Eval { variable } = kind {
+        if let FrameKind::Eval { variable } = kind
+            && !strict
+        {
             for name in &locals {
                 let mut current = parent;
                 while let Some(HeapEntry::Environment { parent, bindings }) =
@@ -1708,28 +1758,12 @@ impl JsRuntime {
                 if direct {
                     if let Some(JsValue::String(source)) = args.first() {
                         let caller = self.frames.last().expect("frame");
-                        if self.programs[caller.program as usize].functions
+                        let inherited_strict = self.programs[caller.program as usize].functions
                             [caller.function as usize]
-                            .strict
-                        {
-                            return Err(JsException::syntax_error(
-                                "strict eval scope is not implemented",
-                            )
-                            .into());
-                        }
+                            .strict;
                         self.charge(source.len() as u64)?;
-                        let result = host.compile(source, "<eval>");
+                        let result = host.compile_eval(source, "<eval>", inherited_strict);
                         let program = self.finish_host(host, result)?;
-                        if program
-                            .functions
-                            .get(program.entry as usize)
-                            .is_some_and(|entry| entry.strict)
-                        {
-                            return Err(JsException::syntax_error(
-                                "strict eval scope is not implemented",
-                            )
-                            .into());
-                        }
                         let id = self.add_program(program)?;
                         let function = self.programs[id as usize].entry;
                         let frame = self.frames.last().expect("frame");
@@ -2149,6 +2183,9 @@ impl JsRuntime {
                     self.invoke_guest(id, this, args, destination, new_target, host)
                 }
                 ObjectKind::Builtin(name) => {
+                    if construct && !builtin_metadata::is_constructor(&name) {
+                        return Err(JsException::type_error("builtin is not a constructor").into());
+                    }
                     self.call_builtin(&name, this, args, destination, construct, host)
                 }
                 ObjectKind::Bound {
@@ -2636,10 +2673,20 @@ impl JsRuntime {
         new_value: JsValue,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
-        self.charge(1)?;
         let strict = self.frames.last().is_some_and(|frame| {
             self.programs[frame.program as usize].functions[frame.function as usize].strict
         });
+        self.set_with_throw(value, name, new_value, host, strict)
+    }
+    fn set_with_throw(
+        &mut self,
+        value: &JsValue,
+        name: Key,
+        new_value: JsValue,
+        host: &mut impl JsHost,
+        strict: bool,
+    ) -> Result<(), Fault> {
+        self.charge(1)?;
         match value {
             JsValue::Object(id) => {
                 if let Some(property) = self.descriptor(*id, &name)?
@@ -2663,20 +2710,9 @@ impl JsRuntime {
                     return Ok(());
                 }
                 if matches!(object.kind, ObjectKind::Array(_)) && name == key("length") {
-                    let length = self.number_value(&new_value)?;
-                    if length < 0.0
-                        || length > f64::from(u32::MAX)
-                        || length.fract() != 0.0
-                        || !length.is_finite()
-                    {
-                        return Err(JsException::new("RangeError", "invalid array length").into());
-                    }
-                    let length = length as u32;
-                    let object = self.get_object_mut(*id)?;
-                    object
-                        .properties
-                        .retain(|p| array_index(&p.key).is_none_or(|index| index < length));
-                    object.kind = ObjectKind::Array(length);
+                    return self.array_assign_length(*id, &new_value, strict);
+                }
+                if !self.array_index_writable(*id, &name, strict)? {
                     return Ok(());
                 }
                 let mapping = if let ObjectKind::Arguments {
@@ -3033,7 +3069,46 @@ impl JsRuntime {
             ),
             (
                 self.date_prototype,
-                &["getTime", "valueOf", "toString", "toISOString"][..],
+                &[
+                    "getTime",
+                    "valueOf",
+                    "toString",
+                    "toISOString",
+                    "getFullYear",
+                    "getUTCFullYear",
+                    "getMonth",
+                    "getUTCMonth",
+                    "getDate",
+                    "getUTCDate",
+                    "getDay",
+                    "getUTCDay",
+                    "getHours",
+                    "getUTCHours",
+                    "getMinutes",
+                    "getUTCMinutes",
+                    "getSeconds",
+                    "getUTCSeconds",
+                    "getMilliseconds",
+                    "getUTCMilliseconds",
+                    "getTimezoneOffset",
+                    "getYear",
+                    "setTime",
+                    "setFullYear",
+                    "setUTCFullYear",
+                    "setMonth",
+                    "setUTCMonth",
+                    "setDate",
+                    "setUTCDate",
+                    "setHours",
+                    "setUTCHours",
+                    "setMinutes",
+                    "setUTCMinutes",
+                    "setSeconds",
+                    "setUTCSeconds",
+                    "setMilliseconds",
+                    "setUTCMilliseconds",
+                    "setYear",
+                ][..],
                 "Date.prototype",
             ),
             (
@@ -3098,6 +3173,7 @@ impl JsRuntime {
         }
         self.define_global("Math", math);
         self.install_content_prototype_accessors()?;
+        self.finish_intrinsic_metadata()?;
         self.collect();
         Ok(())
     }
@@ -3358,6 +3434,37 @@ impl JsRuntime {
                     return Err(JsException::type_error("Date method receiver").into());
                 }
             }
+            method
+                if method.starts_with("Date.prototype.get")
+                    || method.starts_with("Date.prototype.set") =>
+            {
+                let JsValue::Object(id) = this else {
+                    return Err(JsException::type_error("Date method receiver").into());
+                };
+                let ObjectKind::Date(value) = self.get_object(id)?.kind else {
+                    return Err(JsException::type_error("Date method receiver").into());
+                };
+                let field = method.strip_prefix("Date.prototype.").expect("Date method");
+                let value = if field.starts_with("get") {
+                    super::date::get(value, field)?
+                } else {
+                    let count = match field {
+                        "setFullYear" | "setUTCFullYear" | "setMinutes" | "setUTCMinutes" => 3,
+                        "setMonth" | "setUTCMonth" | "setSeconds" | "setUTCSeconds" => 2,
+                        "setHours" | "setUTCHours" => 4,
+                        _ => 1,
+                    };
+                    let arguments = args
+                        .iter()
+                        .take(count)
+                        .map(|argument| self.number_value(argument))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let result = super::date::set(value, field, &arguments)?;
+                    self.get_object_mut(id)?.kind = ObjectKind::Date(result);
+                    result
+                };
+                JsValue::Number(value)
+            }
             "Error" | "TypeError" | "ReferenceError" | "SyntaxError" | "RangeError"
             | "URIError" | "EvalError" => {
                 let message = if matches!(arg(0), JsValue::Undefined) {
@@ -3400,17 +3507,8 @@ impl JsRuntime {
                     return Ok(InvocationResult::Value(arg(0)));
                 };
                 self.charge(source.len() as u64)?;
-                let result = host.compile(&source, "<eval>");
+                let result = host.compile_eval(&source, "<eval>", false);
                 let program = self.finish_host(host, result)?;
-                if program
-                    .functions
-                    .get(program.entry as usize)
-                    .is_some_and(|entry| entry.strict)
-                {
-                    return Err(
-                        JsException::syntax_error("strict eval scope is not implemented").into(),
-                    );
-                }
                 let id = self.add_program(program)?;
                 let function = self.programs[id as usize].entry;
                 self.push_frame(
@@ -3521,9 +3619,7 @@ impl JsRuntime {
                         let object = self.get_object(*id)?;
                         object.properties.iter().any(|p| {
                             p.key == property && (name.ends_with("hasOwnProperty") || p.enumerable)
-                        }) || matches!(object.kind, ObjectKind::Array(_))
-                            && property == key("length")
-                            && name.ends_with("hasOwnProperty")
+                        })
                     }
                     JsValue::HostObject(id) => {
                         let result = host.keys(*id);
@@ -3571,9 +3667,9 @@ impl JsRuntime {
                         .iter()
                         .map(|p| p.key.clone())
                         .collect();
-                    if matches!(self.get_object(id)?.kind, ObjectKind::Array(_)) {
-                        keys.push(key("length"));
-                    }
+                    // Numeric own keys precede other keys; stable sorting preserves
+                    // insertion order for length and ordinary string properties.
+                    keys.sort_by_key(|key| array_index(key).map_or((1, 0), |index| (0, index)));
                 }
                 self.array(keys.into_iter().map(|k| Some(JsValue::utf16(k))).collect())?
             }
@@ -3939,6 +4035,11 @@ impl JsRuntime {
                 .get(&descriptor, &key("configurable"), host)?
                 .is_truthy()
         }
+        let is_array = matches!(self.get_object(id)?.kind, ObjectKind::Array(_));
+        let is_array_length = is_array && name == key("length");
+        if is_array_length && has_value {
+            property.value = JsValue::Number(f64::from(self.array_length_number(&property.value)?));
+        }
         if let Some(old) = old
             && !old.configurable
         {
@@ -3956,6 +4057,12 @@ impl JsRuntime {
                 )
                 .into());
             }
+        }
+        if is_array_length {
+            return self.array_apply_length(id, property, true);
+        }
+        if is_array {
+            self.array_index_writable(id, &name, true)?;
         }
         self.charge_bytes(property.key.len() * 2 + value_bytes(&property.value) + 128)?;
         let mapping = if let ObjectKind::Arguments {
@@ -3986,8 +4093,23 @@ impl JsRuntime {
             }
         }
         let object = self.get_object_mut(id)?;
-        object.properties.retain(|p| p.key != name);
-        object.properties.push(property);
+        if let Some(old) = object.properties.iter_mut().find(|p| p.key == name) {
+            *old = property;
+        } else {
+            object.properties.push(property);
+        }
+        if let ObjectKind::Array(length) = &mut object.kind
+            && let Some(index) = array_index(&name)
+        {
+            *length = (*length).max(index + 1);
+            let value = JsValue::Number(f64::from(*length));
+            object
+                .properties
+                .iter_mut()
+                .find(|p| p.key == key("length"))
+                .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
+                .value = value;
+        }
         Ok(())
     }
     fn array_length(&mut self, value: &JsValue, host: &mut impl JsHost) -> Result<usize, Fault> {
@@ -4096,14 +4218,14 @@ impl JsRuntime {
         let value = match name {
             "Array.prototype.push" => {
                 for (index, value) in args.iter().enumerate() {
-                    self.set(
+                    self.array_put(
                         &this,
                         key(&(length + index).to_string()),
                         value.clone(),
                         host,
                     )?
                 }
-                self.set(
+                self.array_put(
                     &this,
                     key("length"),
                     JsValue::Number((length + args.len()) as f64),
@@ -4113,13 +4235,13 @@ impl JsRuntime {
             }
             "Array.prototype.pop" => {
                 if length == 0 {
-                    self.set(&this, key("length"), JsValue::Number(0.0), host)?;
+                    self.array_put(&this, key("length"), JsValue::Number(0.0), host)?;
                     JsValue::Undefined
                 } else {
                     let property = key(&(length - 1).to_string());
                     let value = self.get(&this, &property, host)?;
-                    self.delete(&this, &property, host)?;
-                    self.set(
+                    self.array_delete(&this, &property, host)?;
+                    self.array_put(
                         &this,
                         key("length"),
                         JsValue::Number((length - 1) as f64),
@@ -4139,15 +4261,15 @@ impl JsRuntime {
                     let target = key(&(index - 1).to_string());
                     if self.has(&this, &source, host)? {
                         let value = self.get(&this, &source, host)?;
-                        self.set(&this, target, value, host)?
+                        self.array_put(&this, target, value, host)?
                     } else {
-                        self.delete(&this, &target, host)?;
+                        self.array_delete(&this, &target, host)?;
                     }
                 }
                 if length > 0 {
-                    self.delete(&this, &key(&(length - 1).to_string()), host)?;
+                    self.array_delete(&this, &key(&(length - 1).to_string()), host)?;
                 }
-                self.set(
+                self.array_put(
                     &this,
                     key("length"),
                     JsValue::Number(length.saturating_sub(1) as f64),
@@ -4161,15 +4283,15 @@ impl JsRuntime {
                     let target = key(&(index + args.len()).to_string());
                     if self.has(&this, &source, host)? {
                         let value = self.get(&this, &source, host)?;
-                        self.set(&this, target, value, host)?
+                        self.array_put(&this, target, value, host)?
                     } else {
-                        self.delete(&this, &target, host)?;
+                        self.array_delete(&this, &target, host)?;
                     }
                 }
                 for (index, value) in args.iter().enumerate() {
-                    self.set(&this, key(&index.to_string()), value.clone(), host)?
+                    self.array_put(&this, key(&index.to_string()), value.clone(), host)?
                 }
-                self.set(
+                self.array_put(
                     &this,
                     key("length"),
                     JsValue::Number((length + args.len()) as f64),
@@ -4289,14 +4411,14 @@ impl JsRuntime {
                         None
                     };
                     if let Some(v) = rv {
-                        self.set(&this, lk.clone(), v, host)?
+                        self.array_put(&this, lk.clone(), v, host)?
                     } else {
-                        self.delete(&this, &lk, host)?;
+                        self.array_delete(&this, &lk, host)?;
                     }
                     if let Some(v) = lv {
-                        self.set(&this, rk.clone(), v, host)?
+                        self.array_put(&this, rk.clone(), v, host)?
                     } else {
-                        self.delete(&this, &rk, host)?;
+                        self.array_delete(&this, &rk, host)?;
                     }
                 }
                 this
@@ -4329,15 +4451,15 @@ impl JsRuntime {
                     .collect::<Vec<_>>();
                 for (i, value) in new.into_iter().enumerate() {
                     if let Some(value) = value {
-                        self.set(&this, key(&i.to_string()), value, host)?
+                        self.array_put(&this, key(&i.to_string()), value, host)?
                     } else {
-                        self.delete(&this, &key(&i.to_string()), host)?;
+                        self.array_delete(&this, &key(&i.to_string()), host)?;
                     }
                 }
                 for i in length - delete + added..length {
-                    self.delete(&this, &key(&i.to_string()), host)?;
+                    self.array_delete(&this, &key(&i.to_string()), host)?;
                 }
-                self.set(
+                self.array_put(
                     &this,
                     key("length"),
                     JsValue::Number((length - delete + added) as f64),

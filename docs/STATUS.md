@@ -3,6 +3,80 @@
 Date: 2026-10-07. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## ES5 Test262 checkpoint: 9,503 / 11,552
+
+The JavaScript-to-Rustscript lane now has a reproducible Test262 runner, pinned to
+the upstream `es5-tests` revision `7da91bceb9ce7613f87db47ddd1292a2dda58b42`.
+Its primary denominator is **11,552 ES5/ES5.1 variants**, following the original
+runner's strictness selection and exact combined harness/test Script. The
+unmodified corpus stays in ignored `vendor/`; its license, hashes, metadata
+policy and commands are in [tools/test262/README.md](../tools/test262/README.md).
+Tests run in fresh bounded Rustscript realms. Node is only an independent
+reference run, never the page runtime or an adapter.
+
+The original full run recorded **278 syntax-negative passes, 11,272 harness
+blockers and 2 parent-process timeouts**. Missing Date accessors stopped the
+upstream harness before most bodies ran. Both timeouts reproduced separately
+as the same harness failure in under 23 ms; the original report is unchanged.
+After adding calendar accessors, the first full harness-unblocked run recorded
+**8,787 pass / 2,476 fail / 233 unsupported / 56 resource failures**: **76.06% raw
+passes**, not an ES5 conformance claim. All 11,552 cases remain in the denominator.
+
+The separate Node 18.16.1 run recorded **11,212 pass / 333 fail / 2 resource /
+5 timeouts**. Modern grammar, property attributes, global-context behavior and
+array length conversion differ from historical ES5 expectations. These results
+are paired with Mantle's outcomes, without automatically excluding tests or
+treating every Node difference as an edition exemption. The first paired run has
+8,744 passes in both engines and 2,203 Mantle failures where Node passes.
+
+The verified first batch reaches **9,503 pass / 1,762 fail / 233 unsupported /
+53 resource / 1 timeout**, or **82.26% raw passes**, improving 716 cases. The
+timeout passed in a separate retry under the unchanged deadline; the full-run
+count is not rewritten. The new run pairs 9,460 passes with Node and retains
+1,489 Mantle failures where Node passes. ES5 parity is **not complete**.
+
+Implemented and tested: real array `length` descriptors, nonwritable growth
+rules, sparse truncation rollback and protected mutator writes; intrinsic
+arities/attributes/constants and constructor restrictions; actual Script grammar;
+strict eval's inherited parsing context and isolated declarations; Date calendar
+getters/setters and a checked inverse for ancient dates rejected by macOS
+`mktime`. Modern configurable function metadata is retained and historical
+expectation differences stay visible. Guest callbacks/coercions in several native builtins,
+`with`, identifier deletion, JSON and parts of Date/Array/Number remain gaps.
+No compiler or VM resource allowance was increased. This language suite does
+not establish new browser API support, Apple build success, physical-device
+behavior, or worldwide distribution eligibility; those gates remain separate.
+Raw evidence is in `artifacts/test262-es5/{baseline,date-accessors,node,batch1}`
+with paired reports and saved Mantle driver hashes. Portable gates pass:
+**459 Rust tests, 363 Node tests, five driver tests**, formatting, Clippy, the
+WASM probe build and native diagnostic probe. All four Xcode macOS/iOS
+Debug/Release builds and the command-line macOS build pass, preserving the three
+pre-existing user project/scheme edits. macOS passes **195 fixture checks** and
+**15 live HTML5test checks in each configuration**. The paired physical iPhone
+passes **108 fixture + 15 live checklist checks in each configuration**, with no
+simulator used; the verified Release app is restored afterward. These are app
+checks, while the full Test262 corpus runs on the development Mac.
+
+The real checklist remains **12/588**. Its maximum JS job takes **1,612,704 µs
+Debug / 317,115 µs Release on Mac**, and **1,455,320 µs Debug / 253,949 µs Release
+on iPhone**, within the unchanged two-second limit. The Mac maximum job charges
+8,822,160 units, below ten million. Release bundle logical bytes are **9,636,986
+CLI / 12,125,593 Xcode Mac / 11,975,840 iPhone**, all below 64 MiB. Manual touch,
+text-input parity, browser-wide compatibility and worldwide distribution gates
+are not inferred from these automated checks.
+
+Fresh 2× offscreen measurements pass all eight existing targets: median first
+GPU submission **239.25 ms** versus the previous **233.59 ms**; range
+**216.65–1,401.35 ms**, retaining the first-launch outlier. Blank/counter settled
+physical footprints are **35.09 / 40.66 MiB** versus **34.97 / 40.33 MiB**;
+30-second idle CPU is **0.083% / 0.063%** of one core. Neither VM frames nor GPU
+submissions advance at idle. The measurement does not assert presentation timing
+or iPhone power behavior. Evidence is `artifacts/test262-es5/measure/summary.json`.
+The reproducible source patch and clean-index reapplication proof are
+`artifacts/test262-es5/source.patch` and `source-reproduction.json`; native
+outputs, the corpus checkout, device evidence and unrelated Xcode edits are
+excluded.
+
 ## Current checkpoint: weight-stress profiling, checklist layout and iPhone scrolling
 
 The main live HTML5test page completes at **12/588** on macOS and the physical

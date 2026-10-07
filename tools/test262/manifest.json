@@ -1,0 +1,91 @@
+{
+  "schemaVersion": 1,
+  "repository": "https://github.com/tc39/test262.git",
+  "ref": "refs/heads/es5-tests",
+  "commit": "7da91bceb9ce7613f87db47ddd1292a2dda58b42",
+  "suiteTree": "1ea9700b7bb5dda8d437cbb2baed607058e7c83f",
+  "license": "LICENSE.test262",
+  "suiteFiles": 11725,
+  "suiteSHA256": "68112b3f9e2bd04212b056daf66b92b6883bebc31873681be24561cd938f3ea9",
+  "hashAlgorithm": "SHA-256 of sorted UTF-8 path + NUL + file SHA-256 hex + LF, paths relative to checkout",
+  "harness": [
+    "cth.js",
+    "sta.js",
+    "ed.js",
+    "testBuiltInObject.js",
+    "testIntl.js"
+  ],
+  "files": {
+    "LICENSE": {
+      "bytes": 2299,
+      "sha256": "f9215fd81c507c12df8732c7450b1e09f8a5cbf5daa14cd7081f8aec70012c7f"
+    },
+    "test/config/excludelist.xml": {
+      "bytes": 138,
+      "sha256": "a1764ee25464f80ca6d6f9f9ac89e6a4b5eb9d80fb70f75c2672d9fcab96e068"
+    },
+    "tools/packaging/test262.py": {
+      "bytes": 18170,
+      "sha256": "963d628b49c8f3854613ad0e89bd0dcf32023c8e7428c9e59672360b130f7d12"
+    },
+    "tools/packaging/parseTestRecord.py": {
+      "bytes": 1972,
+      "sha256": "babe15b3fdc6b559d1e28978058fe7dd5817c5bee9b58b9a4f0943506fe656db"
+    },
+    "test/harness/gs.js": {
+      "bytes": 2627,
+      "sha256": "472e02597cfc50e29829058f40dc9c220adf77aa3f78d7de94401f5a95074c69"
+    },
+    "test/harness/cth.js": {
+      "bytes": 592,
+      "sha256": "038dd612f549e4580a2d63a42261262e32bf0772ccada0620faeeaf74fab0fd7"
+    },
+    "test/harness/sta.js": {
+      "bytes": 25942,
+      "sha256": "815579cc0eb4f1494dd50d8517143d25e1793168b1df82ffd48097be88089d80"
+    },
+    "test/harness/ed.js": {
+      "bytes": 1120,
+      "sha256": "655d3e7731392490a2cd77520f950aedc5cd2ad41914a6eb3216e8c1d0627009"
+    },
+    "test/harness/testBuiltInObject.js": {
+      "bytes": 5096,
+      "sha256": "9aa4aba291669bc4c64894bc00d58b011b15c1747dbda9d456e243f86f9fcc22"
+    },
+    "test/harness/testIntl.js": {
+      "bytes": 40209,
+      "sha256": "de568aa62ffc0a0b5cdbf02034783e3dba8d5b615da80bfd48e137ac436d5422"
+    }
+  },
+  "scope": {
+    "primary": {
+      "directories": [
+        "annexB",
+        "ch06",
+        "ch07",
+        "ch08",
+        "ch09",
+        "ch10",
+        "ch11",
+        "ch12",
+        "ch13",
+        "ch14",
+        "ch15"
+      ],
+      "files": 11552,
+      "onlyStrict": 646,
+      "noStrict": 406,
+      "unmarked": 10500,
+      "defaultVariants": 11552,
+      "bothVariants": 22052
+    },
+    "excluded": {
+      "bestPractice": 20,
+      "intl402": 153
+    }
+  },
+  "defaultUnmarkedMode": "non_strict",
+  "upstreamExcludedIds": [
+    "example"
+  ]
+}

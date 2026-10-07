@@ -1,5 +1,5 @@
 //! Differential-test driver: bounded JavaScript source in, normalized result out.
-use rustscript_js::{DiagnosticKind, SourceTrust, compile, compile_measured};
+use rustscript_js::{DiagnosticKind, SourceTrust, compile, compile_eval_measured};
 use rustscript_vm::js::{
     JsException, JsHost, JsLimits, JsProgram, JsRunResult, JsRuntime, JsValue,
 };
@@ -24,9 +24,18 @@ impl JsHost for Host {
         )))
     }
     fn compile(&mut self, source: &[u16], url: &str) -> Result<JsProgram, JsException> {
+        self.compile_eval(source, url, false)
+    }
+    fn compile_eval(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        inherited_strict: bool,
+    ) -> Result<JsProgram, JsException> {
         let text = String::from_utf16(source)
             .map_err(|_| JsException::syntax_error("source contains a lone surrogate"))?;
-        let (program, active) = compile_measured(url, &text, SourceTrust::TrustedFixture);
+        let (program, active) =
+            compile_eval_measured(url, &text, SourceTrust::TrustedFixture, inherited_strict);
         self.compiler_time += active;
         program.map_err(|e| {
             if matches!(e.kind, DiagnosticKind::Resource | DiagnosticKind::Internal) {

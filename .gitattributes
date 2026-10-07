@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# Preserve the pinned upstream license bytes, including its original whitespace.
+tools/test262/LICENSE.test262 -text -whitespace

@@ -1,12 +1,22 @@
 //! Date arithmetic uses proleptic Gregorian civil dates. Local construction
 //! delegates timezone/DST interpretation to the operating system, not UTC.
 use super::JsException;
+#[path = "date_accessors.rs"]
+mod accessors;
+
+pub(super) fn get(value: f64, field: &str) -> Result<f64, JsException> {
+    accessors::get(value, field)
+}
+pub(super) fn set(value: f64, field: &str, args: &[f64]) -> Result<f64, JsException> {
+    accessors::set(value, field, args)
+}
 const DAY: f64 = 86_400_000.0;
 pub(super) fn clip(value: f64) -> f64 {
     if !value.is_finite() || value.abs() > 8_640_000_000_000_000.0 {
         f64::NAN
     } else {
-        value.trunc()
+        let result = value.trunc();
+        if result == 0.0 { 0.0 } else { result }
     }
 }
 pub(super) fn construct(parts: &[f64], local: bool) -> Result<f64, JsException> {
@@ -274,7 +284,23 @@ fn local_from_wall(value: f64) -> Result<f64, JsException> {
     // pointer references writable initialized storage for the entire call,
     // and mktime retains no pointer. The supported platforms use i64 time_t.
     let seconds = unsafe { mktime(&mut time) };
-    Ok(seconds as f64 * 1000.0 + f64::from(millis))
+    let result = seconds as f64 * 1000.0 + f64::from(millis);
+    // -1 is both mktime's failure sentinel and a valid instant. Darwin rejects
+    // some ancient civil years which localtime_r can still represent. Verify
+    // the inverse before accepting the sentinel as a real 1969 timestamp.
+    if seconds != -1 || accessors::local_wall(result)? == value {
+        return Ok(result);
+    }
+    let mut candidate = value;
+    for _ in 0..3 {
+        candidate += value - accessors::local_wall(candidate)?;
+        if accessors::local_wall(candidate)? == value {
+            return Ok(candidate);
+        }
+    }
+    Err(JsException::type_error(
+        "platform cannot resolve this local calendar time",
+    ))
 }
 #[cfg(not(all(
     target_pointer_width = "64",
@@ -288,6 +314,23 @@ fn local_from_wall(_value: f64) -> Result<f64, JsException> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn time_clip_normalizes_zero_after_truncation() {
+        for value in [-0.0, -0.5, 0.0, 0.5] {
+            assert_eq!(clip(value).to_bits(), 0.0f64.to_bits());
+        }
+    }
+    #[cfg(all(
+        target_pointer_width = "64",
+        any(target_os = "macos", target_os = "ios", target_os = "linux")
+    ))]
+    #[test]
+    fn ancient_local_times_do_not_alias_mktime_failure_to_1969() {
+        for wall in [-62_135_596_800_000.0, -62_167_219_200_000.0, -1000.0, -1.0] {
+            let instant = local_from_wall(wall).unwrap();
+            assert_eq!(accessors::local_wall(instant).unwrap(), wall);
+        }
+    }
     #[test]
     fn iso_round_trips_boundaries() {
         for timestamp in [

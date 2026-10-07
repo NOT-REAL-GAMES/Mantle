@@ -1409,9 +1409,18 @@ impl JsHost for WebHost {
         source: &[u16],
         url: &str,
     ) -> Result<rustscript_vm::js::JsProgram, JsException> {
+        self.compile_eval(source, url, false)
+    }
+    fn compile_eval(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        inherited_strict: bool,
+    ) -> Result<rustscript_vm::js::JsProgram, JsException> {
         let source = String::from_utf16(source)
             .map_err(|_| JsException::syntax_error("dynamic source contains a lone surrogate"))?;
-        let (compiled, active) = rustscript_js::compile_measured(url, &source, self.trust);
+        let (compiled, active) =
+            rustscript_js::compile_eval_measured(url, &source, self.trust, inherited_strict);
         self.external_active_time = self.external_active_time.saturating_add(active);
         self.work_units.set(
             self.work_units
@@ -2834,6 +2843,14 @@ impl JsHost for MeasuredHost<'_, '_> {
         url: &str,
     ) -> Result<rustscript_vm::js::JsProgram, JsException> {
         self.host.compile(source, url)
+    }
+    fn compile_eval(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        inherited_strict: bool,
+    ) -> Result<rustscript_vm::js::JsProgram, JsException> {
+        self.host.compile_eval(source, url, inherited_strict)
     }
 }
 

@@ -1,0 +1,327 @@
+//! Intrinsic metadata shared by the ES5 baseline and modern JavaScript.
+//!
+//! Arity, constructor prototype attributes, and numeric constants follow ECMA-262
+//! 5.1, clauses 15.1–15.11: https://262.ecma-international.org/5.1/#sec-15
+//! Function `length` and `name` remain configurable as in current ECMA-262;
+//! historical tests expecting non-configurable lengths are a version difference.
+use super::*;
+
+fn builtin_length(name: &str) -> Option<u8> {
+    Some(match name {
+        "Function.prototype.empty"
+        | "ThrowTypeError"
+        | "Object.prototype.toString"
+        | "Object.prototype.valueOf"
+        | "Function.prototype.toString"
+        | "Array.prototype.pop"
+        | "Array.prototype.shift"
+        | "Array.prototype.reverse"
+        | "Array.prototype.toString"
+        | "String.prototype.toString"
+        | "String.prototype.valueOf"
+        | "String.prototype.toLowerCase"
+        | "String.prototype.toUpperCase"
+        | "String.prototype.trim"
+        | "String.prototype.trimStart"
+        | "String.prototype.trimEnd"
+        | "Number.prototype.valueOf"
+        | "Boolean.prototype.toString"
+        | "Boolean.prototype.valueOf"
+        | "Date.now"
+        | "Date.prototype.getTime"
+        | "Date.prototype.getFullYear"
+        | "Date.prototype.getUTCFullYear"
+        | "Date.prototype.getYear"
+        | "Date.prototype.getMonth"
+        | "Date.prototype.getUTCMonth"
+        | "Date.prototype.getDate"
+        | "Date.prototype.getUTCDate"
+        | "Date.prototype.getDay"
+        | "Date.prototype.getUTCDay"
+        | "Date.prototype.getHours"
+        | "Date.prototype.getUTCHours"
+        | "Date.prototype.getMinutes"
+        | "Date.prototype.getUTCMinutes"
+        | "Date.prototype.getSeconds"
+        | "Date.prototype.getUTCSeconds"
+        | "Date.prototype.getMilliseconds"
+        | "Date.prototype.getUTCMilliseconds"
+        | "Date.prototype.getTimezoneOffset"
+        | "Date.prototype.valueOf"
+        | "Date.prototype.toString"
+        | "Date.prototype.toISOString"
+        | "RegExp.prototype.toString"
+        | "Error.prototype.toString"
+        | "Math.random"
+        | "[[content.legacyProtoGet]]" => 0,
+        "Object"
+        | "Function"
+        | "Array"
+        | "String"
+        | "Number"
+        | "Boolean"
+        | "Error"
+        | "TypeError"
+        | "ReferenceError"
+        | "SyntaxError"
+        | "RangeError"
+        | "URIError"
+        | "EvalError"
+        | "parseFloat"
+        | "isNaN"
+        | "isFinite"
+        | "eval"
+        | "queueMicrotask"
+        | "encodeURI"
+        | "decodeURI"
+        | "encodeURIComponent"
+        | "decodeURIComponent"
+        | "Object.prototype.hasOwnProperty"
+        | "Object.prototype.propertyIsEnumerable"
+        | "Object.prototype.isPrototypeOf"
+        | "Function.prototype.call"
+        | "Function.prototype.bind"
+        | "Object.keys"
+        | "Object.entries"
+        | "Object.values"
+        | "Object.getOwnPropertyNames"
+        | "Object.getPrototypeOf"
+        | "Object.preventExtensions"
+        | "Object.isExtensible"
+        | "Object.freeze"
+        | "Object.seal"
+        | "Object.isFrozen"
+        | "Object.isSealed"
+        | "Array.isArray"
+        | "Array.prototype.push"
+        | "Array.prototype.unshift"
+        | "Array.prototype.join"
+        | "Array.prototype.concat"
+        | "Array.prototype.indexOf"
+        | "Array.prototype.lastIndexOf"
+        | "Array.prototype.includes"
+        | "Array.prototype.forEach"
+        | "Array.prototype.map"
+        | "Array.prototype.filter"
+        | "Array.prototype.every"
+        | "Array.prototype.some"
+        | "String.fromCharCode"
+        | "String.fromCodePoint"
+        | "String.prototype.charAt"
+        | "String.prototype.charCodeAt"
+        | "String.prototype.codePointAt"
+        | "String.prototype.indexOf"
+        | "String.prototype.lastIndexOf"
+        | "String.prototype.concat"
+        | "String.prototype.startsWith"
+        | "String.prototype.endsWith"
+        | "String.prototype.includes"
+        | "String.prototype.repeat"
+        | "String.prototype.padStart"
+        | "String.prototype.padEnd"
+        | "String.prototype.match"
+        | "String.prototype.search"
+        | "Number.isNaN"
+        | "Number.isFinite"
+        | "Number.isInteger"
+        | "Number.prototype.toString"
+        | "Number.prototype.toFixed"
+        | "Date.parse"
+        | "Date.prototype.setTime"
+        | "Date.prototype.setYear"
+        | "Date.prototype.setDate"
+        | "Date.prototype.setUTCDate"
+        | "Date.prototype.setMilliseconds"
+        | "Date.prototype.setUTCMilliseconds"
+        | "RegExp.prototype.exec"
+        | "RegExp.prototype.test"
+        | "Math.abs"
+        | "Math.floor"
+        | "Math.ceil"
+        | "Math.round"
+        | "Math.trunc"
+        | "Math.sqrt"
+        | "Math.sin"
+        | "Math.cos"
+        | "Math.tan"
+        | "Math.asin"
+        | "Math.acos"
+        | "Math.atan"
+        | "Math.exp"
+        | "Math.log"
+        | "Math.log10"
+        | "Math.sign"
+        | "[[content.legacyProtoSet]]" => 1,
+        "RegExp"
+        | "parseInt"
+        | "Function.prototype.apply"
+        | "Object.assign"
+        | "Object.create"
+        | "Object.setPrototypeOf"
+        | "Object.defineProperties"
+        | "Object.getOwnPropertyDescriptor"
+        | "Array.prototype.slice"
+        | "Array.prototype.splice"
+        | "String.prototype.substring"
+        | "String.prototype.substr"
+        | "String.prototype.slice"
+        | "String.prototype.split"
+        | "String.prototype.replace"
+        | "String.prototype.replaceAll"
+        | "Math.pow"
+        | "Math.min"
+        | "Math.max"
+        | "Math.atan2" => 2,
+        "Date.prototype.setMonth"
+        | "Date.prototype.setUTCMonth"
+        | "Date.prototype.setSeconds"
+        | "Date.prototype.setUTCSeconds" => 2,
+        "Object.defineProperty"
+        | "Date.prototype.setFullYear"
+        | "Date.prototype.setUTCFullYear"
+        | "Date.prototype.setMinutes"
+        | "Date.prototype.setUTCMinutes" => 3,
+        "Date.prototype.setHours" | "Date.prototype.setUTCHours" => 4,
+        "Date" | "Date.UTC" => 7,
+        // Internal continuation helpers are not exposed as intrinsic methods.
+        _ => return None,
+    })
+}
+
+pub(super) fn is_constructor(name: &str) -> bool {
+    matches!(
+        name,
+        "Object"
+            | "Function"
+            | "Array"
+            | "String"
+            | "Number"
+            | "Boolean"
+            | "Date"
+            | "RegExp"
+            | "Error"
+            | "TypeError"
+            | "ReferenceError"
+            | "SyntaxError"
+            | "RangeError"
+            | "URIError"
+            | "EvalError"
+    )
+}
+
+impl JsRuntime {
+    pub(super) fn initialize_builtin_metadata(
+        &mut self,
+        id: u64,
+        builtin: &str,
+    ) -> Result<(), JsError> {
+        let Some(length) = builtin_length(builtin) else {
+            return Ok(());
+        };
+        let name = match builtin {
+            "Function.prototype.empty" | "ThrowTypeError" => "",
+            "[[content.legacyProtoGet]]" => "get __proto__",
+            "[[content.legacyProtoSet]]" => "set __proto__",
+            _ => builtin.rsplit('.').next().expect("nonempty builtin name"),
+        };
+        for (key, value) in [
+            ("length", JsValue::Number(f64::from(length))),
+            ("name", JsValue::string(name)),
+        ] {
+            self.intrinsic_property(id, key, value, false, builtin != "ThrowTypeError")?;
+        }
+        if builtin == "ThrowTypeError" {
+            // This poison-pill intrinsic is the exception to configurable
+            // function metadata and must not acquire additional properties.
+            self.get_object_mut(id)?.extensible = false;
+        }
+        Ok(())
+    }
+
+    fn intrinsic_property(
+        &mut self,
+        id: u64,
+        name: &str,
+        value: JsValue,
+        writable: bool,
+        configurable: bool,
+    ) -> Result<(), JsError> {
+        self.hidden(id, name, value)?;
+        let property = self
+            .get_object_mut(id)?
+            .properties
+            .iter_mut()
+            .find(|property| property.key == key(name))
+            .expect("installed intrinsic property");
+        property.writable = writable;
+        property.configurable = configurable;
+        Ok(())
+    }
+
+    pub(super) fn finish_intrinsic_metadata(&mut self) -> Result<(), JsError> {
+        // This runs once before host globals or guest declarations are added.
+        // Later page variables retain ordinary enumerable global bindings.
+        for property in &mut self.get_object_mut(self.global_object)?.properties {
+            property.enumerable = false;
+        }
+        self.initialize_builtin_metadata(self.function_prototype, "Function.prototype.empty")?;
+        for name in [
+            "Object",
+            "Function",
+            "Array",
+            "String",
+            "Number",
+            "Boolean",
+            "Date",
+            "RegExp",
+            "Error",
+            "TypeError",
+            "ReferenceError",
+            "SyntaxError",
+            "RangeError",
+            "URIError",
+            "EvalError",
+        ] {
+            let JsValue::Object(id) = self.get_global(name) else {
+                return Err(JsError::Internal("intrinsic constructor missing".into()));
+            };
+            let property = self
+                .get_object_mut(id)?
+                .properties
+                .iter_mut()
+                .find(|property| property.key == key("prototype"))
+                .expect("intrinsic constructor prototype");
+            property.writable = false;
+            property.configurable = false;
+        }
+        let JsValue::Object(number) = self.get_global("Number") else {
+            return Err(JsError::Internal("Number intrinsic missing".into()));
+        };
+        for (name, value) in [
+            ("MAX_VALUE", f64::MAX),
+            // MIN_POSITIVE is the smallest *normal* value, not Number.MIN_VALUE.
+            ("MIN_VALUE", f64::from_bits(1)),
+            ("NaN", f64::NAN),
+            ("NEGATIVE_INFINITY", f64::NEG_INFINITY),
+            ("POSITIVE_INFINITY", f64::INFINITY),
+        ] {
+            self.intrinsic_property(number, name, JsValue::Number(value), false, false)?;
+        }
+        let JsValue::Object(math) = self.get_global("Math") else {
+            return Err(JsError::Internal("Math intrinsic missing".into()));
+        };
+        for (name, value) in [
+            ("E", std::f64::consts::E),
+            ("LN10", std::f64::consts::LN_10),
+            ("LN2", std::f64::consts::LN_2),
+            ("LOG2E", std::f64::consts::LOG2_E),
+            ("LOG10E", std::f64::consts::LOG10_E),
+            ("PI", std::f64::consts::PI),
+            ("SQRT1_2", std::f64::consts::FRAC_1_SQRT_2),
+            ("SQRT2", std::f64::consts::SQRT_2),
+        ] {
+            self.intrinsic_property(math, name, JsValue::Number(value), false, false)?;
+        }
+        Ok(())
+    }
+}

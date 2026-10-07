@@ -39,6 +39,7 @@ struct Compiler<'s> {
     depth: usize,
     lines: Vec<usize>,
     utf16_corrections: Vec<(usize, usize)>,
+    script_completion: C,
 }
 #[derive(Clone)]
 enum Place {
@@ -52,6 +53,7 @@ pub(crate) fn compile(
     source: &str,
     ast: &Program<'_>,
     limits: CompileLimits,
+    inherited_strict: bool,
 ) -> R<JsProgram> {
     let mut lines = vec![0];
     let mut utf16_corrections = vec![(0, 0)];
@@ -79,8 +81,15 @@ pub(crate) fn compile(
         depth: 0,
         lines,
         utf16_corrections,
+        script_completion: ast.directives.last().map_or(C::Undefined, |directive| {
+            C::String(string_units(
+                directive.expression.value.as_str(),
+                directive.expression.lone_surrogates,
+            ))
+        }),
     };
-    let strict = ast.source_type.is_module()
+    let strict = inherited_strict
+        || ast.source_type.is_module()
         || ast
             .directives
             .iter()
@@ -207,7 +216,7 @@ impl Compiler<'_> {
             self.hoist(&mut f, s, true)?;
         }
         if f.function.name == "<script>" {
-            f.completion = Some(self.constant(&mut f, C::Undefined, span)?);
+            f.completion = Some(self.constant(&mut f, self.script_completion.clone(), span)?);
         }
         for s in body {
             self.statement(&mut f, s, &[])?;

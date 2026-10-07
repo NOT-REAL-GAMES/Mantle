@@ -88,6 +88,16 @@ fn run_native(source: &str) -> JsValue {
 }
 
 #[test]
+fn native_dynamic_compiler_preserves_strict_eval_context() {
+    assert_eq!(
+        run_native(
+            "var result=(function(){'use strict';var outer=40;var answer=eval('var local=2;outer+local');var rejected=false;try{eval('with({}){}');}catch(e){rejected=e instanceof SyntaxError;}return answer===42&&typeof local==='undefined'&&rejected&&Function('return this')()===globalThis;})();",
+        ),
+        JsValue::Boolean(true)
+    );
+}
+
+#[test]
 fn query_collections_are_static_but_nodes_keep_live_identity() {
     assert_eq!(
         run_native(

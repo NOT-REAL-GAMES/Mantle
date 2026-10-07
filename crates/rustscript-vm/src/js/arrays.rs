@@ -1,0 +1,142 @@
+//! Array exotic own-property rules. Length changes visit retained properties,
+//! never the numeric range, so a sparse array may have the full u32 length.
+use super::*;
+const LENGTH: &[u16] = &[108, 101, 110, 103, 116, 104];
+
+impl JsRuntime {
+    pub(super) fn array_length_number(&mut self, value: &JsValue) -> Result<u32, Fault> {
+        let number = self.number_value(value)?;
+        if !number.is_finite()
+            || !(0.0..=f64::from(u32::MAX)).contains(&number)
+            || number.fract() != 0.0
+        {
+            return Err(JsException::new("RangeError", "invalid array length").into());
+        }
+        // This also canonicalizes -0 to the required +0 length value.
+        Ok(number as u32)
+    }
+
+    pub(super) fn array_index_writable(
+        &self,
+        id: u64,
+        name: &[u16],
+        throw: bool,
+    ) -> Result<bool, Fault> {
+        let object = self.get_object(id)?;
+        if let ObjectKind::Array(length) = object.kind
+            && array_index(name).is_some_and(|index| index >= length)
+            && !object
+                .properties
+                .iter()
+                .find(|p| p.key == LENGTH)
+                .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
+                .writable
+        {
+            if throw {
+                return Err(JsException::type_error("array length is read-only").into());
+            }
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// The caller has validated the ordinary descriptor invariants and normalized
+    /// the value. On failed shrink, ES5 still commits the requested writable:false.
+    pub(super) fn array_apply_length(
+        &mut self,
+        id: u64,
+        mut property: Property,
+        throw: bool,
+    ) -> Result<(), Fault> {
+        let JsValue::Number(number) = property.value else {
+            return Err(JsError::Internal("array length is not normalized".into()).into());
+        };
+        let requested = number as u32;
+        let object = self.get_object(id)?;
+        let ObjectKind::Array(old_length) = object.kind else {
+            return Err(JsError::Internal("array length target is not array".into()).into());
+        };
+        let count = object.properties.len();
+        self.charge((count as u64).saturating_mul(3))?;
+        // Ordinary array indices have no observable deletion hooks. Finding the
+        // highest nonconfigurable index is equivalent to descending deletion and
+        // stopping there, without allocating or walking billions of absent slots.
+        let blocked = if requested < old_length {
+            self.get_object(id)?
+                .properties
+                .iter()
+                .filter(|p| !p.configurable)
+                .filter_map(|p| array_index(&p.key))
+                .filter(|index| *index >= requested)
+                .max()
+        } else {
+            None
+        };
+        let length = blocked.map_or(requested, |index| index + 1);
+        property.value = JsValue::Number(f64::from(length));
+        let object = self.get_object_mut(id)?;
+        if length < old_length {
+            object
+                .properties
+                .retain(|p| array_index(&p.key).is_none_or(|index| index < length));
+        }
+        object.kind = ObjectKind::Array(length);
+        *object
+            .properties
+            .iter_mut()
+            .find(|p| p.key == LENGTH)
+            .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))? =
+            property;
+        if blocked.is_some() && throw {
+            return Err(JsException::type_error("array element is not configurable").into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn array_assign_length(
+        &mut self,
+        id: u64,
+        value: &JsValue,
+        throw: bool,
+    ) -> Result<(), Fault> {
+        let mut property = self
+            .get_object(id)?
+            .properties
+            .iter()
+            .find(|p| p.key == LENGTH)
+            .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
+            .clone();
+        if !property.writable {
+            return if throw {
+                Err(JsException::type_error("array length is read-only").into())
+            } else {
+                Ok(())
+            };
+        }
+        property.value = JsValue::Number(f64::from(self.array_length_number(value)?));
+        self.array_apply_length(id, property, throw)
+    }
+
+    pub(super) fn array_put(
+        &mut self,
+        object: &JsValue,
+        name: Key,
+        value: JsValue,
+        host: &mut impl JsHost,
+    ) -> Result<(), Fault> {
+        // ES5 array mutators use [[Put]] with Throw=true regardless of the caller.
+        self.set_with_throw(object, name, value, host, true)
+    }
+
+    pub(super) fn array_delete(
+        &mut self,
+        object: &JsValue,
+        name: &[u16],
+        host: &mut impl JsHost,
+    ) -> Result<(), Fault> {
+        if !self.delete(object, name, host)? {
+            return Err(JsException::type_error("array property is not configurable").into());
+        }
+        Ok(())
+    }
+}

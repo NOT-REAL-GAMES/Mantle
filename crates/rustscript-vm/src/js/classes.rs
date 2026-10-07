@@ -414,43 +414,10 @@ impl JsRuntime {
             return Err(JsException::type_error("string receiver property is read-only").into());
         }
         if matches!(object.kind, ObjectKind::Array(_)) && name == key("length") {
-            let length = self.number_value(&value)?;
-            if !length.is_finite()
-                || !(0.0..=f64::from(u32::MAX)).contains(&length)
-                || length.fract() != 0.0
-            {
-                return Err(JsException::new("RangeError", "invalid array length").into());
-            }
-            let requested = length as u32;
-            self.charge(self.get_object(id)?.properties.len() as u64)?;
-            // ArraySetLength deletes descending indices and stops at the first
-            // nonconfigurable element, leaving length at that index plus one.
-            let blocked = self
-                .get_object(id)?
-                .properties
-                .iter()
-                .filter(|property| !property.configurable)
-                .filter_map(|property| array_index(&property.key))
-                .filter(|index| *index >= requested)
-                .max();
-            let length = blocked.map_or(requested, |index| index + 1);
-            let object = self.get_object_mut(id)?;
-            object
-                .properties
-                .retain(|property| array_index(&property.key).is_none_or(|index| index < length));
-            object.kind = ObjectKind::Array(length);
-            if let Some(property) = object
-                .properties
-                .iter_mut()
-                .find(|property| property.key == name)
-            {
-                property.value = JsValue::Number(f64::from(length));
-            }
-            if blocked.is_some() {
-                return Err(JsException::type_error("array element is not configurable").into());
-            }
-            return Ok(());
+            return self.array_assign_length(id, &value, true);
         }
+        self.array_index_writable(id, &name, true)?;
+        let object = self.get_object(id)?;
         let mapping = if let ObjectKind::Arguments {
             environment,
             mapped,
