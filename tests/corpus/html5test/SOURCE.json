@@ -1,0 +1,43 @@
+{
+  "repository": "https://github.com/niutech/html5test",
+  "revision": "4b6f655486fd909c5d70e785656b3f142249ed20",
+  "live_url": "https://html5test.co/",
+  "license": "MIT",
+  "files": [
+    {
+      "path": "LICENSE",
+      "bytes": 1079,
+      "sha256": "7ecb0d26b138ae293ab5b8dfdb1b88549dc03964d0bf676940e40e27b6341e8e"
+    },
+    {
+      "path": "index.html",
+      "bytes": 10624,
+      "sha256": "15119abd15b5a735ad4b7ff744d570519c87104f975df0e36c645494222ebbe7"
+    },
+    {
+      "path": "scripts/base.js",
+      "bytes": 31227,
+      "sha256": "10e18b5792086370b71272f214d742831160c05915ea968b3c9eafc71ec5ca5a"
+    },
+    {
+      "path": "scripts/9/engine.js",
+      "bytes": 152290,
+      "sha256": "60b5d03c204e59aae05dbad00338a13fbe7cb15f710170a9f10e645321587fa6"
+    },
+    {
+      "path": "scripts/9/data.js",
+      "bytes": 97276,
+      "sha256": "ef6820dffb27088285aa0777305db7bdea31312ed23c5af6d85e0192c2b1b7b1"
+    },
+    {
+      "path": "css/main.css",
+      "bytes": 38337,
+      "sha256": "7129b9e0e4c4b96613f25c3cd572f22165e3b05b33a3827bfd2ca9541cf50ac3"
+    },
+    {
+      "path": "assets/modules.js",
+      "bytes": 106,
+      "sha256": "4ebb457f680ea806558948d480038783e1f89587cdafcf230984d867ac2fd626"
+    }
+  ]
+}
