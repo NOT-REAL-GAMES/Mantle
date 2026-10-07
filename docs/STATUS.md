@@ -3,6 +3,88 @@
 Date: 2026-10-07. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Current target: ES2025
+
+The conformance target is now ECMAScript 2025 (ECMA-262, 16th edition).
+The ES5 corpus and results below remain historical checkpoints, not an ES2025
+score. A separately pinned modern Test262 workflow is being prepared with
+explicit edition scope, strict/sloppy variants, harness order, async and module
+classification. The current live fixture still runs the labeled ES5 corpus.
+Missing APIs and unsupported modern semantics remain visible failures/blockers.
+
+## Live Test262 fixture and historical ES5 continuation
+
+Open `mantle://fixture/test262/index.html`, or follow **Run live Test262** from
+the counter page. **Run suite** executes the 11,552 pinned ES5 primary variants
+on the current device. The page displays completed/pending counts, pass/fail,
+unsupported, resource, timeout, harness and runner errors, a non-pass filter,
+and ten-case pagination. Stop preserves partial results; navigation cancels the
+worker. iOS backgrounding pauses between cooperative steps. UI text, controls
+and captures use the existing document/wgpu path.
+
+Execution is shared Rust code in `rustscript-js`; standard Rust file reading,
+package verification, worker lifetime and report writes are in `mantle-native`.
+Apple shells currently discover bundle/cache locations and supply lifecycle and
+GPU-capture integration. These modules do not make Apple API calls, but the
+current native renderer/build targets are Apple-only; other platform execution
+has not been established. A generic bundled-resource registration interface
+would remove the remaining per-fixture Swift setup; it is not implemented here.
+Remote documents receive no filesystem or test-runner capability.
+
+The build verifies and bundles the original corpus and Ecma BSD license.
+Package body and harness SHA-256 values are pinned independently in the native
+service. Fresh preflight/test realms, original source/strict/negative metadata,
+production limits and classification policies are retained. The shared incremental
+runner also backs the command-line example. The native fixture uses a six-second
+**cooperative active-work** deadline; the CLI has a separate process wall deadline.
+Individual native calls cannot be forcibly interrupted, and a process crash is
+not recoverable inside this fixture. Incomplete runs are never full-run passes.
+Reports include run identity and native timezone/locale, replace stale completion
+state before writing a new log, cap raw evidence at 128 MiB, and keep only the
+latest normal-cache run. Peak VM heap excludes compiler and native process memory.
+
+The physical iPhone Release run completed all cases: **10,655 pass / 658 fail /
+200 unsupported / 39 resource** (**92.24%** raw passes), with no timeout,
+harness, verification, internal or protocol outcomes. Its nine native live-fixture
+checks pass, including progress, conservation, GPU captures, filtering and
+pagination. Independent replay of every verdict through the unchanged JavaScript
+classifier matches, with exact source identities and conserved resource totals.
+Compared with the previous Mac CLI checkpoint, 466 failures and 33 unsupported
+cases now pass; 12 resource cases also pass on this faster device/deadline path.
+There are no prior-pass regressions on this phone run. **This is not full ES5
+conformance, and hardware/resource outcomes are not interchangeable.**
+
+The continuation adds yielding/coercible ES5 `indexOf`, `lastIndexOf`, `forEach`,
+`map`, `filter`, `every` and `some`; non-strict identifier deletion with eval-binding
+configurability; UTF-16 JSON parsing/stringification with reviver/replacer and
+`toJSON` callbacks; generic Date `toJSON`; and intrinsic object brands. JSON
+scratch capacity is charged before growth. The complete JSON chapter passes
+**103/103** on iPhone. The global profile is unchanged: 10 million units, two
+seconds active CPU and 16 MiB accounted heap. Remaining gaps include `with`,
+numeric radix conversion, strict function semantics and property-key coercion.
+
+Portable verification passes **535 Rust tests / 559 Node tests**, formatting,
+Clippy with warnings denied, the WASM probe build and native standalone diagnostic
+probe. All five Apple builds pass: CLI macOS plus Xcode macOS/iOS Debug and Release,
+serially with one compiler job. Existing Xcode project/scheme edits remain intact.
+Release logical bundle bytes are **18,881,575 CLI / 21,571,590 Xcode Mac /
+21,422,685 iPhone**, all below 64 MiB, including the 8,444,640-byte source package.
+No simulator was started. Browser runtime, Apple builds, physical input and
+worldwide distribution remain separate gates.
+
+The macOS native full-suite attempt hit its 1,200-second outer self-test
+deadline and stopped at **11,321 / 11,552** cases: 10,448 pass, 609 fail,
+200 unsupported and 64 resource outcomes, with 231 pending. It is an incomplete,
+cancelled run, not a full-suite result. iPhone Debug and Release each separately
+pass **113 ordinary fixture checks and 15 live HTML5test checks**; the live score
+is **14/588**. Mac native regressions and updated startup/idle measurements for
+this checkpoint remain pending. Evidence so far is in
+`artifacts/test262-es5/batch3`, especially `ios-release-test262`,
+`ios-release-analysis.{json,md}`, `portable-checks.json`, `apple-builds.json`
+and `bundle-sizes.json`. The iPhone reports 280.739 seconds active test work and
+4,959,813 bytes peak accounted VM heap. Manual fixture touches are not established
+by the automated native-control checks.
+
 ## iPhone keyboard dismissal
 
 Tapping noninteractive document space now ends editing, including the address

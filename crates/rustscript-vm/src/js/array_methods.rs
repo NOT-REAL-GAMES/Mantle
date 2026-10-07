@@ -58,7 +58,16 @@ impl JsRuntime {
     pub(super) fn is_array_algorithm(name: &str) -> bool {
         matches!(
             name,
-            "Array.prototype.reduce" | "Array.prototype.reduceRight" | "Array.prototype.sort"
+            "Array.prototype.reduce"
+                | "Array.prototype.reduceRight"
+                | "Array.prototype.sort"
+                | "Array.prototype.indexOf"
+                | "Array.prototype.lastIndexOf"
+                | "Array.prototype.forEach"
+                | "Array.prototype.map"
+                | "Array.prototype.filter"
+                | "Array.prototype.every"
+                | "Array.prototype.some"
         ) || name.starts_with("[[array.")
     }
     pub(super) fn call_array_algorithm(
@@ -98,6 +107,59 @@ impl JsRuntime {
                         converter,
                         validate,
                         empty,
+                    ],
+                    destination,
+                    false,
+                    host,
+                );
+            }
+            "Array.prototype.forEach"
+            | "Array.prototype.map"
+            | "Array.prototype.filter"
+            | "Array.prototype.every"
+            | "Array.prototype.some" => {
+                if matches!(this, JsValue::Null | JsValue::Undefined) {
+                    return Err(JsException::type_error(
+                        "array method receiver is null or undefined",
+                    )
+                    .into());
+                }
+                let object = self.box_value(this)?;
+                let helper = self.callback_array_helper(name)?;
+                let converter = self.primitive_function()?;
+                let validate = self.builtin("[[array.reduceLength]]")?;
+                return self.invoke(
+                    helper,
+                    JsValue::Undefined,
+                    vec![object, arg(0), arg(1), converter, validate],
+                    destination,
+                    false,
+                    host,
+                );
+            }
+            "Array.prototype.indexOf" | "Array.prototype.lastIndexOf" => {
+                if matches!(this, JsValue::Null | JsValue::Undefined) {
+                    return Err(JsException::type_error(
+                        "array method receiver is null or undefined",
+                    )
+                    .into());
+                }
+                let object = self.box_value(this)?;
+                let helper = self.search_array_helper(name.ends_with("lastIndexOf"))?;
+                let converter = self.primitive_function()?;
+                let length = self.builtin("[[array.searchLength]]")?;
+                let normalize = self.builtin("[[array.searchFrom]]")?;
+                return self.invoke(
+                    helper,
+                    JsValue::Undefined,
+                    vec![
+                        object,
+                        arg(0),
+                        arg(1),
+                        JsValue::Boolean(args.len() > 1),
+                        converter,
+                        length,
+                        normalize,
                     ],
                     destination,
                     false,
@@ -179,11 +241,35 @@ impl JsRuntime {
                     JsValue::Boolean(self.number_value(&arg(0))? > 0.0)
                 }
             }
-            "[[array.reduceLength]]" | "[[array.sortLength]]" => {
+            "[[array.searchFrom]]" => {
+                let JsValue::Number(length) = arg(0) else {
+                    return Err(JsError::Internal("search length is not numeric".into()).into());
+                };
+                let number = self.number_value(&arg(1))?;
+                let from = if number.is_nan() || number == 0.0 {
+                    0.0
+                } else {
+                    number.trunc()
+                };
+                let index = if arg(2).is_truthy() {
+                    if from >= 0.0 {
+                        from.min(length - 1.0)
+                    } else {
+                        length + from
+                    }
+                } else if from >= 0.0 {
+                    from.min(length)
+                } else {
+                    (length + from).max(0.0)
+                };
+                JsValue::Number(index)
+            }
+            "[[array.reduceLength]]" | "[[array.sortLength]]" | "[[array.searchLength]]" => {
                 // The helper has already performed ToPrimitive with number hint.
                 // ES5 specifies ToUint32, rather than modern ToLength.
                 let length = to_i32(self.number_value(&arg(0))?) as u32;
-                if self.type_of(&arg(1)) != "function"
+                if name != "[[array.searchLength]]"
+                    && self.type_of(&arg(1)) != "function"
                     && !(name == "[[array.sortLength]]" && matches!(arg(1), JsValue::Undefined))
                 {
                     return Err(JsException::type_error("array callback is not callable").into());
@@ -599,6 +685,221 @@ impl JsRuntime {
             params.iter().map(|p| (*p).into()).collect(),
             c.0,
             32,
+        )
+    }
+}
+
+impl JsRuntime {
+    fn callback_array_helper(&mut self, method: &str) -> Result<JsValue, JsError> {
+        let name = format!("[[Yieldable:{method}]]");
+        if let Some(value) = self.cached_helper(&name) {
+            return Ok(value);
+        }
+        let params = [
+            "object",
+            "callback",
+            "callbackThis",
+            "converter",
+            "validate",
+        ];
+        let mut c = Code::new();
+        for (i, p) in params.iter().enumerate() {
+            c.name(i as u16, p);
+        }
+        c.constant(5, C::Undefined);
+        c.constant(6, C::String(key("length")));
+        c.constant(7, C::String(key("number")));
+        c.constant(8, C::Number(0.0));
+        c.constant(9, C::Number(1.0));
+        c.emit(I::GetProperty {
+            dst: 10,
+            object: 0,
+            key: 6,
+        });
+        c.call(10, 3, 5, &[10, 7]);
+        c.call(10, 4, 5, &[10, 1]);
+        let map = method.ends_with("map");
+        let filter = method.ends_with("filter");
+        if map || filter {
+            c.emit(I::Array {
+                dst: 11,
+                items: vec![],
+            });
+        }
+        if map {
+            c.emit(I::SetProperty {
+                object: 11,
+                key: 6,
+                value: 10,
+            });
+        }
+        c.emit(I::Move { dst: 12, src: 8 });
+        c.emit(I::Move { dst: 13, src: 8 });
+        let start = c.at();
+        c.binary(15, B::Less, 12, 10);
+        let end = c.emit(I::JumpIfFalse {
+            condition: 15,
+            target: 0,
+        });
+        c.binary(15, B::In, 12, 0);
+        let hole = c.emit(I::JumpIfFalse {
+            condition: 15,
+            target: 0,
+        });
+        c.emit(I::GetProperty {
+            dst: 14,
+            object: 0,
+            key: 12,
+        });
+        c.call(15, 1, 2, &[14, 12, 0]);
+        let mut skip = None;
+        if map {
+            c.emit(I::DefineDataProperty {
+                object: 11,
+                key: 12,
+                value: 15,
+            });
+        } else if filter {
+            skip = Some(c.emit(I::JumpIfFalse {
+                condition: 15,
+                target: 0,
+            }));
+            c.emit(I::DefineDataProperty {
+                object: 11,
+                key: 13,
+                value: 14,
+            });
+            c.binary(13, B::Add, 13, 9);
+        } else if method.ends_with("every") {
+            let failed = c.emit(I::JumpIfFalse {
+                condition: 15,
+                target: 0,
+            });
+            skip = Some(c.emit(I::Jump { target: 0 }));
+            c.patch(failed, c.at());
+            c.constant(15, C::Boolean(false));
+            c.emit(I::Return { value: 15 });
+        } else if method.ends_with("some") {
+            skip = Some(c.emit(I::JumpIfFalse {
+                condition: 15,
+                target: 0,
+            }));
+            c.constant(15, C::Boolean(true));
+            c.emit(I::Return { value: 15 });
+        }
+        let next = c.at();
+        c.patch(hole, next);
+        if let Some(skip) = skip {
+            c.patch(skip, next);
+        }
+        c.binary(12, B::Add, 12, 9);
+        c.emit(I::Jump { target: start });
+        c.patch(end, c.at());
+        if map || filter {
+            c.emit(I::Return { value: 11 });
+        } else if method.ends_with("every") || method.ends_with("some") {
+            c.constant(15, C::Boolean(method.ends_with("every")));
+            c.emit(I::Return { value: 15 });
+        } else {
+            c.emit(I::Return { value: 5 });
+        }
+        self.save_helper(name, params.iter().map(|p| (*p).into()).collect(), c.0, 16)
+    }
+
+    fn search_array_helper(&mut self, reverse: bool) -> Result<JsValue, JsError> {
+        let name = if reverse {
+            "[[YieldableLastIndexOf]]"
+        } else {
+            "[[YieldableIndexOf]]"
+        };
+        if let Some(value) = self.cached_helper(name) {
+            return Ok(value);
+        }
+        let params = [
+            "object",
+            "search",
+            "from",
+            "hasFrom",
+            "converter",
+            "length",
+            "normalize",
+        ];
+        let mut c = Code::new();
+        for (i, p) in params.iter().enumerate() {
+            c.name(i as u16, p);
+        }
+        c.constant(7, C::Undefined);
+        c.constant(8, C::String(key("length")));
+        c.constant(9, C::String(key("number")));
+        c.constant(10, C::Number(0.0));
+        c.constant(11, C::Number(1.0));
+        c.constant(12, C::Number(-1.0));
+        c.constant(16, C::Boolean(reverse));
+        c.emit(I::GetProperty {
+            dst: 13,
+            object: 0,
+            key: 8,
+        });
+        c.call(13, 4, 7, &[13, 9]);
+        c.call(13, 5, 7, &[13]);
+        c.binary(15, B::StrictEqual, 13, 10);
+        let nonempty = c.emit(I::JumpIfFalse {
+            condition: 15,
+            target: 0,
+        });
+        c.emit(I::Return { value: 12 });
+        c.patch(nonempty, c.at());
+        let missing = c.emit(I::JumpIfFalse {
+            condition: 3,
+            target: 0,
+        });
+        c.call(14, 4, 7, &[2, 9]);
+        c.call(14, 6, 7, &[13, 14, 16]);
+        let converted = c.emit(I::Jump { target: 0 });
+        c.patch(missing, c.at());
+        if reverse {
+            c.binary(14, B::Subtract, 13, 11);
+        } else {
+            c.emit(I::Move { dst: 14, src: 10 });
+        }
+        c.patch(converted, c.at());
+        let start = c.at();
+        if reverse {
+            c.binary(15, B::GreaterEqual, 14, 10);
+        } else {
+            c.binary(15, B::Less, 14, 13);
+        }
+        let end = c.emit(I::JumpIfFalse {
+            condition: 15,
+            target: 0,
+        });
+        c.binary(15, B::In, 14, 0);
+        let hole = c.emit(I::JumpIfFalse {
+            condition: 15,
+            target: 0,
+        });
+        c.emit(I::GetProperty {
+            dst: 15,
+            object: 0,
+            key: 14,
+        });
+        c.binary(15, B::StrictEqual, 15, 1);
+        let different = c.emit(I::JumpIfFalse {
+            condition: 15,
+            target: 0,
+        });
+        c.emit(I::Return { value: 14 });
+        c.patch(hole, c.at());
+        c.patch(different, c.at());
+        c.binary(14, if reverse { B::Subtract } else { B::Add }, 14, 11);
+        c.emit(I::Jump { target: start });
+        c.patch(end, c.at());
+        c.emit(I::Return { value: 12 });
+        self.save_helper(
+            name.into(),
+            params.iter().map(|p| (*p).into()).collect(),
+            c.0,
+            17,
         )
     }
 }

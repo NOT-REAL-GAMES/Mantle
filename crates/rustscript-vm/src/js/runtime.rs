@@ -24,6 +24,8 @@ mod descriptors;
 mod gc_heap;
 #[path = "inspection.rs"]
 mod inspection;
+#[path = "json.rs"]
+mod json;
 #[path = "strings_exotic.rs"]
 mod strings_exotic;
 pub use inspection::JsExceptionInfo;
@@ -176,6 +178,8 @@ struct Property {
 #[derive(Clone, Debug)]
 enum ObjectKind {
     Ordinary,
+    Namespace(&'static str),
+    Json(Box<json::JsonState>),
     Error,
     Array(u32),
     Arguments {
@@ -213,13 +217,15 @@ struct Binding {
     value: Option<JsValue>,
     mutable: bool,
     lexical: bool,
+    deletable: bool,
 }
 impl Binding {
-    fn variable(value: JsValue) -> Self {
+    fn variable(value: JsValue, deletable: bool) -> Self {
         Self {
             value: Some(value),
             mutable: true,
             lexical: false,
+            deletable,
         }
     }
     fn lexical(mutable: bool) -> Self {
@@ -227,6 +233,7 @@ impl Binding {
             value: None,
             mutable,
             lexical: true,
+            deletable: false,
         }
     }
 }
@@ -1087,7 +1094,7 @@ impl JsRuntime {
         {
             bindings
                 .entry(name)
-                .or_insert_with(|| Binding::variable(JsValue::Undefined));
+                .or_insert_with(|| Binding::variable(JsValue::Undefined, configurable));
         }
         Ok(())
     }
@@ -1360,6 +1367,10 @@ impl JsRuntime {
             JsInstruction::TypeOfName { dst, name } => {
                 self.read_name(dst, &name, true, host)?;
             }
+            JsInstruction::DeleteName { dst, name } => {
+                let removed = self.delete_name(&name, host)?;
+                self.put(dst, JsValue::Boolean(removed))?;
+            }
             JsInstruction::SetName { name, src } => {
                 let frame = self.frames.last().expect("frame");
                 let strict =
@@ -1470,7 +1481,7 @@ impl JsRuntime {
                 let parent = self.frames.last().expect("frame").environment;
                 let bindings = names
                     .into_iter()
-                    .map(|name| (name, Binding::variable(JsValue::Undefined)))
+                    .map(|name| (name, Binding::variable(JsValue::Undefined, false)))
                     .collect();
                 let env = self.allocate(HeapEntry::Environment {
                     parent: Some(parent),
@@ -1886,6 +1897,38 @@ impl JsRuntime {
             }
         }
         Ok(())
+    }
+    fn delete_name(&mut self, name: &str, host: &mut impl JsHost) -> Result<bool, Fault> {
+        let mut environment = self.frames.last().expect("frame").environment;
+        loop {
+            self.charge(1 + name.len() as u64)?;
+            let Some(HeapEntry::Environment { parent, bindings }) = self.heap.get(&environment)
+            else {
+                return Err(JsError::Internal("missing binding environment".into()).into());
+            };
+            if let Some(binding) = bindings.get(name) {
+                if !binding.deletable {
+                    return Ok(false);
+                }
+                let Some(HeapEntry::Environment { bindings, .. }) = self.heap.get_mut(&environment)
+                else {
+                    unreachable!()
+                };
+                bindings.remove(name);
+                return Ok(true);
+            }
+            let Some(parent) = *parent else { break };
+            environment = parent;
+        }
+        // An absent or inherited global property deletes successfully, without
+        // invoking its getter. Declared script globals retain their attributes.
+        let property = key(name);
+        self.charge_bytes(property.len() * 2)?;
+        self.charge(
+            (self.get_object(self.global_object)?.properties.len() as u64)
+                .saturating_mul(1 + property.len() as u64),
+        )?;
+        self.delete(&JsValue::Object(self.global_object), &property, host)
     }
     fn read_name(
         &mut self,
@@ -3181,7 +3224,7 @@ impl JsRuntime {
                 self.method(id, method, &format!("{constructor}.{method}"))?;
             }
         }
-        let math = self.ordinary()?;
+        let math = self.object(ObjectKind::Namespace("Math"), Some(self.object_prototype))?;
         let math_id = as_id(math.clone());
         for name in [
             "abs", "floor", "ceil", "round", "trunc", "sqrt", "pow", "min", "max", "random", "sin",
@@ -3199,6 +3242,7 @@ impl JsRuntime {
             self.hidden(math_id, name, JsValue::Number(value))?;
         }
         self.define_global("Math", math);
+        self.install_json()?;
         self.install_content_prototype_accessors()?;
         self.finish_intrinsic_metadata()?;
         self.collect();
@@ -3213,6 +3257,9 @@ impl JsRuntime {
         construct: bool,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
+        if Self::is_json_builtin(name) {
+            return self.call_json_builtin(name, this, args, destination, host);
+        }
         if Self::is_descriptor_builtin(name) {
             return self.call_descriptor_builtin(name, args, destination, host);
         }
@@ -3623,6 +3670,14 @@ impl JsRuntime {
                     | ObjectKind::Builtin(_)
                     | ObjectKind::Bound { .. } => "[object Function]",
                     ObjectKind::Date(_) => "[object Date]",
+                    ObjectKind::Boxed(JsValue::String(_)) => "[object String]",
+                    ObjectKind::Boxed(JsValue::Number(_)) => "[object Number]",
+                    ObjectKind::Boxed(JsValue::Boolean(_)) => "[object Boolean]",
+                    ObjectKind::Arguments { .. } => "[object Arguments]",
+                    ObjectKind::RegExp(_) => "[object RegExp]",
+                    ObjectKind::Error => "[object Error]",
+                    ObjectKind::Namespace("Math") => "[object Math]",
+                    ObjectKind::Namespace("JSON") => "[object JSON]",
                     _ => "[object Object]",
                 },
                 _ => "[object Object]",
@@ -3852,7 +3907,7 @@ impl JsRuntime {
             }
             _ if name.starts_with("Math.") => self.math(name, &args)?,
             _ if name.starts_with("Array.prototype.") => {
-                return self.array_builtin(name, this, args, destination, host);
+                return self.array_builtin(name, this, args, host);
             }
             "String.prototype.replace" if self.type_of(&arg(1)) == "function" => {
                 return self.replace_callback(this, args, destination, host);
@@ -4197,7 +4252,6 @@ impl JsRuntime {
         name: &str,
         this: JsValue,
         args: Vec<JsValue>,
-        destination: Option<u16>,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         if matches!(this, JsValue::Null | JsValue::Undefined) {
@@ -4351,39 +4405,23 @@ impl JsRuntime {
                 }
                 self.array(items)?
             }
-            "Array.prototype.indexOf"
-            | "Array.prototype.lastIndexOf"
-            | "Array.prototype.includes" => {
-                let reverse = name.ends_with("lastIndexOf");
-                let mut found = None;
+            "Array.prototype.includes" => {
                 let from = if matches!(arg(1), JsValue::Undefined) {
-                    if reverse { length.saturating_sub(1) } else { 0 }
+                    0
                 } else {
                     relative_index(self.number_value(&arg(1))?, length)
                 };
-                let indices: Box<dyn Iterator<Item = usize>> = if reverse {
-                    Box::new((0..length.min(from.saturating_add(1))).rev())
-                } else {
-                    Box::new(from..length)
-                };
-                for i in indices {
-                    let k = key(&i.to_string());
-                    if name.ends_with("includes") || self.has(&this, &k, host)? {
-                        let value = self.get(&this, &k, host)?;
-                        if strict_equal(&value, &arg(0))
-                            || name.ends_with("includes")
-                                && matches!((&value,arg(0)),(JsValue::Number(a),JsValue::Number(b))if a.is_nan()&&b.is_nan())
-                        {
-                            found = Some(i);
-                            break;
-                        }
+                let mut found = false;
+                for index in from..length {
+                    let value = self.get(&this, &key(&index.to_string()), host)?;
+                    if strict_equal(&value, &arg(0))
+                        || matches!((&value,arg(0)),(JsValue::Number(a),JsValue::Number(b))if a.is_nan()&&b.is_nan())
+                    {
+                        found = true;
+                        break;
                     }
                 }
-                if name.ends_with("includes") {
-                    JsValue::Boolean(found.is_some())
-                } else {
-                    JsValue::Number(found.map_or(-1.0, |i| i as f64))
-                }
+                JsValue::Boolean(found)
             }
             "Array.prototype.reverse" => {
                 for left in 0..length / 2 {
@@ -4457,24 +4495,6 @@ impl JsRuntime {
                 )?;
                 removed
             }
-            "Array.prototype.forEach"
-            | "Array.prototype.map"
-            | "Array.prototype.filter"
-            | "Array.prototype.every"
-            | "Array.prototype.some" => {
-                if self.type_of(&arg(0)) != "function" {
-                    return Err(JsException::type_error("array callback is not callable").into());
-                }
-                let function = self.iteration_function(name)?;
-                return self.invoke(
-                    function,
-                    JsValue::Undefined,
-                    vec![this, arg(0), arg(1)],
-                    destination,
-                    false,
-                    host,
-                );
-            }
             _ => {
                 return Err(
                     JsException::type_error(format!("unsupported array builtin {name}")).into(),
@@ -4482,213 +4502,6 @@ impl JsRuntime {
             }
         };
         Ok(InvocationResult::Value(value))
-    }
-    fn iteration_function(&mut self, name: &str) -> Result<JsValue, JsError> {
-        let cache_name = format!("[[{name}]]");
-        if let Some(value) = self.retained.values().find(|value| {
-            if let JsValue::Object(id) = value {
-                self.get_object(*id).is_ok_and(|object| {
-                    object
-                        .properties
-                        .iter()
-                        .any(|p| p.key == key("name") && p.value == JsValue::string(&cache_name))
-                })
-            } else {
-                false
-            }
-        }) {
-            return Ok(value.clone());
-        }
-        use JsBinaryOp as B;
-        use JsConstant as C;
-        use JsInstruction as I;
-        let mut code = vec![
-            I::GetName {
-                dst: 0,
-                name: "array".into(),
-            },
-            I::GetName {
-                dst: 1,
-                name: "callback".into(),
-            },
-            I::GetName {
-                dst: 2,
-                name: "callbackThis".into(),
-            },
-            I::Constant {
-                dst: 3,
-                value: C::String(key("length")),
-            },
-            I::GetProperty {
-                dst: 4,
-                object: 0,
-                key: 3,
-            },
-            I::Constant {
-                dst: 5,
-                value: C::Number(0.0),
-            },
-            I::Constant {
-                dst: 6,
-                value: C::Number(1.0),
-            },
-            I::Array {
-                dst: 7,
-                items: Vec::new(),
-            },
-            I::Constant {
-                dst: 8,
-                value: C::Undefined,
-            },
-            I::Constant {
-                dst: 11,
-                value: C::Number(0.0),
-            },
-        ];
-        if name.ends_with("map") {
-            code.push(I::SetProperty {
-                object: 7,
-                key: 3,
-                value: 4,
-            })
-        }
-        let loop_start = code.len();
-        code.push(I::Binary {
-            dst: 9,
-            op: B::Less,
-            left: 5,
-            right: 4,
-        });
-        let end_jump = code.len();
-        code.push(I::JumpIfFalse {
-            condition: 9,
-            target: 0,
-        });
-        code.push(I::Binary {
-            dst: 9,
-            op: B::In,
-            left: 5,
-            right: 0,
-        });
-        let hole_jump = code.len();
-        code.push(I::JumpIfFalse {
-            condition: 9,
-            target: 0,
-        });
-        code.push(I::GetProperty {
-            dst: 10,
-            object: 0,
-            key: 5,
-        });
-        code.push(I::Call {
-            dst: 9,
-            callee: 1,
-            this: 2,
-            args: vec![10, 5, 0],
-        });
-        let mut conditional = None;
-        if name.ends_with("map") {
-            code.push(I::SetProperty {
-                object: 7,
-                key: 5,
-                value: 9,
-            })
-        } else if name.ends_with("filter") {
-            conditional = Some(code.len());
-            code.push(I::JumpIfFalse {
-                condition: 9,
-                target: 0,
-            });
-            code.push(I::SetProperty {
-                object: 7,
-                key: 11,
-                value: 10,
-            });
-            code.push(I::Binary {
-                dst: 11,
-                op: B::Add,
-                left: 11,
-                right: 6,
-            })
-        } else if name.ends_with("every") {
-            let jump = code.len();
-            code.push(I::JumpIfFalse {
-                condition: 9,
-                target: jump + 2,
-            });
-            code.push(I::Jump { target: jump + 4 });
-            code.push(I::Constant {
-                dst: 8,
-                value: C::Boolean(false),
-            });
-            code.push(I::Return { value: 8 });
-        } else if name.ends_with("some") {
-            let jump = code.len();
-            code.push(I::JumpIfFalse {
-                condition: 9,
-                target: jump + 3,
-            });
-            code.push(I::Constant {
-                dst: 8,
-                value: C::Boolean(true),
-            });
-            code.push(I::Return { value: 8 });
-        }
-        let increment = code.len();
-        code.push(I::Binary {
-            dst: 5,
-            op: B::Add,
-            left: 5,
-            right: 6,
-        });
-        code.push(I::Jump { target: loop_start });
-        let end = code.len();
-        if name.ends_with("map") || name.ends_with("filter") {
-            code.push(I::Return { value: 7 })
-        } else {
-            if name.ends_with("every") {
-                code.push(I::Constant {
-                    dst: 8,
-                    value: C::Boolean(true),
-                })
-            } else if name.ends_with("some") {
-                code.push(I::Constant {
-                    dst: 8,
-                    value: C::Boolean(false),
-                })
-            }
-            code.push(I::Return { value: 8 })
-        }
-        if let I::JumpIfFalse { target, .. } = &mut code[end_jump] {
-            *target = end
-        }
-        if let I::JumpIfFalse { target, .. } = &mut code[hole_jump] {
-            *target = increment
-        }
-        if let Some(index) = conditional
-            && let I::JumpIfFalse { target, .. } = &mut code[index]
-        {
-            *target = increment
-        }
-        let function = JsFunction {
-            name: cache_name,
-            params: vec!["array".into(), "callback".into(), "callbackThis".into()],
-            locals: Vec::new(),
-            lexicals: Vec::new(),
-            arrow: false,
-            code,
-            register_count: 12,
-            strict: true,
-            locations: Vec::new(),
-        };
-        let id = self.add_program(JsProgram {
-            source_url: "rustscript:builtin".into(),
-            functions: vec![function],
-            entry: 0,
-        })?;
-        let closure = self.closure(id, 0, self.global_env)?;
-        self.retain(closure.clone());
-        Ok(closure)
     }
     /// Linear UTF-16 substring search. Reverse search records the last match
     /// whose starting offset is at most position; overlaps remain eligible.
@@ -5303,6 +5116,7 @@ impl JsRuntime {
                             }
                         }
                         ObjectKind::Boxed(JsValue::Object(id)) => pending.push(*id),
+                        ObjectKind::Json(state) => state.trace(&mut pending),
                         _ => {}
                     }
                 }
@@ -5370,6 +5184,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                     (source.capacity() + flags.capacity()) * 2
                 }
                 JsInstruction::GetName { name, .. }
+                | JsInstruction::DeleteName { name, .. }
                 | JsInstruction::TypeOfName { name, .. }
                 | JsInstruction::SetName { name, .. }
                 | JsInstruction::InitializeName { name, .. }
@@ -5486,6 +5301,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         ObjectKind::Function { .. } => 0,
                         ObjectKind::Builtin(name) => name.len(),
                         ObjectKind::Boxed(value) => value_bytes(value),
+                        ObjectKind::Json(state) => state.heap_bytes(),
                         ObjectKind::Bound { target, this, args } => {
                             value_bytes(target)
                                 + value_bytes(this)

@@ -5,13 +5,14 @@ import { access, copyFile, lstat, mkdir, readFile, rm, writeFile } from 'node:fs
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { manifest as test262Manifest } from '../tools/test262/corpus.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const bundleID = 'games.not-real.mantle.prototype.ios';
 const maximumLogBytes = 2 * 1024 * 1024;
 const maximumReportBytes = 4 * 1024 * 1024;
 const reportTimeoutMs = 120_000;
-const usage = `Usage: node scripts/check-ios.mjs --device UDID_OR_UUID [--configuration Debug|Release] [--skip-build] [--html5test|--drawable-ab] [--output PATH]
+const usage = `Usage: node scripts/check-ios.mjs --device UDID_OR_UUID [--configuration Debug|Release] [--skip-build] [--html5test|--drawable-ab|--test262] [--output PATH]
        node scripts/check-ios.mjs --simulator UUID [same options]
 
 Prefer a connected, unlocked iPhone with Developer Mode and local Xcode signing configured.
@@ -20,7 +21,10 @@ The runner never creates, boots, downloads or deletes simulators and never falls
 Builds run serially and reuse artifacts/xcode. Reports default to artifacts/ios-device-checks
 or artifacts/ios-simulator-checks. Physical-device builds use the project's signing team.
 --drawable-ab compares two and three CAMetalLayer drawables on the spatial fixture,
-then restores the original count. It is mutually exclusive with --html5test.
+then restores the original count. --test262 runs all 11,552 pinned ES5 variants
+live on the selected device and waits up to 1230 seconds for its report.
+These three fixture modes are mutually exclusive. Test262 case failures remain
+conformance results; this runner verifies execution, full accounting and native UI.
 `;
 
 export function parseArguments(args) {
@@ -34,6 +38,7 @@ export function parseArguments(args) {
     if (flag === '--skip-build') { options.skipBuild = true; continue; }
     if (flag === '--html5test') { options.html5test = true; continue; }
     if (flag === '--drawable-ab') { options.drawableAB = true; continue; }
+    if (flag === '--test262') { options.test262 = true; continue; }
     if (!['--device', '--simulator', '--configuration', '--output'].includes(flag)) throw new Error(`Unknown option: ${flag}`);
     const value = args[++index];
     if (!value || value.startsWith('--')) throw new Error(`Provide a value for ${flag}.`);
@@ -48,17 +53,33 @@ export function parseArguments(args) {
   if (options.device && !uuid.test(options.device) && !udid.test(options.device)) throw new Error('Supply the physical device UDID or CoreDevice UUID from xcrun devicectl list devices.');
   if (options.simulator && !uuid.test(options.simulator)) throw new Error('Supply the UUID of an already booted iOS simulator.');
   if (!['Debug', 'Release'].includes(options.configuration)) throw new Error('--configuration must be Debug or Release.');
-  if (options.html5test && options.drawableAB) throw new Error('--html5test and --drawable-ab use separate fixtures; choose one.');
+  if ([options.html5test, options.drawableAB, options.test262].filter(Boolean).length > 1) {
+    throw new Error('--html5test, --drawable-ab and --test262 use separate fixtures; choose one.');
+  }
   options.output ??= path.join(root, options.device ? 'artifacts/ios-device-checks' : 'artifacts/ios-simulator-checks');
   return options;
 }
 
 export function selfTestArguments(options, runID) {
   return ['--self-test', '--self-test-run-id', runID,
-    ...(options.html5test ? ['--html5test'] : []), ...(options.drawableAB ? ['--drawable-ab'] : [])];
+    ...(options.html5test ? ['--html5test'] : []), ...(options.drawableAB ? ['--drawable-ab'] : []),
+    ...(options.test262 ? ['--test262'] : [])];
 }
 
-export function validateReport(report, { simulator, runID, drawableAB = false }) {
+export function reportWaitTimeout(options) {
+  return options.test262 ? 1_230_000 : options.html5test ? 150_000 : reportTimeoutMs;
+}
+
+function validTest262Completion(snapshot) {
+  const categories = new Set(['pass', 'fail', 'unsupported', 'resource', 'timeout', 'harness', 'internal', 'verification', 'protocol']);
+  return snapshot?.state === 'complete' && snapshot.running === false
+    && snapshot.total === 11552 && snapshot.completed === 11552 && snapshot.pending === 0
+    && snapshot.counts && typeof snapshot.counts === 'object' && !Array.isArray(snapshot.counts)
+    && Object.entries(snapshot.counts).every(([key, count]) => categories.has(key) && Number.isSafeInteger(count) && count >= 0 && count <= 11552)
+    && Object.values(snapshot.counts).reduce((a, b) => a + b, 0) === 11552;
+}
+
+export function validateReport(report, { simulator, runID, drawableAB = false, test262 = false }) {
   if (report?.platform !== 'iOS' || report.simulator !== simulator || report.runID !== runID || !Array.isArray(report.tests) || report.tests.length === 0) {
     throw new Error('The report must be a nonempty iOS self-test report matching this destination and run ID. Rebuild the Mantle-iOS scheme.');
   }
@@ -75,7 +96,39 @@ export function validateReport(report, { simulator, runID, drawableAB = false })
     }).concat('ios_spatial_drawable_ab_restores_configuration');
     if (required.some(name => !names.has(name))) throw new Error('The report is missing drawable A/B measurements or restoration checks. Rebuild Mantle-iOS with --drawable-ab support.');
   }
+  if (test262) {
+    const names = new Set(report.tests.map(test => test.name));
+    const required = ['test262_native_session_ready', 'test262_native_run_button', 'test262_running_gpu_capture',
+      'test262_live_progress', 'test262_full_primary_suite_completed', 'test262_case_counts_conserved',
+      'test262_final_gpu_capture', 'test262_filter_button', 'test262_pagination_buttons'];
+    if (required.some(name => !names.has(name))) throw new Error('The report is missing live Test262 execution/UI checks. Rebuild Mantle-iOS with --test262 support.');
+    if (!validTest262Completion(report.test262)) throw new Error('Live Test262 must complete all 11552 cases with conserved counts and no pending cases.');
+  }
   return report.tests.length;
+}
+
+export function validateTest262Summary(summary, snapshot) {
+  if (!validTest262Completion(summary) || !validTest262Completion(snapshot)
+      || summary.fullRun !== true || summary.freshRealms !== true
+      || summary.corpusCommit !== test262Manifest.commit || summary.suiteSHA256 !== test262Manifest.suiteSHA256
+      || !/^[a-f0-9]{64}$/.test(summary.bodySHA256 ?? '')
+      || summary.scope !== 'primary' || summary.unmarkedMode !== 'non_strict'
+      || summary.harnessPolicy !== 'legacy-exact-concatenation-with-independent-preflight-v1'
+      || summary.negativePolicy !== 'phase-and-intrinsic-identity-v1'
+      || summary.profile?.fuel !== 10_000_000 || summary.profile?.activeMilliseconds !== 2000
+      || summary.profile?.heapBytes !== 16 * 1024 * 1024
+      || summary.caseDeadline?.activeMilliseconds !== 6000 || summary.caseDeadline?.cooperative !== true
+      || typeof summary.runId !== 'string' || !summary.runId || summary.runId !== snapshot.runId
+      || !summary.environment || typeof summary.environment.timeZone !== 'string' || !summary.environment.timeZone
+      || !Number.isInteger(summary.environment.secondsFromGMT) || Math.abs(summary.environment.secondsFromGMT) > 86400
+      || typeof summary.environment.locale !== 'string' || summary.environment.platform !== 'iOS'
+      || ['timeZone', 'secondsFromGMT', 'locale', 'platform'].some(key => summary.environment[key] !== snapshot.environment?.[key])) {
+    throw new Error('Live Test262 summary does not prove the pinned full suite with fresh realms and production limits.');
+  }
+  const categories = new Set([...Object.keys(summary.counts), ...Object.keys(snapshot.counts)]);
+  if ([...categories].some(name => (summary.counts[name] ?? 0) !== (snapshot.counts[name] ?? 0))) {
+    throw new Error('Live Test262 report counts differ from the native UI snapshot.');
+  }
 }
 
 async function command(program, args, output, logName, { timeoutMs = 120_000, allowFailure = false } = {}) {
@@ -141,15 +194,15 @@ async function readReport(reportPath, runID) {
   }
 }
 
-async function copyFromDevice(options, source, destination, logName, allowFailure = false) {
+async function copyFromDevice(options, source, destination, logName, allowFailure = false, timeoutSeconds = 10) {
   return command('xcrun', ['devicectl', 'device', 'copy', 'from', '--device', options.device,
     '--domain-type', 'appDataContainer', '--domain-identifier', bundleID,
-    '--source', source, '--destination', destination, '--timeout', '10'], options.output, logName,
-  { timeoutMs: 15_000, allowFailure });
+    '--source', source, '--destination', destination, '--timeout', String(timeoutSeconds)], options.output, logName,
+  { timeoutMs: timeoutSeconds * 1000 + 5000, allowFailure });
 }
 
 async function freshReport(options, reportPath, runID) {
-  const timeoutMs = options.html5test ? 150_000 : reportTimeoutMs;
+  const timeoutMs = reportWaitTimeout(options);
   const deadline = Date.now() + timeoutMs;
   while (Date.now() < deadline) {
     if (options.device) {
@@ -163,7 +216,7 @@ async function freshReport(options, reportPath, runID) {
       const report = await readReport(reportPath, runID);
       if (report) return report;
     }
-    await delay(options.device ? 2000 : 500);
+    await delay(options.device ? (options.test262 ? 5000 : 2000) : 500);
   }
   throw new Error(`No report matching this run ID arrived within ${timeoutMs / 1000} seconds. Inspect Mantle on the selected ${options.device ? 'iPhone' : 'simulator'} and the launch/report-copy logs; the app remains installed for inspection.`);
 }
@@ -185,6 +238,28 @@ async function copyArtifacts(source, output, report) {
     copied.push(name);
   }
   return copied.sort();
+}
+
+async function copyTest262Reports(options, source, report) {
+  const relativeFiles = [['summary.json', maximumReportBytes], ['results.jsonl', 128 * 1024 * 1024]];
+  const destination = path.join(options.output, 'test262');
+  await mkdir(destination, { recursive: true });
+  for (const [name, limit] of relativeFiles) {
+    const sourcePath = path.join(source, 'test262', name);
+    if (options.device) {
+      await mkdir(path.dirname(sourcePath), { recursive: true });
+      await copyFromDevice(options, `Documents/Artifacts/test262/${name}`, sourcePath, `test262-copy-${name}.log`, false, 60);
+    }
+    const stat = await lstat(sourcePath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size === 0 || stat.size > limit) {
+      throw new Error(`Live Test262 ${name} is not a nonempty regular file within its ${limit}-byte copy budget.`);
+    }
+    const outputPath = path.join(destination, name);
+    if (path.resolve(sourcePath) !== path.resolve(outputPath)) await copyFile(sourcePath, outputPath);
+  }
+  const summary = JSON.parse(await readFile(path.join(destination, 'summary.json'), 'utf8'));
+  validateTest262Summary(summary, report.test262);
+  return relativeFiles.map(([name]) => `test262/${name}`);
 }
 
 async function destination(options) {
@@ -220,7 +295,7 @@ export async function main(args = process.argv.slice(2)) {
   const temporary = path.join(options.output, `.device-transfer-${runID}`);
   const summaryPath = path.join(options.output, 'runner.json');
   const summary = { startedAt: new Date().toISOString(), runID, device: options.device, simulator: options.simulator,
-    configuration: options.configuration, skippedBuild: options.skipBuild, html5test: Boolean(options.html5test), drawableAB: Boolean(options.drawableAB), passed: false };
+    configuration: options.configuration, skippedBuild: options.skipBuild, html5test: Boolean(options.html5test), drawableAB: Boolean(options.drawableAB), test262: Boolean(options.test262), passed: false };
   await writeFile(summaryPath, JSON.stringify(summary, null, 2) + '\n');
   try {
     console.log(`Checking selected ${options.device ? 'physical iPhone' : 'booted iOS simulator'}…`);
@@ -242,7 +317,7 @@ export async function main(args = process.argv.slice(2)) {
       await command('xcrun', ['devicectl', 'device', 'install', 'app', '--device', options.device, app], options.output, 'install.log');
       source = temporary;
       await mkdir(source, { recursive: true });
-      console.log(`Launching physical-device self-tests; waiting up to ${options.html5test ? 150 : 120} seconds for a matching run ID…`);
+      console.log(`Launching physical-device self-tests; waiting up to ${reportWaitTimeout(options) / 1000} seconds for a matching run ID…`);
       await command('xcrun', ['devicectl', 'device', 'process', 'launch', '--device', options.device, '--terminate-existing',
         bundleID, ...selfTestArguments(options, runID)], options.output, 'launch.log');
     } else {
@@ -251,7 +326,7 @@ export async function main(args = process.argv.slice(2)) {
       const container = (await command('xcrun', ['simctl', 'get_app_container', options.simulator, bundleID, 'data'], options.output, 'container.log')).stdout.trim();
       if (!path.isAbsolute(container) || container.includes('\n')) throw new Error('simctl returned an invalid app data container path.');
       source = path.join(container, 'Documents/Artifacts');
-      console.log('Launching simulator self-tests; waiting up to 120 seconds for a matching run ID…');
+      console.log(`Launching simulator self-tests; waiting up to ${reportWaitTimeout(options) / 1000} seconds for a matching run ID…`);
       await command('xcrun', ['simctl', 'launch', '--terminate-running-process', options.simulator, bundleID,
         ...selfTestArguments(options, runID)], options.output, 'launch.log');
     }
@@ -271,7 +346,14 @@ export async function main(args = process.argv.slice(2)) {
       }
     }
     summary.artifacts = await copyArtifacts(source, options.output, report);
-    summary.tests = validateReport(report, { simulator: Boolean(options.simulator), runID, drawableAB: options.drawableAB });
+    // Preserve partial/blocked raw evidence before validating success. A failed
+    // native run must not lose its case log when the temporary transfer is removed.
+    if (options.test262) {
+      try { summary.artifacts.push(...await copyTest262Reports(options, source, report)); }
+      catch (error) { summary.test262ReportError = error.message; }
+    }
+    summary.tests = validateReport(report, { simulator: Boolean(options.simulator), runID, drawableAB: options.drawableAB, test262: options.test262 });
+    if (summary.test262ReportError) throw new Error(summary.test262ReportError);
     summary.passed = true;
     console.log(`Passed ${summary.tests} iOS ${options.device ? 'physical-device' : 'simulator'} checks. GPU captures and report: ${options.output}`);
   } catch (error) {

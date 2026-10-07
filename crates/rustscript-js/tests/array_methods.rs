@@ -118,3 +118,68 @@ fn sort_infinite_comparator_resource_failure_bypasses_catch_and_finally() {
     assert_eq!(vm.get_global("finalized"), JsValue::Boolean(false));
     assert!(vm.stats().max_job_charged_units > 30_000);
 }
+
+#[test]
+fn callback_methods_snapshot_length_and_use_guest_getters() {
+    for method in ["forEach", "map", "filter", "every", "some"] {
+        let source = format!(
+            "var calls=0,o={{get length(){{calls++;return {{valueOf:function(){{for(var i=0;i<1500;i++){{}}return 2;}}}};}},get 0(){{for(var i=0;i<1500;i++){{}}return 42;}},1:2}};Array.prototype.{method}.call(o,function(v){{return true;}});var result=calls;"
+        );
+        let mut vm = runtime(&source);
+        finish(&mut vm);
+        assert_eq!(vm.get_global("result"), JsValue::Number(1.0), "{method}");
+        assert!(vm.stats().yields > 0, "{method}");
+    }
+}
+#[test]
+fn callback_methods_apply_es5_uint32_length_and_preserve_holes() {
+    let mut vm = runtime(
+        "var o={0:42,length:4294967297};var a=Array.prototype.map.call(o,function(x){return x+1;});var b=Array.prototype.filter.call(o,function(){return true;});var result=a.length===1 && a[0]===43 && b.length===1 && b[0]===42 && Array.prototype.indexOf.call(o,42)===0 && Array.prototype.lastIndexOf.call(o,42)===0;",
+    );
+    finish(&mut vm);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+}
+#[test]
+fn searches_yield_during_index_getters_and_from_coercion() {
+    let mut vm = runtime(
+        "var o={length:2,0:1,get 1(){for(var i=0;i<3000;i++){}return 42;}};var from={valueOf:function(){for(var i=0;i<3000;i++){}return 1;}};var result=Array.prototype.indexOf.call(o,42,from)+Array.prototype.lastIndexOf.call(o,42);",
+    );
+    finish(&mut vm);
+    assert_eq!(vm.get_global("result"), JsValue::Number(2.0));
+    assert!(vm.stats().yields > 0);
+}
+#[test]
+fn empty_search_does_not_coerce_from_index() {
+    let mut vm = runtime(
+        "var from={valueOf:function(){throw 'unexpected';}};var result=[].indexOf(1,from)===-1 && [].lastIndexOf(1,from)===-1;",
+    );
+    finish(&mut vm);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+}
+#[test]
+fn map_results_bypass_prototype_setters() {
+    let mut vm = runtime(
+        "var calls=0;Object.defineProperty(Array.prototype,'0',{set:function(){calls++;},configurable:true});var result,a,b;try{a=[42].map(function(x){return x+1;});b=[42].filter(function(){return true;});}finally{delete Array.prototype[0];}result=calls===0 && a[0]===43 && b[0]===42;",
+    );
+    finish(&mut vm);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+}
+#[test]
+fn infinite_array_index_getter_is_uncatchably_bounded() {
+    let mut vm = runtime_with_limits(
+        "var caught=false;try{Array.prototype.indexOf.call({length:1,get 0(){while(true){}}},1);}catch(e){caught=true;}",
+        JsLimits {
+            fuel: 30_000,
+            ..JsLimits::default()
+        },
+    );
+    loop {
+        match vm.run(&mut JsEmptyHost) {
+            Err(JsError::Resource(_)) => break,
+            Err(e) => panic!("{e:?}"),
+            Ok(JsRunResult::Idle) => panic!("expected resource termination"),
+            Ok(_) => {}
+        }
+    }
+    assert_eq!(vm.get_global("caught"), JsValue::Boolean(false));
+}

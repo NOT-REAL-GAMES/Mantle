@@ -145,6 +145,148 @@ struct FrameResult: Decodable {
 }
 struct SpatialResult: Decodable { let ok: Bool?; let pendingLayout: Bool?; let error: String?; let weights: [Double]?; let value: [String: Double]? }
 
+let test262FixtureAddress = "mantle://fixture/test262/index.html"
+struct Test262Environment: Codable {
+    let timeZone, locale, platform: String
+    let secondsFromGMT: Int
+}
+struct Test262Snapshot: Codable {
+    let state: String
+    let running: Bool
+    let completed, total, pending: Int
+    let counts: [String: Int]
+    let current, phase: String?
+    let activeMicros: UInt64
+    let reportDirectory, error, runId: String?
+    let environment: Test262Environment?
+    var evidence: [String: Any] {
+        guard let data = try? JSONEncoder().encode(self),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return [:] }
+        return object
+    }
+}
+
+/// Trusted fixture setup only. Page URLs never choose native file paths.
+/// Normal browsing reuses a bounded cache location; diagnostic runs keep their
+/// source-verifiable reports alongside the existing native capture artifacts.
+func configureTest262Fixture(engine: UnsafeMutableRawPointer, generation: UInt64, address: String,
+                             diagnosticDirectory: URL? = nil) -> String? {
+    guard address == test262FixtureAddress else { return nil }
+    guard let resources = Bundle.main.resourceURL else { return "Test262 bundle resources are unavailable" }
+    let pack = resources.appendingPathComponent("test262/test262.jsonl")
+    let directory = diagnosticDirectory?.appendingPathComponent("test262", isDirectory: true)
+        ?? FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("Mantle/test262-live", isDirectory: true)
+        ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("mantle-test262-live", isDirectory: true)
+    do { try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true) }
+    catch { return "Test262 report directory could not be created: \(error.localizedDescription)" }
+    #if os(iOS)
+    let platform = "iOS"
+    #else
+    let platform = "macOS"
+    #endif
+    let environment = Test262Environment(timeZone: TimeZone.current.identifier,
+        locale: Locale.current.identifier, platform: platform, secondsFromGMT: TimeZone.current.secondsFromGMT())
+    guard let environmentData = try? JSONEncoder().encode(environment), environmentData.count <= 1024,
+          let environmentJSON = String(data: environmentData, encoding: .utf8) else {
+        return "Test262 environment metadata could not be encoded within its 1024-byte limit"
+    }
+    guard mantle_test262_configure(engine, generation, pack.path, directory.path, environmentJSON) == 1 else {
+        let state: Test262Snapshot? = decoded(mantle_test262_snapshot(engine))
+        return state?.error ?? "Test262 could not load its verified offline source package"
+    }
+    return nil
+}
+
+/// Runs live source tests through the native fixture's ordinary button events.
+/// Case failures are conformance results, not a failure of this harness. The
+/// harness verifies execution/completion, accounting, native UI and GPU capture.
+@MainActor func runTest262FixtureChecks(snapshot: () -> Test262Snapshot?, activate: (String) -> Bool,
+                                      refresh: () -> Void, render: () -> Bool,
+                                      text: (String) -> String,
+                                      capture: (String) throws -> Void,
+                                      check: (String, Bool, String) -> Void,
+                                      shouldStop: () -> Bool) async -> Test262Snapshot? {
+    guard let ready = snapshot() else {
+        check("test262_native_session_ready", false, "Native snapshot unavailable")
+        return nil
+    }
+    let admitted = ready.state == "ready" && !ready.running && ready.total == 11552 && ready.completed == 0
+        && ready.pending == 11552 && ready.counts.values.allSatisfy { $0 == 0 }
+    check("test262_native_session_ready", admitted, "state=\(ready.state), total=\(ready.total), error=\(ready.error ?? "")")
+    guard admitted else { return ready }
+    let dispatched = activate("t262-run")
+    check("test262_native_run_button", dispatched, "Run suite dispatched through the fixture button")
+    guard dispatched else { return snapshot() }
+    let deadline = ProcessInfo.processInfo.systemUptime + 1190
+    var latest = snapshot() ?? ready
+    var sawProgress = false
+    var lastPrinted = 0
+    while !shouldStop(), !Task.isCancelled, ProcessInfo.processInfo.systemUptime < deadline {
+        if let state = snapshot() { latest = state }
+        if latest.completed > 0 && latest.completed < latest.total && latest.running && !sawProgress {
+            sawProgress = true
+            refresh()
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            let painted = render()
+            do {
+                try capture("test262-running.png")
+                check("test262_running_gpu_capture", painted, "GPU readback while actual cases were completing")
+            } catch { check("test262_running_gpu_capture", false, error.localizedDescription) }
+        }
+        if latest.completed >= lastPrinted + 250 {
+            print("Mantle live Test262: \(latest.completed)/\(latest.total), state=\(latest.state)")
+            lastPrinted = latest.completed
+        }
+        if !latest.running && ["complete", "blocked", "cancelled"].contains(latest.state) { break }
+        try? await Task.sleep(nanoseconds: 200_000_000)
+    }
+    guard !shouldStop() else { return latest }
+    check("test262_live_progress", sawProgress, "Observed intermediate completed cases from the live worker")
+    let completed = latest.state == "complete" && !latest.running && latest.completed == 11552 && latest.pending == 0
+    check("test262_full_primary_suite_completed", completed,
+          "state=\(latest.state), completed=\(latest.completed), pending=\(latest.pending), error=\(latest.error ?? "")")
+    check("test262_case_counts_conserved", latest.counts.values.reduce(0, +) == latest.completed
+          && latest.completed + latest.pending == latest.total, "counts=\(latest.counts)")
+    if latest.running {
+        _ = activate("t262-stop")
+        for _ in 0..<50 {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            if let state = snapshot() { latest = state }
+            if !latest.running { break }
+        }
+    }
+    refresh()
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    let painted = render()
+    do {
+        try capture("test262-complete.png")
+        check("test262_final_gpu_capture", painted, "Final live results captured through GPU readback")
+    } catch { check("test262_final_gpu_capture", false, error.localizedDescription) }
+    let originalFilter = text("t262-filter")
+    let filter = activate("t262-filter")
+    refresh()
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    check("test262_filter_button", filter && render() && !originalFilter.isEmpty && text("t262-filter") != originalFilter,
+          "Native non-pass filter dispatched, label changed and page repainted")
+    do { try capture("test262-nonpasses.png") }
+    catch { check("test262_filter_gpu_capture", false, error.localizedDescription) }
+    _ = activate("t262-filter")
+    refresh()
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    let firstPage = text("t262-page")
+    let next = activate("t262-next")
+    refresh()
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    let secondPage = text("t262-page")
+    let previous = activate("t262-prev")
+    refresh()
+    try? await Task.sleep(nanoseconds: 150_000_000)
+    check("test262_pagination_buttons", next && previous && !firstPage.isEmpty && firstPage != secondPage
+          && text("t262-page") == firstPage, "Native next/previous actions changed and restored the page label")
+    return latest
+}
+
 func decoded<T: Decodable>(_ pointer: UnsafeMutablePointer<CChar>?) -> T? {
     guard let pointer else { return nil }
     defer { mantle_string_free(pointer) }

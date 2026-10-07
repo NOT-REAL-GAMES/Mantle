@@ -1,6 +1,7 @@
 //! JavaScript frontend for Mantle's document-owned compatibility lane.
 //! No JavaScript execution engine is embedded by this crate.
 mod lower;
+pub mod test262;
 
 use oxc_allocator::{Allocator, mantle_guard};
 use oxc_ast::{ast::Directive, builder::AstBuilder};

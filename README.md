@@ -52,6 +52,17 @@ and editable text. It accepts HTTPS and bundled fixture URLs. The default
 counter page runs Rustscript directly in its document VM; the form demonstrates
 input events, Unicode text and document mutation.
 
+`mantle://fixture/test262/index.html` runs all 11,552 pinned Test262 ES5 variants
+live in fresh Rustscript VM realms. Choose **Run suite** to see progress and
+pass, fail, unsupported, resource, timeout and runner-error counts. Stop keeps
+partial results; navigating away cancels execution. Filter non-passes and page
+through individual diagnostics. The counter fixture links to this page.
+
+The app bundles the unchanged test sources and their license (about 8 MiB).
+Prepare the pinned corpus once with `node tools/test262/prepare.mjs` before
+building; normal builds generate and verify the offline package. See
+[the Test262 runner guide](tools/test262/README.md) for evidence and limits.
+
 `mantle://fixture/generated-content/index.html` starts with an empty body. An
 external JavaScript module creates the content and adds cards through a button
 callback. Module imports, async functions and general website compatibility

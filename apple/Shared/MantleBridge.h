@@ -55,6 +55,12 @@ char *mantle_spatial_weights(void *handle, uint64_t node, const MantlePoint *poi
 char *mantle_relative_query(void *handle, const char *space, const char *target, uint64_t node, MantlePoint point);
 char *mantle_relative_viewport(void *handle, const char *name, MantleGpuRect bounds);
 char *mantle_spatial_statistics(void *handle);
+/* Bundled Test262 diagnostic fixture only. The worker owns isolated VM realms
+ * and never accesses the document. Polling/DOM updates stay on the owner thread.
+ * Navigation and destruction cancel work cooperatively between bounded steps. */
+int32_t mantle_test262_configure(void *handle, uint64_t generation, const char *package_path, const char *report_directory, const char *environment_json);
+void mantle_test262_active(void *handle, int32_t active);
+char *mantle_test262_snapshot(void *handle);
 void mantle_error(void *handle, const char *message);
 void mantle_string_free(char *value);
 #endif

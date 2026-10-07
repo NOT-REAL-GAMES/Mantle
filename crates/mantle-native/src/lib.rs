@@ -26,6 +26,8 @@ mod spatial;
 pub use spatial::*;
 mod text_decode;
 pub use text_decode::*;
+mod test262;
+pub use test262::{mantle_test262_active, mantle_test262_configure, mantle_test262_snapshot};
 
 fn event_type() -> Type {
     Type::Record(vec![
@@ -289,6 +291,7 @@ struct Browser {
     geometry_script: bool,
     javascript: Option<javascript::Javascript>,
     last_javascript_statistics: Json,
+    test262: Option<test262::Session>,
 }
 impl Browser {
     fn new() -> Self {
@@ -307,9 +310,11 @@ impl Browser {
             geometry_script: false,
             javascript: None,
             last_javascript_statistics: Json::Null,
+            test262: None,
         }
     }
     fn cancel(&mut self) {
+        self.test262 = None;
         if let Some(js) = &self.javascript {
             self.last_javascript_statistics = js.statistics();
         }
@@ -362,6 +367,9 @@ impl Browser {
         let mut resources = document.resources();
         let document = Rc::new(RefCell::new(document));
         self.document = Some(document.clone());
+        if parsed.as_str() == test262::FIXTURE {
+            self.test262 = Some(test262::Session::new());
+        }
         self.viewport
             .set([0.0, 0.0, self.dimensions.0, self.dimensions.1]);
         self.host = Some(DocumentHost::new(
@@ -475,6 +483,12 @@ impl Browser {
         let document = self.document.as_ref().ok_or("no active document")?;
         if !document.borrow().element_exists(node) {
             return Err("stale or foreign event target".into());
+        }
+        if let Some(session) = &mut self.test262
+            && session.event(&document.borrow(), node, kind)
+        {
+            self.dirty.set(true);
+            return Ok(());
         }
         if matches!(kind, "input" | "change") && !document.borrow().web_input_user_editable(node)? {
             return Err("input is disabled or read-only".into());
@@ -590,6 +604,11 @@ impl Browser {
         // first query. Mutations invalidate it; querying again before layout is
         // explicitly rejected instead of recursively laying out inside the VM.
         let mut scene = None;
+        if let (Some(session), Some(document)) = (&mut self.test262, &self.document)
+            && session.paint(&mut document.borrow_mut())?
+        {
+            self.dirty.set(true);
+        }
         if self.geometry_script
             && self.dirty.get()
             && let Some(document) = &self.document
@@ -679,11 +698,21 @@ impl Browser {
                 }
             }
         }
-        let next_wake = self
+        let mut next_wake = self
             .javascript
             .as_ref()
             .and_then(|js| js.next_wake())
             .or_else(|| self.host.as_ref().and_then(DocumentHost::next_wake_ms));
+        if let Some(session) = &self.test262 {
+            self.state = if session.running() {
+                "waiting"
+            } else {
+                "finished"
+            };
+            if session.needs_poll() {
+                next_wake = Some(100.0);
+            }
+        }
         let resources = self
             .javascript
             .as_mut()

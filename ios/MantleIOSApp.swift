@@ -90,7 +90,8 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     private var selfTestFinished = false
     private var tests: [[String: Any]] = []
     private var capturedArtifacts: [String] = []
-    private var selfTesting: Bool { CommandLine.arguments.contains("--self-test") }
+    private var test262Evidence: [String: Any]?
+    private var selfTesting: Bool { CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--test262") }
     private var showFPSCounter: Bool { UserDefaults.standard.bool(forKey: "showFPSCounter") }
 
     init() {
@@ -119,10 +120,10 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         guard !initialNavigationStarted else { return }
         initialNavigationStarted = true
         let args = CommandLine.arguments
-        let initial = initialAddress ?? args.firstIndex(of: "--url").flatMap { index in index + 1 < args.count ? args[index + 1] : nil } ?? (args.contains("--html5test") ? "https://html5test.co/" : "mantle://fixture/counter/index.html")
+        let initial = args.contains("--test262") ? test262FixtureAddress : (initialAddress ?? args.firstIndex(of: "--url").flatMap { index in index + 1 < args.count ? args[index + 1] : nil } ?? (args.contains("--html5test") ? "https://html5test.co/" : "mantle://fixture/counter/index.html"))
         navigate(initial)
         if selfTesting {
-            let deadline: Double = args.contains("--html5test") ? 120 : (args.contains("--drawable-ab") ? 50 : 35)
+            let deadline: Double = args.contains("--test262") ? 1200 : (args.contains("--html5test") ? 120 : (args.contains("--drawable-ab") ? 50 : 35))
             DispatchQueue.main.asyncAfter(deadline: .now() + deadline) { [weak self] in
                 guard let self, !self.selfTestFinished else { return }
                 self.record("self_test_completed_before_deadline", false, details: self.canvas.lastError ?? self.status.text ?? "No GPU frame")
@@ -141,6 +142,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     }
     func setAppActive(_ active: Bool) {
         appActive = active
+        mantle_test262_active(engine, active ? 1 : 0)
         guard isViewLoaded else { return }
         configureFPSTimer()
         if active {
@@ -485,6 +487,11 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
                 guard let opened else { self.showError("Document engine returned an invalid response"); return }
                 self.documentReady = true
                 self.engineGeneration = opened.generation ?? 0
+                if let error = configureTest262Fixture(engine: self.engine, generation: self.engineGeneration,
+                        address: effectiveURL.absoluteString, diagnosticDirectory: self.selfTesting ? self.reportDirectory : nil) {
+                    self.reportError(error)
+                }
+                mantle_test262_active(self.engine, self.appActive ? 1 : 0)
                 let resources = opened.resources ?? []
                 if resources.count > 256 { self.reportError("Resource count limit exceeded; loading first 256 resources") }
                 self.resourceQueue = Array(resources.prefix(256)).enumerated().sorted {
@@ -854,6 +861,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         } else { record("ios_link_tap_dismisses_keyboard_and_navigates", false) }
     }
     @MainActor private func runSelfTests() async {
+        if CommandLine.arguments.contains("--test262") { await runTest262Tests(); return }
         if CommandLine.arguments.contains("--html5test") { await runChecklistTests(); return }
         record("initial_document_runtime_no_error", runtimeState != "error", details: runtimeDiagnostics.joined(separator: "; "))
         tests.append(contentsOf: IOSCanvas.runAnimationVisibilityChecks())
@@ -1357,6 +1365,33 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
 
         finishSelfTests()
     }
+    private var test262Snapshot: Test262Snapshot? { decoded(mantle_test262_snapshot(engine)) }
+    @discardableResult private func test262Activate(_ identifier: String) -> Bool {
+        guard let bounds = checklistBounds(identifier), let item = canvas.scene?.items.first(where: {
+            $0.kind == "button" && bounds.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY))
+        }) else { return false }
+        activate(item)
+        return true
+    }
+    @MainActor private func runTest262Tests() async {
+        let result = await runTest262FixtureChecks(
+            snapshot: { self.test262Snapshot }, activate: { self.test262Activate($0) },
+            refresh: { self.scheduleFrame() }, render: { self.canvas.renderNow() },
+            text: { self.checklistItems($0).map(\.text).joined(separator: " ") },
+            capture: { name in
+                if name == "test262-nonpasses.png", let bounds = self.checklistBounds("t262-page") {
+                    let maximum = max(0, self.scroll.contentSize.height - self.scroll.bounds.height)
+                    self.scroll.setContentOffset(CGPoint(x: 0, y: min(maximum, max(0, bounds.minY - 20))), animated: false)
+                    _ = self.canvas.renderNow()
+                }
+                try self.saveCapture(name)
+            },
+            check: { self.record($0, $1, details: $2) }, shouldStop: { self.selfTestFinished })
+        guard !selfTestFinished else { return }
+        test262Evidence = result?.evidence
+        finishSelfTests()
+    }
+
     private var gpuSubmissions: UInt64 {
         ((canvas.statistics["renderer"] as? [String: Any])?["submissions"] as? NSNumber)?.uint64Value ?? 0
     }
@@ -1377,6 +1412,10 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     private func finishSelfTests() {
         guard !selfTestFinished else { return }
         selfTestFinished = true
+        if CommandLine.arguments.contains("--test262") {
+            test262Evidence = test262Evidence ?? test262Snapshot?.evidence
+            if test262Snapshot?.running == true { _ = test262Activate("t262-stop") }
+        }
         let isSimulator: Bool
         #if targetEnvironment(simulator)
         isSimulator = true
@@ -1385,6 +1424,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         #endif
         let report: [String: Any] = [
             "platform": "iOS", "simulator": isSimulator, "tests": tests,
+            "test262": test262Evidence ?? [:],
             "runID": CommandLine.arguments.firstIndex(of: "--self-test-run-id").flatMap { index in
                 index + 1 < CommandLine.arguments.count ? CommandLine.arguments[index + 1] : nil
             } ?? "manual",

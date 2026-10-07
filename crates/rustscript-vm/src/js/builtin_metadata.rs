@@ -130,6 +130,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Number.prototype.toString"
         | "Number.prototype.toFixed"
         | "Date.parse"
+        | "Date.prototype.toJSON"
         | "Date.prototype.setTime"
         | "Date.prototype.setYear"
         | "Date.prototype.setDate"
@@ -163,6 +164,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Object.setPrototypeOf"
         | "Object.defineProperties"
         | "Object.getOwnPropertyDescriptor"
+        | "JSON.parse"
         | "Array.prototype.slice"
         | "Array.prototype.splice"
         | "String.prototype.substring"
@@ -180,6 +182,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Date.prototype.setSeconds"
         | "Date.prototype.setUTCSeconds" => 2,
         "Object.defineProperty"
+        | "JSON.stringify"
         | "Date.prototype.setFullYear"
         | "Date.prototype.setUTCFullYear"
         | "Date.prototype.setMinutes"

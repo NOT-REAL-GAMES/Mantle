@@ -161,3 +161,18 @@ establish parity. The address field remains native browser chrome.
 This is a feasibility prototype. Simulator checks, signed device launch,
 physical interaction/performance and worldwide App Store distribution are
 separate gates; development signing does not establish distribution eligibility.
+
+## Live ES5 Test262 fixture
+
+Open `mantle://fixture/test262/index.html` and tap **Run suite** to execute the
+11,552 pinned primary ES5 cases on the phone. Counts and paged diagnostics come
+from fresh live VM realms; no network or saved scores are required. Navigation
+cancels, Stop preserves partial results, and backgrounding pauses worker slices.
+
+The build requires the pinned corpus cache: run `node tools/test262/prepare.mjs`
+once. For automated execution and GPU captures, use
+`node scripts/check-ios.mjs --device YOUR-IPHONE-UDID-OR-COREDEVICE-UUID --configuration Release --test262`.
+This mode has a separate 20-minute deadline and cannot be combined with
+`--html5test` or `--drawable-ab`. It retrieves the raw case evidence as well as
+the native UI report. Failing conformance cases remain visible results; they do
+not imply the fixture itself failed to run.

@@ -62,7 +62,43 @@ const cases=[
  ['nested sort keeps separate scratch and frames',`var good=true,a=[5,3,4,1,2];a.sort(function(x,y){var inner=[9,7,8];inner.sort(function(a,b){return a-b;});good=good && inner.join(',')==='7,8,9';return x-y;});var result=good+':'+a.join(',');`],
  ['sort scratch ignores poisoned Array prototype indices',`var a=[5,3,4,1,2],poisoned=false;try{a.sort(function(x,y){if(!poisoned){Object.defineProperty(Array.prototype,'0',{get:function(){throw 'scratch getter';},set:function(){throw 'scratch setter';},configurable:true});poisoned=true;}return x-y;});}finally{delete Array.prototype[0];}var result=a.join(',');`],
 
+ ['map preserves holes and snapshot length',`var a=[1,,3];var b=a.map(function(v,k){if(k===0){a.push(9);a[2]=30;}return v*2;});var result=b.length+':'+Object.keys(b).join(',')+':'+b.join(',');`],
+ ['filter keeps value read before callback mutation',`var a=[1,2,3];var b=a.filter(function(v,k){a[k]=99;return k!==1;});var result=b.join(',')+':'+a.join(',');`],
+ ['map creates own data despite inherited numeric setter',`var hits=0;Object.defineProperty(Array.prototype,'0',{set:function(){hits++;},configurable:true});var b;try{b=[42].map(function(v){return v+1;});}finally{delete Array.prototype[0];}var d=Object.getOwnPropertyDescriptor(b,'0');var result=b[0]+':'+hits+':'+d.writable+':'+d.enumerable+':'+d.configurable;`],
+ ['filter creates own data despite inherited readonly index',`Object.defineProperty(Array.prototype,'0',{value:99,writable:false,configurable:true});var b;try{b=[42].filter(function(){return true;});}finally{delete Array.prototype[0];}var result=b[0]+':'+b.hasOwnProperty('0');`],
+ ['every and some short circuit before throwing getter',`var a=[1,2];Object.defineProperty(a,'1',{get:function(){throw 'late';}});var result=a.every(function(){return false;})+':'+a.some(function(){return {};});`],
+ ['forEach returns undefined and ignores return values',`var n=0;var value=[1,2].forEach(function(v){n+=v;return false;});var result=typeof value+':'+n;`],
+ ['some skips deleted entries and reads new inherited values',`var p={2:3},a=Object.create(p);a[0]=1;a[1]=2;a.length=3;var log='';var result=Array.prototype.some.call(a,function(v,k){log+=k+':'+v+';';if(k===0){delete a[1];p[2]=30;}return false;})+':'+log;`],
+ ['map rejects invalid callback after numeric length conversion',`var log='',o={length:{valueOf:function(){log+='number';return 0;}}},result;try{Array.prototype.map.call(o,null);}catch(e){result=log+':'+e.name;}`],
+ ['filter callback exception preserves identity',`var marker={},result;try{[1,2].filter(function(){throw marker;});}catch(e){result=e===marker;}`],
+ ['callback array methods ignore callback call property',`function f(v){return v*2;}f.call=function(){throw 'bad';};var result=[1,2].map(f).join(',');`],
+ ['indexOf and lastIndexOf search sparse undefined properly',`var a=new Array(4);a[2]=undefined;var result=a.indexOf(undefined)+':'+a.lastIndexOf(undefined)+':'+new Array(3).indexOf(undefined);`],
+ ['lastIndexOf missing from differs from explicit undefined',`var a=[1,2,1];var result=a.lastIndexOf(1)+':'+a.lastIndexOf(1,undefined);`],
+ ['search length snapshot precedes from coercion',`var log='',a=[1,2,3],o={0:1,1:2,2:3,get length(){log+='L';return {valueOf:function(){log+='N';return 3;}};}};var from={valueOf:function(){log+='F';delete o[1];o[2]=2;return 0;}};var result=Array.prototype.indexOf.call(o,2,from)+':'+log;`],
+ ['search empty length avoids from conversion',`var from={valueOf:function(){throw 'unexpected';}};var result=[].indexOf(1,from)+':'+[].lastIndexOf(1,from);`],
+ ['search fractions negatives and infinities',`var a=[1,2,1];var result=a.indexOf(1,-1.9)+':'+a.indexOf(1,Infinity)+':'+a.indexOf(1,-Infinity)+':'+a.lastIndexOf(1,Infinity)+':'+a.lastIndexOf(1,-Infinity)+':'+a.lastIndexOf(1,-4)+':'+a.lastIndexOf(1,1.9);`],
+ ['search NaN and signed zero strict equality',`var a=[NaN,-0,0];var result=a.indexOf(NaN)+':'+a.lastIndexOf(NaN)+':'+a.indexOf(0)+':'+a.lastIndexOf(-0);`],
+ ['search negative zero position returns positive zero',`var result=[1].indexOf(1,-0);`],
+ ['search value never coerced',`var search={valueOf:function(){throw 'bad';},toString:function(){throw 'bad';}};var a=[{},search];var result=a.indexOf(search)+':'+a.lastIndexOf(search);`],
+ ['search inherited getter and mutation',`var p={get 0(){this[1]=42;return 1;}},o=Object.create(p);o.length=2;var result=Array.prototype.indexOf.call(o,42);`],
+ ['search stops before subsequent getter',`var a=[1,2,3];Object.defineProperty(a,'1',{get:function(){throw 'bad';}});var result=a.indexOf(1)+':'+a.lastIndexOf(3);`],
+ ['search getter errors preserve identity',`var marker={},a=[1],result;Object.defineProperty(a,'0',{get:function(){throw marker;}});try{a.indexOf(1);}catch(e){result=e===marker;}`],
+ ['search primitive boolean uses boxed prototype',`var target={};Boolean.prototype[1]=target;Boolean.prototype.length=2;var result=Array.prototype.indexOf.call(true,target)+':'+Array.prototype.lastIndexOf.call(false,target);`],
+ ['search generic strings use UTF16 indices',`var result=Array.prototype.indexOf.call('abca','a')+':'+Array.prototype.lastIndexOf.call('abca','a')+':'+Array.prototype.indexOf.call('😀',String.fromCharCode(56832));`],
+ ['search length coercion string fraction',`var o={0:'x',1:'x',2:'x',length:'2.9'};var result=Array.prototype.indexOf.call(o,'x',1)+':'+Array.prototype.lastIndexOf.call(o,'x');`],
+ ['search from conversion yields before walking',`var from={valueOf:function(){for(var i=0;i<3000;i++){}return 1;}};var result=[1,2,1].indexOf(1,from);`],
+
 ];
+for(const method of ['forEach','map','filter','every','some']) {
+ cases.push([`${method} reads length once and yields through getters`, `var log='',o={get length(){log+='L';return {valueOf:function(){for(var i=0;i<1500;i++){}log+='N';return 2;}};},get 0(){log+='G';return 1;},1:2};Array.prototype.${method}.call(o,function(v,k){log+='C'+k;return true;});var result=log;`]);
+ cases.push([`${method} strict thisArg and callback arguments`, `var receiver={},o={0:42,length:1},good=false;Array.prototype.${method}.call(o,function(v,k,a){'use strict';good=this===receiver && v===42 && k===0 && a===o && arguments.length===3;return true;},receiver);var result=good;`]);
+ cases.push([`${method} boxes primitive source and sloppy thisArg`, `var good=false;Array.prototype.${method}.call('x',function(v,k,a){good=v==='x' && k===0 && typeof a==='object' && this===globalThis;return true;},null);var result=good;`]);
+ cases.push([`${method} observes deletion and inherited indices`, `var p={2:3},o=Object.create(p);o[0]=1;o[1]=2;o.length=3;var log='';Array.prototype.${method}.call(o,function(v,k){log+=k+':'+v+';';if(k===0)delete o[1];return '${method}'==='every';});var result=log;`]);
+ cases.push([`${method} length exception precedes callback validation`, `var marker={},o={get length(){throw marker;}},result;try{Array.prototype.${method}.call(o,null);}catch(e){result=e===marker;}`]);
+}
+for(const method of ['indexOf','lastIndexOf','forEach','map','filter','every','some']) {
+ cases.push([`${method} null receiver rejects`, `var result;try{Array.prototype.${method}.call(null,function(){return true;});}catch(e){result=e.name;}`]);
+}
 function normalized(value){
  if(value===null)return {type:'null'};
  if(typeof value==='string')return {type:'string',units:Array.from({length:value.length},(_,i)=>value.charCodeAt(i))};

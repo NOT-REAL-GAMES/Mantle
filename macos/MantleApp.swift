@@ -176,6 +176,8 @@ final class Browser: NSObject, NSWindowDelegate {
     private var firstPaintUnixSeconds: Double?
     private var readyPaintUnixSeconds: Double?
     private var selfTestStarted = false
+    private var selfTestFinished = false
+    private var test262Evidence: [String: Any]?
     private var metricsStarted = false
     private var tests: [[String: Any]] = []
 
@@ -198,7 +200,7 @@ final class Browser: NSObject, NSWindowDelegate {
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
         }
-        if CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--offscreen-test") || CommandLine.arguments.contains("--metrics") {
+        if CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--offscreen-test") || CommandLine.arguments.contains("--metrics") || CommandLine.arguments.contains("--test262") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in
                 guard let self, self.readyPaintMs == nil else { return }
                 self.tests.append(["name": "document_ready_before_deadline", "passed": false,
@@ -207,6 +209,15 @@ final class Browser: NSObject, NSWindowDelegate {
                                        : "A GPU frame was submitted, but the document did not become ready before the diagnostic deadline"),
                                    "activity": self.metricsActivityState, "status": self.status.stringValue])
                 self.exportEvidence("readiness-timeout")
+                self.finishSelfTest()
+            }
+        }
+        if CommandLine.arguments.contains("--test262") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1200) { [weak self] in
+                guard let self, !self.selfTestFinished else { return }
+                self.tests.append(["name": "test262_completed_before_deadline", "passed": false,
+                                   "details": "Live suite exceeded the 1200-second diagnostic deadline"])
+                self.exportEvidence("test262-timeout")
                 self.finishSelfTest()
             }
         }
@@ -347,6 +358,11 @@ final class Browser: NSObject, NSWindowDelegate {
                 guard let opened else { self.showError("Document engine returned an invalid response", url: value); return }
                 self.documentReady = true
                 self.engineGeneration = opened.generation ?? 0
+                let diagnostics = CommandLine.arguments.contains("--test262") || CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--offscreen-test")
+                if let error = configureTest262Fixture(engine: self.engine, generation: self.engineGeneration,
+                        address: effectiveURL.absoluteString, diagnosticDirectory: diagnostics ? self.reportDirectory() : nil) {
+                    self.reportError(error)
+                }
                 let resources = opened.resources ?? []
                 if resources.count > 256 { self.reportError("Resource count limit exceeded; loading first 256 resources") }
                 self.resourceQueue = Array(resources.prefix(256)).enumerated().sorted {
@@ -589,7 +605,7 @@ final class Browser: NSObject, NSWindowDelegate {
     }
     private func triggerModesIfReady() {
         guard !loading, canvas.scene != nil, readyPaintMs != nil, runtimeState != "runnable" else { return }
-        if (CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--offscreen-test")), !selfTestStarted {
+        if (CommandLine.arguments.contains("--self-test") || CommandLine.arguments.contains("--offscreen-test") || CommandLine.arguments.contains("--test262")), !selfTestStarted {
             selfTestStarted = true
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in self?.runSelfTest() }
         }
@@ -600,6 +616,7 @@ final class Browser: NSObject, NSWindowDelegate {
     }
 
     private func runSelfTest() {
+        if CommandLine.arguments.contains("--test262") { Task { await runTest262Tests() }; return }
         if CommandLine.arguments.contains("--html5test") { Task { await runChecklistTests() }; return }
         // Native AppKit actions and drawing run in the displayed application.
         // This records deterministic fixture evidence, not physical user input.
@@ -1394,6 +1411,37 @@ final class Browser: NSObject, NSWindowDelegate {
             }
         }
     }
+    private var test262Snapshot: Test262Snapshot? { decoded(mantle_test262_snapshot(engine)) }
+    @discardableResult private func test262Activate(_ identifier: String) -> Bool {
+        guard let bounds = checklistBounds(identifier), let item = canvas.scene?.items.first(where: {
+            $0.kind == "button" && bounds.contains(CGPoint(x: $0.rect.midX, y: $0.rect.midY))
+        }), let control = canvas.controls[item.id] as? GPUActionControl else { return false }
+        control.performClick(nil)
+        return true
+    }
+    @MainActor private func runTest262Tests() async {
+        let result = await runTest262FixtureChecks(
+            snapshot: { self.test262Snapshot }, activate: { self.test262Activate($0) },
+            refresh: { self.scheduleFrame() }, render: { self.canvas.renderNow() },
+            text: { self.checklistItems($0).map(\.text).joined(separator: " ") },
+            capture: { name in
+                try FileManager.default.createDirectory(at: self.reportDirectory(), withIntermediateDirectories: true)
+                if name == "test262-nonpasses.png", let bounds = self.checklistBounds("t262-page") {
+                    let maximum = max(0, (self.canvas.scene?.contentHeight ?? 0) - self.scroll.contentSize.height)
+                    self.scroll.contentView.scroll(to: CGPoint(x: 0, y: min(maximum, max(0, bounds.minY - 20))))
+                    self.scroll.reflectScrolledClipView(self.scroll.contentView)
+                    _ = self.canvas.renderNow()
+                }
+                try self.canvas.capturePNG(to: self.reportDirectory().appendingPathComponent(name))
+            },
+            check: { self.tests.append(["name": $0, "passed": $1, "details": $2]) },
+            shouldStop: { self.selfTestFinished })
+        guard !selfTestFinished else { return }
+        test262Evidence = result?.evidence
+        exportEvidence("test262")
+        finishSelfTest()
+    }
+
     private func reportDirectory() -> URL {
         URL(fileURLWithPath: ProcessInfo.processInfo.environment["MANTLE_REPORT_DIR"] ?? NSTemporaryDirectory() + "mantle-native-report", isDirectory: true)
     }
@@ -1414,9 +1462,15 @@ final class Browser: NSObject, NSWindowDelegate {
         if let data = try? JSONSerialization.data(withJSONObject: evidence, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: directory.appendingPathComponent("\(name).json")) }
     }
     private func finishSelfTest() {
+        guard !selfTestFinished else { return }
+        selfTestFinished = true
+        if CommandLine.arguments.contains("--test262") {
+            test262Evidence = test262Evidence ?? test262Snapshot?.evidence
+            if test262Snapshot?.running == true { _ = test262Activate("t262-stop") }
+        }
         let directory = reportDirectory()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let result: [String: Any] = ["tests": tests, "firstPaintMs": firstPaintMs ?? -1, "readyPaintMs": readyPaintMs ?? -1, "firstPaintUnixSeconds": firstPaintUnixSeconds ?? 0, "readyPaintUnixSeconds": readyPaintUnixSeconds ?? 0, "startupMeasurement": "Swift entry to first submitted GPU frame, excluding loader time; submission is not physical display presentation", "physicalFootprintBytes": footprint() ?? 0, "frameCalls": frameCount, "resources": resourceEvidence, "javascript": javascriptStatistics, "gpu": canvas.statistics, "physicalUserInteractionVerified": false, "nativeWindowActionsVerified": !CommandLine.arguments.contains("--offscreen-test") && readyPaintMs != nil && tests.allSatisfy { ($0["passed"] as? Bool) ?? ($0["dispatched"] as? Bool) ?? false }, "nativeSurfaceSubmissionVerified": !CommandLine.arguments.contains("--offscreen-test") && readyPaintMs != nil, "offscreenOnly": CommandLine.arguments.contains("--offscreen-test"), "runtime": "Mantle document-owned Rustscript VM", "renderer": "wgpu 29.0.4 / Metal; CoreText glyph atlas"]
+        let result: [String: Any] = ["tests": tests, "test262": test262Evidence ?? [:], "firstPaintMs": firstPaintMs ?? -1, "readyPaintMs": readyPaintMs ?? -1, "firstPaintUnixSeconds": firstPaintUnixSeconds ?? 0, "readyPaintUnixSeconds": readyPaintUnixSeconds ?? 0, "startupMeasurement": "Swift entry to first submitted GPU frame, excluding loader time; submission is not physical display presentation", "physicalFootprintBytes": footprint() ?? 0, "frameCalls": frameCount, "resources": resourceEvidence, "javascript": javascriptStatistics, "gpu": canvas.statistics, "physicalUserInteractionVerified": false, "nativeWindowActionsVerified": !CommandLine.arguments.contains("--offscreen-test") && readyPaintMs != nil && tests.allSatisfy { ($0["passed"] as? Bool) ?? ($0["dispatched"] as? Bool) ?? false }, "nativeSurfaceSubmissionVerified": !CommandLine.arguments.contains("--offscreen-test") && readyPaintMs != nil, "offscreenOnly": CommandLine.arguments.contains("--offscreen-test"), "runtime": "Mantle document-owned Rustscript VM", "renderer": "wgpu 29.0.4 / Metal; CoreText glyph atlas"]
         if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: directory.appendingPathComponent("self-test.json")) }
         let failed = tests.contains { ($0["passed"] as? Bool) == false || ($0["dispatched"] as? Bool) == false }
         if failed { exit(1) }
@@ -1579,7 +1633,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.mainMenu = menu
         let args = CommandLine.arguments
         let initial: String
-        if let index = args.firstIndex(of: "--url"), index + 1 < args.count { initial = args[index + 1] }
+        if args.contains("--test262") { initial = test262FixtureAddress }
+        else if let index = args.firstIndex(of: "--url"), index + 1 < args.count { initial = args[index + 1] }
         else { initial = args.contains("--html5test") ? "https://html5test.co/" : "mantle://fixture/counter/index.html" }
         browser?.navigate(initial)
     }

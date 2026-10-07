@@ -39,6 +39,48 @@ second compiler or native build on the development Mac while building the driver
 `--timeout-ms N` changes only the parent's process deadline (default 6000 ms,
 maximum 60000 ms), not Mantle's production compiler/VM limits.
 
+## Live browser fixture
+
+Open `mantle://fixture/test262/index.html`, or choose **Run live Test262** from
+the counter fixture. **Run suite** starts the same 11,552 primary variants on
+that device. A serial background worker executes the incremental shared runner
+inside the app, with fresh preflight/test realms per case. No Node runtime,
+JavaScript native-call adapter, stored scores, polyfills or source rewrites are
+involved. The fixture uses trusted native diagnostics to update its document;
+remote pages receive no test-runner or filesystem capability.
+
+Counts distinguish pass, fail, unsupported, resource, timeout, harness and runner
+errors. Pending tests stay untested. **Show non-passes**, **Previous** and **Next**
+provide bounded ten-case pages. **Stop** preserves completed results; navigation
+cancels the session. iOS backgrounding pauses between runner steps. A stop cannot
+forcibly interrupt an individual compiler/native-builtin call.
+
+The package generator verifies the original pin before creating
+`artifacts/test262-es5/browser-pack/{test262.jsonl,LICENSE.test262}`. Both native
+build paths bundle these files; the service checks pinned body and harness hashes
+before execution. The package contains source, not results. One active native
+worker also serializes latest-report writes across windows and navigation.
+
+Normal runs keep bounded latest-run `summary.json` and `results.jsonl` files in
+Mantle's cache. The native diagnostic harness puts them beside its GPU captures:
+
+```sh
+MANTLE_REPORT_DIR="$PWD/artifacts/test262-es5/live-macos" \
+  artifacts/Mantle.app/Contents/MacOS/Mantle --self-test --offscreen-test --test262
+node scripts/check-ios.mjs --device YOUR-IPHONE-UDID-OR-COREDEVICE-UUID \
+  --configuration Release --test262 --output artifacts/test262-es5/live-iphone
+```
+
+The native six-second deadline measures cooperative active work across a case;
+it differs from the CLI's six-second parent-process deadline. Production JS
+limits remain 10 million units, two seconds active CPU and 16 MiB accounted VM
+heap per job. A stalled native call or process crash cannot be recovered in this
+in-process fixture; an incomplete report is never a successful full run. Raw
+case reports are capped at 128 MiB. The UI's peak VM heap is not total process
+memory or compiler allocation. Device timezone/locale are retained in native
+reports; the CLI fixes `TZ=UTC`, so compare environments as well as categories.
+Native Debug and Release timing outcomes may differ without a semantic change.
+
 ## Scope and source preparation
 
 The primary scope has **11,552 files** in `annexB` and `ch06` through `ch15`:

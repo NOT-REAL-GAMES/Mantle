@@ -106,6 +106,11 @@ pub enum JsInstruction {
         dst: u16,
         name: String,
     },
+    /// Non-strict deletion of an environment binding, without reading its value.
+    DeleteName {
+        dst: u16,
+        name: String,
+    },
     SetName {
         name: String,
         src: u16,
@@ -403,6 +408,12 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 JsInstruction::Move { dst, src }
                 | JsInstruction::PrimitiveToString { dst, value: src } => {
                     registers.extend([*dst, *src])
+                }
+                JsInstruction::DeleteName { dst, .. } => {
+                    if function.strict {
+                        return Err(fail("identifier deletion in strict code"));
+                    }
+                    registers.push(*dst);
                 }
                 JsInstruction::DeclareAnnexB { dst, .. } => {
                     if function.strict {

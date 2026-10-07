@@ -75,6 +75,119 @@ fn classic_scripts_reject_commonjs_only_grammar() {
 }
 
 #[test]
+fn identifier_deletion_does_not_read_global_getters_or_uninitialized_lexicals() {
+    assert_eq!(
+        result(
+            r#"
+        var called = false;
+        Object.defineProperty(globalThis, 'removable', {get: function(){called = true; throw 1;}, configurable:true});
+        Object.defineProperty(globalThis, 'retained', {get: function(){called = true; throw 2;}, configurable:false});
+        var result = delete missingName && delete removable && !(delete retained) && !called;
+        { result = result && !(delete beforeInitialization); let beforeInitialization = 1; }
+    "#
+        ),
+        JsValue::Boolean(true)
+    );
+}
+
+#[test]
+fn ordinary_declarative_bindings_cannot_be_deleted() {
+    assert_eq!(
+        result(
+            r#"
+        var declared = 1;
+        function test(parameter) {
+            var local = 2;
+            function nested() {}
+            var keepCatch;
+            try { throw 3; } catch (caught) { keepCatch = !(delete caught) && caught === 3; }
+            return !(delete parameter) && parameter === 42 && !(delete local) && local === 2 &&
+                !(delete nested) && typeof nested === 'function' && !(delete arguments) && keepCatch;
+        }
+        var named = function inner() { return !(delete inner) && typeof inner === 'function'; };
+        var result = !(delete declared) && declared === 1 && test(42) && named();
+    "#
+        ),
+        JsValue::Boolean(true)
+    );
+}
+
+#[test]
+fn nonstrict_eval_creates_deletable_local_vars_and_functions_only_when_new() {
+    assert_eq!(
+        result(
+            r#"
+        var result = (function(parameter) {
+            var existing = 3;
+            eval('var made = 42; function created(){return made;} var existing = 4; var parameter = 5;');
+            var read = created;
+            return read() === 42 && delete made && typeof made === 'undefined' &&
+                delete created && typeof created === 'undefined' &&
+                !(delete existing) && existing === 4 && !(delete parameter) && parameter === 5;
+        })(2);
+    "#
+        ),
+        JsValue::Boolean(true)
+    );
+}
+
+#[test]
+fn deleting_eval_binding_is_observed_by_closures_and_can_reveal_outer_binding() {
+    assert_eq!(
+        result(
+            r#"
+        var shared = 10;
+        var result = (function() {
+            eval('var shared = 42;');
+            function read() { return shared; }
+            function remove() { return delete shared; }
+            var first = read();
+            var removed = remove();
+            return first === 42 && removed && read() === 10 && !(delete shared);
+        })();
+    "#
+        ),
+        JsValue::Boolean(true)
+    );
+}
+
+#[test]
+fn delete_identifier_strictness_is_an_early_error_and_bytecode_invariant() {
+    use rustscript_vm::js::{JsInstruction, verify_js};
+    for source in [
+        "'use strict'; delete missing;",
+        "function f(){'use strict';delete local;}",
+    ] {
+        assert_eq!(
+            compile("fixture:delete.js", source, SourceTrust::UntrustedDocument)
+                .unwrap_err()
+                .kind,
+            DiagnosticKind::Syntax
+        );
+    }
+    let mut program = compile(
+        "fixture:delete.js",
+        "var result = delete missing;",
+        SourceTrust::UntrustedDocument,
+    )
+    .unwrap();
+    assert!(
+        program.functions[program.entry as usize]
+            .code
+            .iter()
+            .any(|i| matches!(i, JsInstruction::DeleteName { .. }))
+    );
+    program.functions[program.entry as usize].strict = true;
+    assert!(matches!(verify_js(&program), Err(JsError::Verification(_))));
+    assert_eq!(
+        result(
+            r#"var result=false; try { (function(){'use strict';eval('delete missing;');})(); } catch(e) {result=e instanceof SyntaxError;}"#
+        ),
+        JsValue::Boolean(true)
+    );
+}
+
+#[test]
 fn direct_strict_eval_reads_outer_bindings_but_keeps_its_declarations_local() {
     assert_eq!(
         result(

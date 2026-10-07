@@ -1,0 +1,31 @@
+body { margin: 0; padding: 24px; background: #edf4f1; color: #193934; font-family: system-ui, sans-serif; font-size: 16px; line-height: 1.4; }
+header, main, footer { max-width: 960px; margin-left: auto; margin-right: auto; }
+header { margin-bottom: 24px; }
+h1 { font-size: 36px; font-weight: 700; margin-bottom: 12px; }
+h2 { font-size: 22px; font-weight: 700; margin-bottom: 16px; }
+p { margin-bottom: 12px; }
+.eyebrow { color: #47756a; font-size: 12px; font-weight: 700; }
+.card { padding: 24px; margin-bottom: 20px; background: #ffffff; border: 1px solid #ccded5; border-radius: 12px; }
+.state { color: #126d60; font-size: 22px; font-weight: 700; }
+.progress { font-size: 26px; font-weight: 700; }
+.actions { display: flex; flex-direction: row; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
+button { width: 128px; height: 42px; background: #e7eeeb; color: #193934; border: 1px solid #b9d0c5; border-radius: 7px; }
+#t262-run { background: #126d60; color: #ffffff; }
+.filter { width: 180px; margin-bottom: 12px; }
+.counts { display: flex; flex-direction: row; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 12px; }
+.metric { width: 180px; margin-bottom: 4px; font-weight: 600; }
+.good { color: #126d60; }
+.bad { color: #a43a32; }
+.muted { color: #526c62; font-size: 14px; }
+.path, .result-row, .detail, footer { overflow-wrap: anywhere; }
+.result-row { margin-bottom: 10px; font-size: 14px; }
+.detail { padding: 12px; background: #f1f5f3; border-radius: 6px; font-size: 14px; }
+footer { color: #526c62; font-size: 12px; margin-bottom: 24px; }
+a { color: #126d60; }
+@media (max-width: 600px) {
+  body { padding: 14px; }
+  h1 { font-size: 28px; }
+  .card { padding: 16px; }
+  .progress { font-size: 22px; }
+  .metric { width: 136px; font-size: 14px; }
+}

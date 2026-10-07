@@ -1710,8 +1710,17 @@ impl Compiler<'_> {
                         Expression::ComputedMemberExpression(m) => {
                             (self.expr(f, &m.object)?, self.expr(f, &m.expression)?)
                         }
-                        Expression::Identifier(_) => {
-                            return Err(self.err(span, "delete identifier is unsupported"));
+                        Expression::Identifier(id) => {
+                            let dst = self.reg(f, span)?;
+                            self.emit(
+                                f,
+                                I::DeleteName {
+                                    dst,
+                                    name: id.name.to_string(),
+                                },
+                                span,
+                            )?;
+                            return Ok(dst);
                         }
                         e => {
                             self.expr(f, e)?;
