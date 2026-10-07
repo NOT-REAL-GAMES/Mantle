@@ -364,7 +364,10 @@ impl JsRuntime {
         };
         Ok(InvocationResult::Value(value))
     }
-    fn content_array(&mut self, values: Vec<Option<JsValue>>) -> Result<JsValue, JsError> {
+    pub(super) fn content_array(
+        &mut self,
+        values: Vec<Option<JsValue>>,
+    ) -> Result<JsValue, JsError> {
         // Ordinary object properties are currently a vector. Account for its
         // insertion scans before building a potentially large snapshot array.
         let length = values.len() as u64;
@@ -378,37 +381,11 @@ impl JsRuntime {
     ) -> Result<Vec<Key>, Fault> {
         let mut keys = match value {
             JsValue::Object(id) => {
-                let object = self.get_object(*id)?;
-                let count = object.properties.len();
-                let bytes = object.properties.iter().map(|p| p.key.len()).sum::<usize>();
-                let text = match &object.kind {
-                    ObjectKind::Boxed(JsValue::String(text)) => Some(text.clone()),
-                    _ => None,
-                };
-                let array = matches!(object.kind, ObjectKind::Array(_));
-                self.charge((count.saturating_add(bytes)).saturating_mul(
-                    2 + usize::BITS as usize - count.max(1).leading_zeros() as usize,
-                ) as u64)?;
-                self.charge_bytes(
-                    count
-                        .saturating_mul(32)
-                        .saturating_add(bytes.saturating_mul(2)),
-                )?;
-                let mut keys = self
-                    .get_object(*id)?
-                    .properties
-                    .iter()
-                    .map(|p| p.key.clone())
-                    .collect::<Vec<_>>();
-                if let Some(text) = text {
-                    self.charge(text.len() as u64)?;
-                    self.charge_bytes(text.len().saturating_mul(48))?;
-                    keys.extend((0..text.len()).map(|i| key(&i.to_string())));
-                    keys.push(key("length"));
-                } else if array {
-                    keys.push(key("length"));
-                }
-                keys
+                return Ok(self
+                    .own_keys(*id)?
+                    .into_iter()
+                    .map(|(key, _)| key)
+                    .collect());
             }
             JsValue::String(text) => {
                 self.charge(text.len() as u64)?;
@@ -445,23 +422,9 @@ impl JsRuntime {
                     .iter()
                     .map(|p| 1 + p.key.len())
                     .sum::<usize>();
-                let result = if let ObjectKind::Boxed(JsValue::String(text)) = &object.kind {
-                    if array_index(name).is_some_and(|i| (i as usize) < text.len()) {
-                        true
-                    } else {
-                        object
-                            .properties
-                            .iter()
-                            .find(|p| p.key == name)
-                            .is_some_and(|p| p.enumerable)
-                    }
-                } else {
-                    object
-                        .properties
-                        .iter()
-                        .find(|p| p.key == name)
-                        .is_some_and(|p| p.enumerable)
-                };
+                let result = self
+                    .own_descriptor(*id, name)?
+                    .is_some_and(|p| p.enumerable);
                 self.charge(work as u64)?;
                 Ok(result)
             }

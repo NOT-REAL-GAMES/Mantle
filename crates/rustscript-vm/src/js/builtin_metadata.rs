@@ -105,6 +105,9 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Array.prototype.filter"
         | "Array.prototype.every"
         | "Array.prototype.some"
+        | "Array.prototype.reduce"
+        | "Array.prototype.reduceRight"
+        | "Array.prototype.sort"
         | "String.fromCharCode"
         | "String.fromCodePoint"
         | "String.prototype.charAt"
@@ -323,5 +326,27 @@ impl JsRuntime {
             self.intrinsic_property(math, name, JsValue::Number(value), false, false)?;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restricted_thrower_is_a_per_realm_intrinsic_and_survives_collection() {
+        let mut runtime = JsRuntime::new(JsLimits::default());
+        let thrower = runtime.builtin("ThrowTypeError").unwrap();
+        // Nothing in the guest global object or retained handles roots it.
+        runtime.collect();
+        let again = runtime.builtin("ThrowTypeError").unwrap();
+        assert_eq!(thrower, again);
+        let JsValue::Object(id) = again else {
+            unreachable!()
+        };
+        assert!(matches!(&runtime.get_object(id).unwrap().kind,
+            ObjectKind::Builtin(name) if name == "ThrowTypeError"));
+        let mut other = JsRuntime::new(JsLimits::default());
+        assert_ne!(thrower, other.builtin("ThrowTypeError").unwrap());
     }
 }

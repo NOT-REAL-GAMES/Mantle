@@ -154,11 +154,12 @@ fn restricted_arguments_thrower_has_immutable_metadata_and_is_not_extensible() {
             function strictArguments(){'use strict';return arguments;}
             var restricted = Object.getOwnPropertyDescriptor(strictArguments(), 'callee');
             var thrower = restricted.get;
+            var another = Object.getOwnPropertyDescriptor(strictArguments(), 'callee').get;
             var length = Object.getOwnPropertyDescriptor(thrower, 'length');
             var name = Object.getOwnPropertyDescriptor(thrower, 'name');
             var threw = false;
             try { thrower(); } catch(e) { threw = e instanceof TypeError; }
-            var result = threw && thrower === restricted.set &&
+            var result = threw && thrower === restricted.set && thrower === another &&
                 !Object.isExtensible(thrower) && length.value === 0 &&
                 !length.writable && !length.enumerable && !length.configurable &&
                 name.value === '' && !name.writable && !name.enumerable && !name.configurable;

@@ -3,6 +3,91 @@
 Date: 2026-10-07. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## ES5 Test262 second checkpoint: 10,144 / 11,552
+
+The final full Release run of the same pinned, unchanged ES5/ES5.1 corpus records
+**10,144 pass / 1,124 fail / 233 unsupported / 51 resource failures**: **87.81% raw
+passes**, a net gain of 641 over the first checkpoint. There are no missing cases,
+parent timeouts, crashes, harness failures or internal/verification failures.
+The separate Node reference pairs 10,092 passes with Mantle; 860 ordinary Mantle
+failures, 227 unsupported cases and 33 resource failures pass Node. Raw counts
+retain all 11,552 selected variants. **ES5 parity remains incomplete.**
+
+This batch adds observable descriptor conversion for `Object.defineProperty`,
+`Object.defineProperties` and `Object.create`: getter/key-coercion order, immediate
+accessor validation, inherited fields, and conversion of all descriptors before
+applying any of them. Canonical records have null prototypes. Guest callbacks run
+through verified VM continuations, including exceptions and yields. The restricted
+`ThrowTypeError` function now has stable per-realm identity and remains GC-rooted.
+
+`reduce`, `reduceRight` and stable `sort` now support guest callbacks/coercions,
+sparse and inherited indices, length snapshots, and generic receivers. Sorting
+uses private traced scratch buffers and bounded merge comparisons, with strict
+writeback/deletion. Ordinary property lookup/writeback still scans vectors, so
+total large-array sorting work can remain quadratic; comparison-count tests do
+not establish overall asymptotic performance. Boxed strings expose immutable
+UTF-16 character descriptors and length without allocating a heap property per
+character. Reflection, enumeration, inheritance, assignment and deletion share
+those descriptors. `new String(object)` uses yielding string-hint conversion.
+
+All source checks pass: **489 Rust workspace tests and 425 Node tests**, formatting,
+Clippy with warnings denied, the WASM probe build and native diagnostic probe.
+The Node total includes 54 array-method and eight String-exotic differential cases.
+New regressions cover callback order, nested sorting, poisoned prototypes, sparse
+arrays, lone surrogates, GC roots and uncatchable resource termination. Authored
+Rustscript and the global JS profile remain unchanged: 10 million units, two
+seconds of active CPU and 16 MiB accounted heap; no URL-specific allowances.
+
+Compared with the first checkpoint, 643 prior nonpasses now pass, while two
+prior passes terminate at the active-time ceiling: `S15.1.3.3_A2.5_T1`
+(`encodeURI`) and `S15.1.3.4_A2.5_T1` (`encodeURIComponent`). No semantic
+pass-to-failure regression was identified. The first full run of this batch
+had 10,143 passes and 52 resource failures.
+Removing a redundant object lookup brought normal property access back to one
+heap lookup. Unicode URI stress loops remain close to the two-second ceiling:
+paired unchanged-profile retries include both passes and resource termination in
+the previous and current binaries. Preserve these as resource blockers, not
+semantic passes or evidence that timing is deterministic. The final raw report
+and saved driver are in `artifacts/test262-es5/batch2`; the preceding report/binary
+remain in `batch2/pre-lookup`, with separate retry evidence and paired reports.
+
+The next general gaps are yielding getters/coercion in remaining native builtins,
+`with` environments and identifier deletion, and bounded UTF-16 JSON parsing and
+stringification with observable callbacks. Several remaining Date/Number/String
+behaviors and historical-versus-modern edition differences also remain visible.
+All five Apple build gates pass: command-line macOS plus Xcode macOS/iOS
+Debug and Release, serially with one compiler job and the existing caches.
+The three unrelated Xcode project/scheme edits remain intact. The macOS CLI
+Release app passes **195 fixture checks**; Xcode Debug and Release each pass
+**15 live HTML5test checks**. The physical iPhone passes **108 fixture + 15 live checklist checks in each
+configuration**. The verified Release app was restored and launched afterward.
+No simulator was started. The full Test262 corpus ran on the Mac; these phone
+results are app regressions, not a second full language-corpus run.
+
+The live checklist remains **12/588**. Maximum JS job CPU is **1,632,286 µs
+Debug / 308,353 µs Release on Mac** and **1,441,883 µs Debug / 250,024 µs Release
+on iPhone**. The maximum job charges 8,822,160 units; peak accounted heap is
+8,608,963 bytes on Mac, within the unchanged profile. Release bundle logical
+bytes are **9,687,770 CLI / 12,176,425 Xcode Mac / 12,026,672 iPhone**, all below
+64 MiB. Browser-runtime, Apple build, physical-device and worldwide-distribution
+gates remain distinct; manual input parity and shipping eligibility are not
+inferred from these automated results.
+
+Fresh 2× offscreen measurements record median first GPU submission **226.76 ms**
+(previous checkpoint 239.25 ms), range **215.65–1,331.44 ms**, retaining the first
+launch outlier. Blank/counter settled footprints are **35.03 / 41.00 MiB**
+(previously 35.09 / 40.66 MiB). Blank idle CPU is **0.060%** of one core. The
+counter's first 30-second sample is **0.539%**, missing the **0.5%** target;
+**seven of eight targets pass in that original report**. One separate controlled
+counter repeat records **0.096%**. Neither run advances VM frames or GPU
+submissions, and both report a valid quiescent sample. The first miss remains
+in the evidence rather than being replaced by the repeat. These are offscreen
+GPU submissions, not display-presentation timing or iPhone power measurements.
+Evidence is `artifacts/test262-es5/batch2/{apple-builds.json,app-results.json,
+bundle-sizes.json,measure/summary.json}`, with captures and per-platform reports.
+The reproducible patch and clean-index reapplication proof are
+`artifacts/test262-es5/batch2/source.patch` and `source-reproduction.json`.
+
 ## ES5 Test262 checkpoint: 9,503 / 11,552
 
 The JavaScript-to-Rustscript lane now has a reproducible Test262 runner, pinned to
