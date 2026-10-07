@@ -122,7 +122,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         let initial = initialAddress ?? args.firstIndex(of: "--url").flatMap { index in index + 1 < args.count ? args[index + 1] : nil } ?? (args.contains("--html5test") ? "https://html5test.co/" : "mantle://fixture/counter/index.html")
         navigate(initial)
         if selfTesting {
-            let deadline: Double = args.contains("--html5test") ? 120 : (args.contains("--drawable-ab") ? 45 : 30)
+            let deadline: Double = args.contains("--html5test") ? 120 : (args.contains("--drawable-ab") ? 50 : 35)
             DispatchQueue.main.asyncAfter(deadline: .now() + deadline) { [weak self] in
                 guard let self, !self.selfTestFinished else { return }
                 self.record("self_test_completed_before_deadline", false, details: self.canvas.lastError ?? self.status.text ?? "No GPU frame")
@@ -658,13 +658,48 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
     @MainActor private func waitForPage(_ suffix: String) async -> Bool {
         for _ in 0..<200 {
             if selfTestFinished { return false }
-            if !loading, runtimeState != "runnable", renderedGeneration == generation, canvas.scene?.url.hasSuffix(suffix) == true {
-                _ = canvas.renderNow()
-                return canvas.lastError == nil
+            if !loading, !pumpScheduled, runtimeState != "runnable", renderedGeneration == generation,
+               canvas.scene?.url.hasSuffix(suffix) == true, canvas.renderNow(), !pumpScheduled, canvas.lastError == nil {
+                // An ordinary explicit render returns true only after a GPU
+                // submission. pending_layout returns false and queues a pump;
+                // lastError alone does not distinguish that case from success.
+                return true
             }
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         return false
+    }
+    @MainActor private func waitForStaticScrollQuiescence() async -> Bool {
+        let expectedGeneration = generation
+        let deadline = ProcessInfo.processInfo.systemUptime + 1
+        var stableSince: Double?
+        var stableFrames = frameCount
+        var stableViewport = scroll.bounds
+        // Drain pending UIKit geometry before beginning the bounded observation.
+        // This is a fixture setup operation; production scheduling is untouched.
+        view.layoutIfNeeded()
+        while !selfTestFinished, !Task.isCancelled, ProcessInfo.processInfo.systemUptime < deadline {
+            let now = ProcessInfo.processInfo.systemUptime
+            let ready = generation == expectedGeneration && renderedGeneration == generation
+                && canvas.scene?.url.hasSuffix("scroll/index.html") == true && runtimeState == "finished"
+                && !loading && activeFetch == nil && resourceQueue.isEmpty && !pumpScheduled
+                && scroll.bounds.size == lastViewport && canvas.lastRenderedViewport == scroll.bounds
+                && !canvas.hasPendingRedraw && !canvas.hasDisplayLink && canvas.lastError == nil
+                && !scroll.isTracking && !scroll.isDragging && !scroll.isDecelerating
+            if ready, frameCount == stableFrames, scroll.bounds == stableViewport {
+                if let stableSince, now - stableSince >= 0.060 { return true }
+                if stableSince == nil { stableSince = now }
+            } else {
+                stableSince = nil
+                stableFrames = frameCount
+                stableViewport = scroll.bounds
+            }
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+        return false
+    }
+    private func scrollCheckDetails(frames: Int, gpu: UInt64) -> String {
+        "Frames \(frames)→\(frameCount), GPU \(gpu)→\(gpuSubmissions), pump \(pumpScheduled), redraw \(canvas.hasPendingRedraw), link \(canvas.hasDisplayLink), starts/stops \(canvas.displayLinkStarts)/\(canvas.displayLinkStops), idle ticks \(canvas.idleDisplayTicks); native tracking/dragging/decelerating \(scroll.isTracking)/\(scroll.isDragging)/\(scroll.isDecelerating); loading \(loading), fetch \(activeFetch != nil), resources \(resourceQueue.count), runtime \(runtimeState); rendered \(canvas.lastRenderedViewport), scroll \(scroll.bounds), layout size \(lastViewport)"
     }
     @MainActor private func runFrameCadenceProbe() async {
         guard let paragraph = canvas.scene?.items.first(where: { $0.text == "Weight moves. Layout rests." && $0.animatedWeight }) else {
@@ -693,10 +728,19 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             await sampleFrameCadence(paragraph: paragraph, prefix: "ios_spatial_frame_cadence", expectedDrawableCount: originalCount)
         }
     }
-    @MainActor private func sampleFrameCadence(paragraph: PaintItem, prefix: String, expectedDrawableCount: Int) async {
+    @MainActor private func sampleFrameCadence(paragraph: PaintItem, prefix: String, expectedDrawableCount: Int,
+                                              minimumWarmupFrames: UInt64 = 0) async {
         // Warm the visible outline/shaping caches before timing. Leave the real
         // production scheduler, rate hints, effects and FPS appearance intact.
+        let warmupStarted = ProcessInfo.processInfo.systemUptime
+        let warmupPainted = didPaintCount
         try? await Task.sleep(nanoseconds: 300_000_000)
+        while didPaintCount - warmupPainted < minimumWarmupFrames,
+              ProcessInfo.processInfo.systemUptime - warmupStarted < 5, !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        let warmupFrames = didPaintCount - warmupPainted
+        let warmupSeconds = ProcessInfo.processInfo.systemUptime - warmupStarted
         let drawableCountBefore = canvas.diagnosticDrawableCount
         let drawableSizeBefore = canvas.diagnosticDrawablePixelSize
         let viewportBefore = scroll.bounds
@@ -718,6 +762,10 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         let submissions = (cadence["rendererSubmissions"] as? NSNumber)?.uint64Value ?? 0
         let callbacks = cadence["callbacks"] as? Int ?? 0
         cadence["didPaintDelta"] = didPaintDelta
+        cadence["warmupMinimumFrames"] = minimumWarmupFrames
+        cadence["warmupFrames"] = warmupFrames
+        cadence["warmupSeconds"] = warmupSeconds
+        cadence["warmupReachedTarget"] = warmupFrames >= minimumWarmupFrames
         cadence["meterSamples"] = meterSamples
         cadence["screenMaximumFramesPerSecond"] = view.window?.screen.maximumFramesPerSecond ?? 0
         cadence["lowPowerModeBefore"] = lowPowerBefore
@@ -739,7 +787,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         cadence["targetVisible"] = paragraph.rect.intersects(scroll.bounds)
         cadence["measurement"] = "Callback timing and successful GPU submissions; physical display presentation was not measured"
         cadence["viewportUnchanged"] = viewportBefore == scroll.bounds
-        tests.append(["name": prefix, "passed": callbacks > 1 && submissions > 0
+        tests.append(["name": prefix, "passed": callbacks > 1 && submissions > 0 && warmupFrames >= minimumWarmupFrames
             && paragraph.rect.intersects(scroll.bounds) && canvas.lastError == nil
             && drawableCountBefore == expectedDrawableCount && canvas.diagnosticDrawableCount == expectedDrawableCount
             && canvas.diagnosticDrawablePixelSize == drawableSizeBefore && viewportBefore == scroll.bounds, "cadence": cadence])
@@ -761,7 +809,8 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
         let maximum = max(0, scroll.contentSize.height - scroll.bounds.height)
         scroll.setContentOffset(CGPoint(x: 0, y: min(maximum, max(0, paragraph.y - scroll.bounds.height / 3))), animated: false)
         _ = canvas.renderNow()
-        await sampleFrameCadence(paragraph: paragraph, prefix: prefix, expectedDrawableCount: canvas.diagnosticDrawableCount)
+        await sampleFrameCadence(paragraph: paragraph, prefix: prefix, expectedDrawableCount: canvas.diagnosticDrawableCount,
+                                 minimumWarmupFrames: 120)
     }
     @MainActor private func runSelfTests() async {
         if CommandLine.arguments.contains("--html5test") { await runChecklistTests(); return }
@@ -786,6 +835,11 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             activate(link)
         } else { record("document_link_available", false); navigate("mantle://fixture/scroll/index.html") }
         if await waitForPage("scroll/index.html") {
+            let setupFrames = frameCount, setupGPU = gpuSubmissions
+            let settled = await waitForStaticScrollQuiescence()
+            record("ios_scroll_static_setup_is_quiescent", settled,
+                details: scrollCheckDetails(frames: setupFrames, gpu: setupGPU))
+            guard settled else { finishSelfTests(); return }
             let calls = frameCount
             let maximum = max(0, scroll.contentSize.height - scroll.bounds.height)
             scroll.setContentOffset(CGPoint(x: 0, y: min(300, maximum)), animated: false)
@@ -806,7 +860,7 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             record("ios_scroll_display_uses_latest_offset_and_stops_idle", canvas.lastRenderedViewport == scroll.bounds
                 && settledSubmissions == submissions + 1 && !canvas.hasPendingRedraw && !canvas.hasDisplayLink
                 && frameCount == calls,
-                details: "GPU \(submissions)→\(settledSubmissions), viewport \(canvas.lastRenderedViewport), scroll \(scroll.bounds)")
+                details: scrollCheckDetails(frames: calls, gpu: UInt64(clamping: submissions)))
             // Synthetic delegate transitions exercise scheduling on the actual
             // device display link. They are not a physical momentum gesture.
             let lifecycleStarts = canvas.displayLinkStarts
@@ -817,7 +871,9 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             try? await Task.sleep(nanoseconds: 60_000_000)
             record("ios_scroll_clean_tracking_retains_link_without_rendering", canvas.hasDisplayLink
                 && canvas.displayLinkStarts == lifecycleStarts + 1 && canvas.displayLinkStops == lifecycleStops
-                && canvas.idleDisplayTicks > cleanTicks && gpuSubmissions == cleanGPU && frameCount == calls)
+                && canvas.idleDisplayTicks > cleanTicks && gpuSubmissions == cleanGPU && frameCount == calls,
+                details: scrollCheckDetails(frames: calls, gpu: cleanGPU)
+                    + "; expected starts/stops \(lifecycleStarts + 1)/\(lifecycleStops), idle ticks > \(cleanTicks)")
             scrollViewDidEndDragging(scroll, willDecelerate: true)
             scrollViewWillBeginDecelerating(scroll)
             var sameLink = true
@@ -830,7 +886,8 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             }
             record("ios_scroll_deceleration_reuses_link_at_sparse_offsets", sameLink
                 && canvas.lastRenderedViewport == scroll.bounds && frameCount == calls,
-                details: "Display links started \(canvas.displayLinkStarts - lifecycleStarts), stopped \(canvas.displayLinkStops - lifecycleStops)")
+                details: scrollCheckDetails(frames: calls, gpu: cleanGPU)
+                    + "; same link \(sameLink), expected starts/stops \(lifecycleStarts + 1)/\(lifecycleStops)")
             // End before the next display callback, so the pending final offset
             // must still be painted exactly once before the link shuts down.
             scroll.setContentOffset(CGPoint(x: 0, y: min(282.5, maximum)), animated: false)
@@ -840,16 +897,20 @@ final class IOSBrowser: UIViewController, UIScrollViewDelegate, UITextFieldDeleg
             record("ios_scroll_deceleration_end_drains_final_offset_and_stops", !canvas.hasDisplayLink
                 && !canvas.hasPendingRedraw && canvas.lastRenderedViewport == scroll.bounds
                 && gpuSubmissions == finalGPU + 1 && canvas.displayLinkStarts == lifecycleStarts + 1
-                && canvas.displayLinkStops == lifecycleStops + 1 && frameCount == calls)
+                && canvas.displayLinkStops == lifecycleStops + 1 && frameCount == calls,
+                details: scrollCheckDetails(frames: calls, gpu: finalGPU)
+                    + "; expected starts/stops \(lifecycleStarts + 1)/\(lifecycleStops + 1)")
             let endedGPU = gpuSubmissions
             scrollViewWillBeginDragging(scroll)
             scrollViewDidEndDragging(scroll, willDecelerate: false)
             record("ios_scroll_drag_without_momentum_stops_cleanly", !canvas.hasDisplayLink
-                && gpuSubmissions == endedGPU && frameCount == calls)
+                && gpuSubmissions == endedGPU && frameCount == calls,
+                details: scrollCheckDetails(frames: calls, gpu: endedGPU))
             canvas.beginNativeScrolling()
             scrollViewDidEndScrollingAnimation(scroll)
             record("ios_scroll_animation_end_stops_cleanly", !canvas.hasDisplayLink
-                && gpuSubmissions == endedGPU && frameCount == calls)
+                && gpuSubmissions == endedGPU && frameCount == calls,
+                details: scrollCheckDetails(frames: calls, gpu: endedGPU))
             let insets = scroll.contentInset
             scroll.contentInset.top = 13
             scroll.setContentOffset(CGPoint(x: 0, y: -scroll.adjustedContentInset.top), animated: false)

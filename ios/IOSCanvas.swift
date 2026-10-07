@@ -35,6 +35,7 @@ private struct IOSCadenceIntervals {
 private final class IOSFrameCadence {
     let started = CACurrentMediaTime()
     let rendererBefore: [String: Any]
+    let textBefore: [String: Any]
     var callbacks = 0
     var callbackIntervals = IOSCadenceIntervals()
     var displayTimestampIntervals = IOSCadenceIntervals()
@@ -47,6 +48,10 @@ private final class IOSFrameCadence {
     var fontVariationWall = IOSCadenceIntervals()
     var outlineFlattenWall = IOSCadenceIntervals()
     var outlineUploadWall = IOSCadenceIntervals()
+    var spatialEvaluationWall = IOSCadenceIntervals()
+    var spatialPreparationWall = IOSCadenceIntervals()
+    var outlinePreflightWall = IOSCadenceIntervals()
+    var outlineEvictionWall = IOSCadenceIntervals()
     private var firstCallback: Double?
     private var lastCallback: Double?
     private var lastDisplayTimestamp: Double?
@@ -54,7 +59,7 @@ private final class IOSFrameCadence {
     private var requestedMinimum: Float = 0
     private var requestedMaximum: Float = 0
     private var requestedPreferred: Float = 0
-    init(renderer: [String: Any]) { rendererBefore = renderer }
+    init(renderer: [String: Any], text: [String: Any]) { rendererBefore = renderer; textBefore = text }
     func callback(_ link: CADisplayLink) {
         let now = CACurrentMediaTime()
         callbacks += 1
@@ -70,7 +75,7 @@ private final class IOSFrameCadence {
         requestedMaximum = link.preferredFrameRateRange.maximum
         requestedPreferred = link.preferredFrameRateRange.preferred ?? 0 // Zero denotes no explicit preference.
     }
-    func finish(renderer: [String: Any]) -> [String: Any] {
+    func finish(renderer: [String: Any], text: [String: Any]) -> [String: Any] {
         let elapsed = max(0, CACurrentMediaTime() - started)
         func delta(_ field: String) -> UInt64 {
             let before = (rendererBefore[field] as? NSNumber)?.uint64Value ?? 0
@@ -78,6 +83,12 @@ private final class IOSFrameCadence {
             return after >= before ? after - before : 0
         }
         let callbackSpan = max(0, (lastCallback ?? 0) - (firstCallback ?? 0))
+        let textDeltas = Dictionary(uniqueKeysWithValues:
+            ["outlineCacheHits", "outlineCacheMisses", "outlineUploads", "outlineEvictions"].map { key in
+                let before = (textBefore[key] as? NSNumber)?.uint64Value ?? 0
+                let after = (text[key] as? NSNumber)?.uint64Value ?? 0
+                return (key, after >= before ? after - before : 0)
+            })
         return ["elapsedSeconds": elapsed, "callbacks": callbacks,
             "callbackWallHz": callbackSpan > 0 ? Double(max(0, callbacks - 1)) / callbackSpan : 0,
             "callbackIntervals": callbackIntervals.report, "displayTimestampIntervals": displayTimestampIntervals.report,
@@ -89,6 +100,9 @@ private final class IOSFrameCadence {
             "drawableAcquisitionFailures": drawableAcquisitionFailures,
             "fontVariationWall": fontVariationWall.report, "outlineFlattenWall": outlineFlattenWall.report,
             "outlineUploadWall": outlineUploadWall.report,
+            "spatialEvaluationWall": spatialEvaluationWall.report, "spatialPreparationWall": spatialPreparationWall.report,
+            "outlinePreflightWall": outlinePreflightWall.report, "outlineEvictionWall": outlineEvictionWall.report,
+            "textCacheDeltas": textDeltas, "textCacheBefore": textBefore, "textCacheAfter": text,
             "rendererSubmissions": delta("submissions"), "rendererUnchangedSkips": delta("unchanged_skips"),
             "rendererSubmissionHz": elapsed > 0 ? Double(delta("submissions")) / elapsed : 0]
     }
@@ -605,6 +619,10 @@ final class IOSCanvas: UIView {
                 cadence.fontVariationWall.record(stages.fontVariation / 1000)
                 cadence.outlineFlattenWall.record(stages.outlineFlatten / 1000)
                 cadence.outlineUploadWall.record(stages.outlineUpload / 1000)
+                cadence.spatialEvaluationWall.record(stages.spatialEvaluation / 1000)
+                cadence.spatialPreparationWall.record(stages.spatialPreparation / 1000)
+                cadence.outlinePreflightWall.record(stages.outlinePreflight / 1000)
+                cadence.outlineEvictionWall.record(stages.outlineEviction / 1000)
             }
             let rendererStarted = cadence == nil ? 0 : CACurrentMediaTime()
             let submitted = try renderer.render(commands, viewport: viewport, scale: scale, skipUnchanged: animationOnly)
@@ -631,7 +649,7 @@ final class IOSCanvas: UIView {
     }
 
     func beginFrameCadence() {
-        let cadence = IOSFrameCadence(renderer: renderer?.statistics ?? [:])
+        let cadence = IOSFrameCadence(renderer: renderer?.statistics ?? [:], text: glyphs?.statistics ?? [:])
         frameCadence = cadence
         surface.onDrawableAcquisition = { [weak cadence] seconds, acquired in
             cadence?.drawableAcquisitionWall.record(seconds)
@@ -647,7 +665,7 @@ final class IOSCanvas: UIView {
     }
     func endFrameCadence() -> [String: Any] {
         surface.onDrawableAcquisition = nil
-        let result = frameCadence?.finish(renderer: renderer?.statistics ?? [:]) ?? [:]
+        let result = frameCadence?.finish(renderer: renderer?.statistics ?? [:], text: glyphs?.statistics ?? [:]) ?? [:]
         frameCadence = nil
         return result
     }

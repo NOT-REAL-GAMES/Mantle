@@ -145,6 +145,14 @@ persistent renderer error.
 Outlines use a bounded LRU cache; current-frame entries remain pinned until
 submission. Repeated weights reuse exact outlines across frames, and old
 intermediate weights are evicted. They never accumulate in the raster atlas.
+Accesses and eviction update linked dictionary entries instead of scanning the
+whole cache. Link metadata has one pair of keys per retained outline (at most
+320 KiB on arm64); repeated hits do not accumulate access records. The renderer
+also maintains the exact GPU-outline byte total across upload, replacement,
+removal and device reconstruction. Neither optimization quantizes weights or
+changes curve tolerance. Per-frame diagnostics separate calculation/bridge,
+visibility preparation, font/path creation, flattening, preflight, eviction and
+upload time. iPhone cadence probes aggregate these outside the normal UI path.
 Limits include 4 MiB GPU geometry plus a separately counted retained source copy,
 2,048 edges per glyph, 4,096 outlines and 4 MiB uploads per frame attempt.
 Visible pixel/edge work is bounded. Raster glyph textures retain their 16 MiB cap
@@ -152,6 +160,15 @@ and shaping data its 4 MiB cap. Font effects allow 4,096 cluster samples per fra
 512 VM instructions per sample and a 40 ms aggregate compute guard. Retained
 effect programs have a separate 512 KiB cap from the compilation cache. Exhaustion
 is explicit; protective ceilings are not animation performance targets.
+
+For a reproducible CPU-only measurement of the actual fixture's calculation
+path, build `cargo build --release -p mantle-engine --example weight_sampling`
+and run `target/release/examples/weight_sampling --frames 2400 --warmup 240`.
+It samples 25 fixed positions at 240 Hz logical timestamps and reports exact
+fixture, coordinate and result checksums with timing percentiles. Its portable
+fixed layout excludes CoreText, native bridge and GPU costs; it is not an FPS
+benchmark. Native stress checks separately replay 120 warmup plus 240 measured
+frames at 1×/2×/3× and retain GPU boundary captures.
 
 Open `mantle://fixture/spatial/index.html` for spatial and animated weights,
 relative lengths, multilingual shaping and an editable control. Results are

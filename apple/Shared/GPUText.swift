@@ -79,6 +79,10 @@ final class GPUTextCache {
         let bounds: CGRect
         let chargedBytes: Int
         var lastUsed: UInt64
+        // Keys link the bounded dictionary entries without owning other nodes,
+        // so there are no reference cycles or append-only stale access records.
+        var previous: OutlineKey?
+        var next: OutlineKey?
     }
     private struct ShapeKey: Hashable {
         let text: String
@@ -147,6 +151,8 @@ final class GPUTextCache {
     private var uploads: UInt64 = 0
     private let maximumOutlineBytes: Int
     private var outlines: [OutlineKey: OutlineGlyph] = [:]
+    private var newestOutline: OutlineKey?
+    private var oldestOutline: OutlineKey?
     private var outlineBytes = 0
     private var outlineUploads: UInt64 = 0
     private var outlineCacheHits: UInt64 = 0
@@ -157,6 +163,10 @@ final class GPUTextCache {
     private var fontVariationMs = 0.0
     private var outlineFlattenMs = 0.0
     private var outlineUploadMs = 0.0
+    private var spatialEvaluationMs = 0.0
+    private var spatialPreparationMs = 0.0
+    private var outlinePreflightMs = 0.0
+    private var outlineEvictionMs = 0.0
     private var sampledClusters = 0
     private var nonvariableGlyphs = 0
     private var nonvariableFonts = Set<String>()
@@ -182,9 +192,13 @@ final class GPUTextCache {
          "glyphPageEvictions": pageEvictions, "shapingEvictions": shapeEvictions,
          "glyphPageUploads": uploads,
          "outlineBytes": outlineBytes, "outlineEntries": outlines.count,
+         "outlineLRUMetadataBytes": outlines.count * 2 * MemoryLayout<OutlineKey?>.stride,
+         "outlineLRUMetadataLimitBytes": 4096 * 2 * MemoryLayout<OutlineKey?>.stride,
          "outlineUploads": outlineUploads, "outlineCacheHits": outlineCacheHits,
          "outlineCacheMisses": outlineCacheMisses, "outlineEvictions": outlineEvictions,
          "fontVariationMs": fontVariationMs,"outlineFlattenMs": outlineFlattenMs,"outlineUploadMs": outlineUploadMs,
+         "spatialEvaluationMs": spatialEvaluationMs,"spatialPreparationMs": spatialPreparationMs,
+         "outlinePreflightMs": outlinePreflightMs,"outlineEvictionMs": outlineEvictionMs,
          "fontCaches": PageTextStyle.fontCacheStatistics,
          "spatialClusters": sampledClusters,
          "spatialUnvaryingGlyphs": nonvariableGlyphs, "spatialUnvaryingFonts": nonvariableFonts.sorted()]
@@ -350,6 +364,23 @@ final class GPUTextCache {
     /// Variable outlines use the same GPU readback path as ordinary page text.
     /// Their positions come from one reference shape and never feed layout.
     #if os(macOS)
+    private func outlineLRUIsConsistent() -> Bool {
+        guard outlines.count <= 4096 else { return false }
+        var visited = Set<OutlineKey>()
+        var current = newestOutline
+        var previous: OutlineKey?
+        var unpinnedSeen = false
+        while let key = current {
+            guard visited.insert(key).inserted, let entry = outlines[key], entry.previous == previous else { return false }
+            if entry.lastUsed != frame { unpinnedSeen = true }
+            else if unpinnedSeen { return false }
+            previous = key
+            current = entry.next
+        }
+        return visited.count == outlines.count && previous == oldestOutline
+            && outlineBytes == outlines.values.reduce(0) { $0 + $1.chargedBytes }
+    }
+
     private static func runVariableGPUChecks(renderer: GPURenderer) -> [[String: Any]] {
         let cache = GPUTextCache(renderer: renderer)
         let capture = FileManager.default.temporaryDirectory.appendingPathComponent("mantle-variable-\(UUID().uuidString).png")
@@ -441,6 +472,7 @@ final class GPUTextCache {
                 if index == 0 { firstOutlineBytes = bytes }
                 lruBounded = lruBounded && bytes <= 4096 && lru.statistics["glyphEntries"] as? Int == 0
                     && (renderer.statistics["outline_buffer_bytes"] as? Int ?? -1) - existingGPUBytes == bytes
+                    && lru.outlineLRUIsConsistent()
             }
             checks.append(["name": "variable_outline_lru_evicts_old_frames", "passed": lruBounded
                 && (lru.statistics["outlineEvictions"] as? UInt64 ?? 0) > 0, "statistics": lru.statistics])
@@ -454,7 +486,53 @@ final class GPUTextCache {
             } catch CacheError.exhausted { pinnedRejected = true }
             checks.append(["name": "variable_outline_lru_pins_current_frame", "passed": pinnedRejected
                 && (pinned.statistics["outlineEvictions"] as? UInt64 == 0)
-                && (pinned.statistics["outlineEntries"] as? Int == 1)])
+                && (pinned.statistics["outlineEntries"] as? Int == 1) && pinned.outlineLRUIsConsistent()])
+
+            // Derive the two-entry budget from actual glyph uploads rather than
+            // assuming any installed font's outline segment count.
+            let probe = GPUTextCache(renderer: renderer)
+            defer { probe.reset() }
+            func appendH(_ owner: GPUTextCache, weight: CGFloat) throws {
+                try owner.append(text: "H", font: style.font, rect: viewport, clip: viewport, color: [0,0,0,1], scale: 1,
+                    style: style, weightProvider: { $0.map { _ in weight } }, commands: &commands)
+            }
+            for weight: CGFloat in [100,400,700] {
+                probe.beginFrame(scale: 1); commands.removeAll()
+                try appendH(probe, weight: weight)
+                try probe.endFrame(); _ = try renderer.render(commands, viewport: viewport, scale: 1)
+            }
+            let twoEntryBudget = probe.outlines.values.map(\.chargedBytes).sorted().suffix(2).reduce(0,+)
+            probe.reset()
+            let touched = GPUTextCache(renderer: renderer, maximumOutlineBytes: twoEntryBudget)
+            defer { touched.reset() }
+            touched.beginFrame(scale: 1); commands.removeAll()
+            try appendH(touched, weight: 100)
+            try appendH(touched, weight: 400)
+            try touched.endFrame(); _ = try renderer.render(commands, viewport: viewport, scale: 1)
+            let firstID = touched.outlines.first { $0.key.weight == 100 }?.value.id
+            let oldSecondID = touched.outlines.first { $0.key.weight == 400 }?.value.id
+            touched.beginFrame(scale: 1); commands.removeAll()
+            try appendH(touched, weight: 100)
+            let touchMovesTail = touched.oldestOutline?.weight == 400 && touched.newestOutline?.weight == 100
+            // Repeated hits must update the same two records; there is no queue
+            // that grows with the access count or needs an occasional compaction.
+            for _ in 0..<1024 {
+                commands.removeAll(keepingCapacity: true)
+                try appendH(touched, weight: 100)
+            }
+            try appendH(touched, weight: 700)
+            try touched.endFrame(); _ = try renderer.render(commands, viewport: viewport, scale: 1)
+            checks.append(["name": "variable_outline_lru_touch_changes_eviction", "passed": touchMovesTail
+                && firstID != nil && oldSecondID != nil
+                && touched.outlines.first(where: { $0.key.weight == 100 })?.value.id == firstID
+                && touched.outlines.allSatisfy { $0.key.weight != 400 }
+                && touched.outlines.count == 2 && touched.outlineEvictions == 1 && touched.outlineLRUIsConsistent()])
+            checks.append(["name": "variable_outline_lru_metadata_stays_bounded", "passed": touched.outlineLRUIsConsistent()
+                && touched.outlines.count == 2 && (touched.statistics["outlineLRUMetadataBytes"] as? Int) == 4 * MemoryLayout<OutlineKey?>.stride])
+            touched.reset()
+            checks.append(["name": "variable_outline_lru_reset_releases_links", "passed": touched.outlineLRUIsConsistent()
+                && touched.outlines.isEmpty && touched.oldestOutline == nil && touched.newestOutline == nil && touched.outlineBytes == 0
+                && (touched.statistics["outlineLRUMetadataBytes"] as? Int) == 0])
             let curve = CGMutablePath(); curve.move(to: .zero); curve.addCurve(to: CGPoint(x: 60,y: 0), control1: CGPoint(x: 0,y: 80), control2: CGPoint(x: 60,y: 80)); curve.closeSubpath()
             let coarse = try flatten(path: curve,tolerance: 0.25), fine = try flatten(path: curve,tolerance: 0.125)
             var segmentRejected = false
@@ -493,9 +571,16 @@ final class GPUTextCache {
             return sorted[min(sorted.count - 1,Int((Double(sorted.count - 1) * fraction).rounded(.up)))]
         }
         var checks: [[String: Any]] = []
-        for (scale,count) in [(CGFloat(1),120),(CGFloat(2),120)] {
+        let warmupFrames = 120, measuredFrames = 240
+        let count = warmupFrames + measuredFrames
+        let stageNames = ["fontVariationMs", "outlineFlattenMs", "outlineUploadMs", "spatialEvaluationMs",
+                          "spatialPreparationMs", "outlinePreflightMs", "outlineEvictionMs"]
+        for scale in [CGFloat(1), CGFloat(2), CGFloat(3)] {
             cache.reset()
+            let evictionsBeforeWarmup = cache.outlineEvictions
             var timings: [Double] = [], captures: [Int: Data] = [:], captureTimes: [Double] = []
+            var warmedTimings: [Double] = [], stageTotals = [Double](repeating: 0, count: stageNames.count)
+            var measuredCacheBefore: [String: Any] = [:]
             var referencePoints: [CGPoint] = [], stable = true, bounded = true, allVectors = true, axesPreloaded = true
             var maxOutlineBytes = 0, maxShapes = 0, maxEntries = 0, totalDrawCommands = 0
             var ticks = Set<UInt32>()
@@ -503,6 +588,7 @@ final class GPUTextCache {
             let totalStart = ProcessInfo.processInfo.systemUptime
             do {
                 for index in 0..<count {
+                    if index == warmupFrames { measuredCacheBefore = cache.statistics }
                     let interval = spatialAnimationTickInterval
                     let seconds = index < 4 ? [0, interval * 0.999, interval, interval * 1.001][index] : (Double(index - 2) + 0.01) * interval
                     let tick = UInt32(floor(seconds * spatialAnimationUpdatesPerSecond)); ticks.insert(tick)
@@ -526,7 +612,15 @@ final class GPUTextCache {
                     try cache.endFrame()
                     axesPreloaded = axesPreloaded && PageTextStyle.fontCacheStatistics["variationAxisEnumerations"] == enumerations
                     _ = try renderer.render(commands,viewport: viewport,scale: scale)
-                    timings.append((ProcessInfo.processInfo.systemUptime-started) * 1000)
+                    let elapsed = (ProcessInfo.processInfo.systemUptime-started) * 1000
+                    timings.append(elapsed)
+                    if index >= warmupFrames {
+                        warmedTimings.append(elapsed)
+                        let stages = cache.frameWorkMilliseconds
+                        let values = [stages.fontVariation, stages.outlineFlatten, stages.outlineUpload, stages.spatialEvaluation,
+                                      stages.spatialPreparation, stages.outlinePreflight, stages.outlineEviction]
+                        for stage in stageTotals.indices { stageTotals[stage] += values[stage] }
+                    }
                     if index == 0 { referencePoints = points }
                     stable = stable && points == referencePoints && input.caretRect == caret
                     allVectors = allVectors && commands.dropFirst().allSatisfy { $0.kind == 3 }
@@ -547,9 +641,22 @@ final class GPUTextCache {
                 }
                 let pixelsChanged = captures[0] != captures[2] && captures[0] != captures[count-1]
                 let intervalsStable = captures[0] == captures[1] && captures[2] == captures[3]
+                let finalStatistics = cache.statistics
+                let stageSummary = Dictionary(uniqueKeysWithValues: zip(stageNames, stageTotals).map {
+                    ($0.0, ["totalMs": $0.1, "meanMs": $0.1 / Double(measuredFrames)])
+                })
+                let measuredCacheDeltas = Dictionary(uniqueKeysWithValues:
+                    ["outlineCacheHits", "outlineCacheMisses", "outlineUploads", "outlineEvictions"].map { key in
+                        let before = (measuredCacheBefore[key] as? NSNumber)?.uint64Value ?? 0
+                        let after = (finalStatistics[key] as? NSNumber)?.uint64Value ?? 0
+                        return (key, after >= before ? after - before : 0)
+                    })
                 checks.append(["name": "spatial_gradient_stress_\(Int(scale))x", "passed": stable && bounded && allVectors && pixelsChanged && intervalsStable && axesPreloaded
                     && referencePoints.count == 26 && temporalBoundaries && ticks.count == count - 2,
                     "frames": count,"stops": 11,"updatesPerSecond": spatialAnimationUpdatesPerSecond,"distinctTicks": ticks.count,
+                    "warmupFrames": warmupFrames,"measuredFrames": measuredFrames,
+                    "warmupReachedEviction": ((measuredCacheBefore["outlineEvictions"] as? NSNumber)?.uint64Value ?? 0)
+                        > evictionsBeforeWarmup,
                     "tickIntervalSeconds": spatialAnimationTickInterval, "tickBoundariesCorrect": temporalBoundaries,
                     "glyphSamplesPerFrame": referencePoints.count,"drawCommands": totalDrawCommands,
                     "referenceGeometryAndCaretStable": stable,"pixelsChangeAtBoundary": pixelsChanged,"pixelsStableWithinInterval": intervalsStable,
@@ -557,9 +664,12 @@ final class GPUTextCache {
                     "maximumOutlineBytes": maxOutlineBytes,"maximumOutlineEntries": maxEntries,"maximumShapingBytes": maxShapes,
                     "rasterGlyphEntries": cache.statistics["glyphEntries"] ?? -1,
                     "cpuFramePreparationAndSubmissionMs": ["minimum": timings.min()!,"median": percentile(timings,0.5),"p95": percentile(timings,0.95)],
+                    "warmedCPUFramePreparationAndSubmissionMs": ["minimum": warmedTimings.min()!,"median": percentile(warmedTimings,0.5),"p95": percentile(warmedTimings,0.95)],
+                    "warmedStageTimings": stageSummary,"warmedCacheDeltas": measuredCacheDeltas,
+                    "textStatisticsAfterWarmup": measuredCacheBefore,
                     "captureAndGPUWaitMs": ["minimum": captureTimes.min()!,"median": percentile(captureTimes,0.5),"p95": percentile(captureTimes,0.95)],
                     "totalCompletedSequenceMs": (ProcessInfo.processInfo.systemUptime-totalStart) * 1000,
-                    "finalTextStatistics": cache.statistics])
+                    "finalTextStatistics": finalStatistics])
             } catch { checks.append(["name": "spatial_gradient_stress_\(Int(scale))x", "passed": false,"error": error.localizedDescription]) }
         }
         return checks
@@ -573,14 +683,17 @@ final class GPUTextCache {
         if let backingScale, backingScale != scale { reset() }
         variedFonts.removeAll(keepingCapacity: true); weightAxes.removeAll(keepingCapacity: true)
         fontVariationMs = 0; outlineFlattenMs = 0; outlineUploadMs = 0
+        spatialEvaluationMs = 0; spatialPreparationMs = 0; outlinePreflightMs = 0; outlineEvictionMs = 0
         sampledClusters = 0; nonvariableGlyphs = 0; nonvariableFonts.removeAll(keepingCapacity: true)
         backingScale = scale
         frame &+= 1
     }
 
     /// Read existing frame timers without constructing the statistics dictionary.
-    var frameWorkMilliseconds: (fontVariation: Double, outlineFlatten: Double, outlineUpload: Double) {
-        (fontVariationMs, outlineFlattenMs, outlineUploadMs)
+    var frameWorkMilliseconds: (fontVariation: Double, outlineFlatten: Double, outlineUpload: Double,
+        spatialEvaluation: Double, spatialPreparation: Double, outlinePreflight: Double, outlineEviction: Double) {
+        (fontVariationMs, outlineFlattenMs, outlineUploadMs,
+         spatialEvaluationMs, spatialPreparationMs, outlinePreflightMs, outlineEvictionMs)
     }
 
     /// Flush once after all text commands have been appended, before submission.
@@ -598,7 +711,50 @@ final class GPUTextCache {
     private func clearOutlines() {
         for outline in outlines.values { renderer.remove(id: outline.id) }
         outlines.removeAll(keepingCapacity: true)
+        newestOutline = nil; oldestOutline = nil
         outlineBytes = 0
+    }
+
+    private func unlinkOutline(_ key: OutlineKey, entry: OutlineGlyph) {
+        if let previous = entry.previous { outlines[previous]?.next = entry.next }
+        else { newestOutline = entry.next }
+        if let next = entry.next { outlines[next]?.previous = entry.previous }
+        else { oldestOutline = entry.previous }
+    }
+
+    private func retainNewestOutline(_ key: OutlineKey, entry: OutlineGlyph) {
+        var entry = entry
+        entry.previous = nil
+        entry.next = newestOutline
+        if let newestOutline { outlines[newestOutline]?.previous = key }
+        else { oldestOutline = key }
+        newestOutline = key
+        outlines[key] = entry
+    }
+
+    private func touchOutline(_ key: OutlineKey, entry: OutlineGlyph) -> OutlineGlyph {
+        var entry = entry
+        entry.lastUsed = frame
+        if newestOutline == key { outlines[key] = entry }
+        else {
+            unlinkOutline(key, entry: entry)
+            retainNewestOutline(key, entry: entry)
+        }
+        return entry
+    }
+
+    private func evictOldestOutline() throws {
+        // Every current-frame hit/insertion moves to the front. If the tail is
+        // pinned, the whole list is pinned; no scan or temporary collection is
+        // needed. Previous-frame entries remain eligible in actual access order.
+        guard let key = oldestOutline, let entry = outlines[key], entry.lastUsed != frame else {
+            throw CacheError.exhausted("pinned visible glyph outlines")
+        }
+        unlinkOutline(key, entry: entry)
+        outlines.removeValue(forKey: key)
+        renderer.remove(id: entry.id)
+        outlineBytes -= entry.chargedBytes
+        outlineEvictions &+= 1
     }
 
     func reset() {
@@ -731,6 +887,7 @@ final class GPUTextCache {
             for glyph in positioned { try append(glyph: glyph, offset: offset, clip: clip, color: color, scale: scale, commands: &commands) }
             return
         }
+        let preparationStarted = ProcessInfo.processInfo.systemUptime
         let visible = positioned.filter { glyph in
             var id = glyph.glyph
             let bounds = CTFontGetBoundingRectsForGlyphs(glyph.font.font, .horizontal, &id, nil, 1)
@@ -746,8 +903,14 @@ final class GPUTextCache {
             indices[glyph.cluster] = points.count
             points.append(CGPoint(x: glyph.sample.x + offset.x, y: glyph.sample.y + offset.y))
         }
+        spatialPreparationMs += (ProcessInfo.processInfo.systemUptime - preparationStarted) * 1000
         guard !points.isEmpty else { return }
-        let weights = try weightProvider(points)
+        let weights: [CGFloat]
+        do {
+            let evaluationStarted = ProcessInfo.processInfo.systemUptime
+            defer { spatialEvaluationMs += (ProcessInfo.processInfo.systemUptime - evaluationStarted) * 1000 }
+            weights = try weightProvider(points)
+        }
         guard weights.count == points.count, weights.allSatisfy({ $0.isFinite && (1...1000).contains($0) }) else { throw CacheError.invalidWeights }
         sampledClusters += weights.count
         for glyph in visible {
@@ -776,8 +939,8 @@ final class GPUTextCache {
                                scale: CGFloat, commands: inout [MantleGpuCommand]) throws {
         let key = OutlineKey(font: font, glyph: glyph, scale: scale, weight: weight)
         let entry: OutlineGlyph
-        if var cached = outlines[key] {
-            cached.lastUsed = frame; outlines[key] = cached; entry = cached
+        if let cached = outlines[key] {
+            entry = touchOutline(key, entry: cached)
             outlineCacheHits &+= 1
         }
         else {
@@ -805,22 +968,26 @@ final class GPUTextCache {
             let segments = try Self.flatten(path: path, tolerance: 0.25 / scale)
             outlineFlattenMs += (ProcessInfo.processInfo.systemUptime-flattenStarted) * 1000
             guard !segments.isEmpty else { return }
-            let bytes = try renderer.outlineBytes(segments: segments)
+            let bytes: Int
+            do {
+                let preflightStarted = ProcessInfo.processInfo.systemUptime
+                defer { outlinePreflightMs += (ProcessInfo.processInfo.systemUptime - preflightStarted) * 1000 }
+                bytes = try renderer.outlineBytes(segments: segments)
+            }
             guard bytes <= maximumOutlineBytes else { throw CacheError.exhausted("visible glyph outlines") }
-            while outlines.count >= 4096 || outlineBytes + bytes > maximumOutlineBytes {
-                guard let oldest = outlines.filter({ $0.value.lastUsed != frame }).min(by: { $0.value.lastUsed < $1.value.lastUsed }) else {
-                    throw CacheError.exhausted("pinned visible glyph outlines")
+            if outlines.count >= 4096 || outlineBytes + bytes > maximumOutlineBytes {
+                let evictionStarted = ProcessInfo.processInfo.systemUptime
+                defer { outlineEvictionMs += (ProcessInfo.processInfo.systemUptime - evictionStarted) * 1000 }
+                while outlines.count >= 4096 || outlineBytes + bytes > maximumOutlineBytes {
+                    try evictOldestOutline()
                 }
-                renderer.remove(id: oldest.value.id)
-                outlineBytes -= oldest.value.chargedBytes
-                outlines.removeValue(forKey: oldest.key); outlineEvictions &+= 1
             }
             let id = renderer.allocateTextureID()
             let uploadStarted = ProcessInfo.processInfo.systemUptime
             try renderer.uploadOutline(id: id, segments: segments)
             outlineUploadMs += (ProcessInfo.processInfo.systemUptime-uploadStarted) * 1000
-            entry = OutlineGlyph(id: id, bounds: local, chargedBytes: bytes, lastUsed: frame)
-            outlines[key] = entry; outlineBytes += bytes; outlineUploads &+= 1
+            entry = OutlineGlyph(id: id, bounds: local, chargedBytes: bytes, lastUsed: frame, previous: nil, next: nil)
+            retainNewestOutline(key, entry: entry); outlineBytes += bytes; outlineUploads &+= 1
         }
         let bounds = entry.bounds.offsetBy(dx: baseline.x, dy: baseline.y)
         guard bounds.intersects(clip) else { return }

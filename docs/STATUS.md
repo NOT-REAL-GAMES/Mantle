@@ -3,7 +3,7 @@
 Date: 2026-10-07. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
-## Current checkpoint: JavaScript components, checklist layout and iPhone scrolling
+## Current checkpoint: weight-stress profiling, checklist layout and iPhone scrolling
 
 The main live HTML5test page completes at **12/588** on macOS and the physical
 iPhone, with all eight categories, row expansion, the missing-feature filter,
@@ -112,9 +112,71 @@ The Mac's 120-state fixture replay measures preparation/submission median
 **2.29 ms**, p95 **5.41 ms**, maximum **5.51 ms**; this deterministic replay does
 not establish 240 FPS presentation. GPU captures at 1×/2× preserve geometry,
 change at tick boundaries and respect cache limits.
-The iOS self-test also samples the actual random-weight paragraph separately
-from the smooth pulse. **Physical 240 Hz stress validation is pending because
-the user took the iPhone away; no further device run or simulator is started.**
+The iPhone subsequently became available. A warmed Release baseline records
+**119.98 successful GPU submissions/s** on the actual randomized paragraph,
+and the user independently reports 120 FPS. Calculation plus its JSON/native
+bridge costs only **0.085 ms/frame**; outline eviction costs **1.797 ms** of a
+**3.818 ms** preparation/submission call. A separate reproducible engine example,
+`weight_sampling`, evaluates the unchanged fixture at 25 fixed sample points:
+three Release runs average **0.092–0.096 ms/frame**, with identical result checksum
+`511e670fc4310209`. These measurements do not support rewriting the VM to fix
+this workload. The user's earlier roughly 50 FPS configuration was not captured
+and its cause is not established.
+
+Outline eviction now updates a bounded doubly linked dictionary rather than
+filtering/scanning the entire cache for every miss. Hits move existing entries;
+current-frame entries stay pinned. Link payload is bounded by the same 4,096
+entries, at most **320 KiB on arm64**, and reported separately. Rust maintains
+an exact owned-outline byte total across replacement, failed uploads, removal
+and reconstruction instead of scanning retained resources on every upload.
+The 4 MiB geometry limit, exact weights, curve tolerance, calculation semantics
+and all execution limits remain unchanged. Tests cover recency, pinned exhaustion,
+repeated access without metadata growth, reset, accounting failures and recovery.
+
+The first optimized physical Release run passes **107/107 checks**, still at
+**119.96 submissions/s**, with eviction reduced to **0.103 ms/frame** and total
+preparation/submission **3.446 ms**. Final runs with the corrected diagnostic
+setup pass **108/108 in both Debug and Release**. Random-stress submissions are
+**119.98/s in Debug and 119.63/s in Release**; final Release eviction is
+**0.106 ms/frame** and total render wall time **4.352 ms**, including **0.798 ms**
+waiting for a drawable. Retain both windows rather than treating the shorter
+one as a universal whole-frame speedup. The warmup observes at least 120 real
+submissions before a three-second sample. Thermal states differed between
+windows (fair before, nominal after); other stages vary, so this is not a
+controlled power or sustained-presentation benchmark. Debug also reaches
+**119.98 submissions/s**, at **6.398 ms/frame**, but its first completed run
+failed six scroll assertions; the final Debug run is **6.420 ms/frame** with
+all assertions passing after the setup correction described below. All animation samples leave the
+page-frame count unchanged; programmable CSS still runs its own typed VM.
+
+On Mac, the identical real-CSS 3× replay uses 120 warmup and 240 measured frames.
+Median preparation/submission falls **4.414→2.708 ms**, p95 **5.044→3.885 ms**;
+eviction mean falls **2.090→0.115 ms**. The candidate has a **22.262 ms** outlier,
+retained in its report. Five deterministic before/after GPU PNGs, covering
+1×/2×/3× and tick boundaries, are byte-identical. These are offscreen timings,
+not an assertion of displayed FPS. New stage counters separate calculation,
+visibility, font/path creation, flattening, preflight, eviction and upload.
+Evidence: `artifacts/weight-baseline-{ios,mac}`, `artifacts/weight-vm-before.json`,
+`artifacts/weight-cache-ios-release-final`, `artifacts/weight-cache-mac-fixtures`
+and `artifacts/weight-cache-pixel-comparison.json`.
+
+The first Debug launch hit a CoreDevice connection error. Its retry completed
+all 107 checks, with six scroll assertions failing despite correct recorded
+viewport/submission/link movement. All share a no-native-frame-call assertion,
+but the old diagnostics cannot isolate the failing condition. Inspection found
+that test readiness ignored queued pumps and a render returning pending layout.
+The harness now requires successful rendering with no queued pump, and a bounded
+60 ms stable setup window for the static scroll fixture before taking the
+unchanging frame baseline. Each scroll assertion reports all scheduling state;
+production scrolling is unchanged. The revised harness adds one setup check.
+Intervening attempts lost the CoreDevice connection (`Failed to allocate RSD
+device`) or could not launch while the phone was locked. After the user
+reconnected and unlocked it, **both configurations pass all 108 checks**, with
+no native frame changes inside any scroll assertion. The original failure's
+exact conjunct cannot be reconstructed, so it remains preserved as an initial
+failure, not retrospectively declared a pass. Final reports and captures are
+`artifacts/weight-cache-ios-{debug,release}-unlocked`; original failures remain
+in `artifacts/weight-cache-ios-debug*`. The final Release build is installed.
 
 The earlier component work is included: ordinary classes/inheritance/super,
 Object entries/values/assign, UTF-16 padding/replacement helpers, and live
@@ -128,21 +190,17 @@ fetch and other browser APIs remain further work. See
 [JAVASCRIPT.md](JAVASCRIPT.md) and
 [JAVASCRIPT_GENERATED_CONTENT.md](JAVASCRIPT_GENERATED_CONTENT.md).
 
-Final portable verification passes **429 Rust tests**, formatting, warnings-denied
+Final portable verification passes **430 Rust tests**, formatting, warnings-denied
 workspace Clippy, **313 Node tests**, WASM build/target Clippy and the native
-diagnostic probe. The command-line app and Xcode macOS/iOS **Debug and Release**
-builds pass serially with one compiler job. Mac passes **190 fixture checks**
-and **15 live checklist checks**, with 1×/2× GPU captures. Earlier physical
-iPhone builds pass **102 fixture checks in each configuration** and **15 Release
-live checklist checks**, including GPU readback. These precede the 240 Hz clock
-change; current physical gates are distinguished above. No simulator was started.
-Current portable, serial native and offscreen runtime reports use
-`artifacts/weight-240-*`; the previous checklist/device evidence uses
-`artifacts/checklist-final-*`, `artifacts/ios-cadence-final-*` and
-`artifacts/ios-drawable-*`. The final iOS builds are compiled but not installed or
-physically exercised at 240 Hz while the device is unavailable. Physical IME/VoiceOver,
-precise displayed-frame pacing, page-WASM/WALA and worldwide iOS distribution
-remain separate gates. The three pre-existing user Xcode edits are preserved.
+diagnostic probe. Command-line and serial Xcode macOS/iOS **Debug and Release**
+builds pass. Mac passes **195 fixture checks** and **15 live checklist checks**;
+the current physical Debug/Release fixture runs each pass **108 checks**.
+No simulator was started. Reports use `artifacts/weight-cache-*`; baseline
+profiling uses `artifacts/weight-baseline-*`. Earlier live iPhone HTML5test passes
+**15 Release checks**; that browser-runtime result remains separate from the
+renderer performance work. Physical IME/VoiceOver, precise displayed-frame
+pacing, page-WASM/WALA and worldwide iOS distribution remain separate gates.
+The three pre-existing user Xcode edits are preserved.
 
 Pinned and live Release headless corpus runners also complete at **12/588**,
 with successful dependencies and eight categories. Maximum jobs are
@@ -150,24 +208,27 @@ with successful dependencies and eight categories. Maximum jobs are
 bytes**. Reports, scenes and dependency hashes remain in
 `artifacts/js-html5test/{pinned,live}`; these runners do not establish GPU output.
 
-Full uncompressed bundles are **9,552,154 bytes (9.11 MiB)** for CLI Mac,
-**12,037,257 bytes (11.48 MiB)** for Xcode Mac Release and **11,894,160 bytes
-(11.34 MiB)** for iPhone Release, all below **64 MiB**. The fresh 2× offscreen
-baseline passes all eight existing targets. Median launch-to-first-submission is
-**215.92 ms**, versus 229.12 ms at the preceding checkpoint and the earlier
-198.61 ms baseline; range **195.47–295.97 ms**. The prior run's 1,058.56 ms outlier
-remains in its preserved report. Settled blank/counter footprints are
-**35.13 / 40.41 MiB**, with 30-second idle CPU **0.051% / 0.118%** of one core.
-VM frames stay **1→1 / 3→3**, GPU submissions **2→2 / 3→3**. GPU resource bytes are
-recorded separately. Evidence: `artifacts/weight-240-package-sizes.json` and
-`artifacts/weight-240-offscreen-measurements/summary.json`. These offscreen Mac
+Full uncompressed bundles are **9,602,106 bytes (9.16 MiB)** for CLI Mac,
+**12,086,985 bytes (11.53 MiB)** for Xcode Mac Release and **11,920,816 bytes
+(11.37 MiB)** for final iPhone Release, all below **64 MiB**. The fresh
+2× offscreen run passes all eight existing targets. Median launch-to-first-
+submission is **233.59 ms**, versus 215.92 ms at the preceding checkpoint;
+range **218.95–1,019.09 ms**, including the retained first-launch outlier.
+Settled blank/counter footprints are **34.97 / 40.33 MiB**, with 30-second idle
+CPU **0.071% / 0.066%** of one core. VM frames stay **1→1 / 3→3**, GPU submissions
+**2→2 / 3→3**. GPU resource bytes remain separately reported. Evidence:
+`artifacts/weight-cache-package-sizes.json` and
+`artifacts/weight-cache-offscreen-measurements/summary.json`. These offscreen Mac
 measurements do not establish sustained iPhone power, footprint or presentation.
 
-The cumulative source patch and clean-index reapplication proof are preserved at
+The earlier cumulative source patch and clean-index reapplication proof remain at
 `artifacts/javascript-foundation-source.patch` and
 `artifacts/javascript-foundation-reproduction.json`, excluding the three user
 Xcode edits. Native builds, captures, device identifiers and engine checkouts
-remain outside Git. The broader JavaScript-generated website work is ongoing.
+remain outside Git. This optimization's incremental source patch and clean-index
+reapplication proof are `artifacts/weight-cache-source.patch` and
+`artifacts/weight-cache-reproduction.json`, based on `7a5d3f5` and excluding user
+Xcode edits. The broader JavaScript-generated website work is ongoing.
 
 ## JavaScript-generated content: first module checkpoint (earlier)
 

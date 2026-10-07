@@ -125,6 +125,7 @@ struct Renderer {
     dummy: Resource,
     dummy_outline: Outline,
     outlines: HashMap<u64, Outline>,
+    outline_buffer_bytes: usize,
     outline_upload_bytes: usize,
     resources: HashMap<u64, Resource>,
     commands: Vec<MantleGpuCommand>,
@@ -365,6 +366,7 @@ impl Renderer {
             dummy_outline,
             outlines: HashMap::new(),
             outline_upload_bytes: 0,
+            outline_buffer_bytes: 0,
             resources: HashMap::new(),
             commands: Vec::new(),
             viewport: [1., 1., 0., 0.],
@@ -614,12 +616,11 @@ impl Renderer {
         let needed = std::mem::size_of_val(segments);
         let packed = Self::pack_outline(segments);
         let packed_bytes = packed.len() * 16;
-        let retained: usize = self
-            .outlines
-            .iter()
-            .filter(|(key, _)| **key != id)
-            .map(|(_, r)| r.gpu_bytes)
-            .sum();
+        let retained = self.outline_buffer_bytes
+            - self
+                .outlines
+                .get(&id)
+                .map_or(0, |outline| outline.gpu_bytes);
         if retained + packed_bytes > MAX_OUTLINE_BYTES
             || self.outline_upload_bytes + needed > MAX_OUTLINE_BYTES
             || (!self.outlines.contains_key(&id) && self.outlines.len() >= MAX_OUTLINES)
@@ -633,10 +634,25 @@ impl Renderer {
             packed,
         );
         self.check_fault()?;
-        self.outlines.insert(id, outline);
+        self.retain_outline(id, outline);
         self.frame_pending = true;
         self.outline_upload_bytes += needed;
         Ok(())
+    }
+    // Random variable weights upload many distinct outlines each frame. Keep
+    // exact owned-byte accounting instead of scanning the entire retained cache
+    // for each upload. Mutation follows successful validation/GPU construction.
+    fn retain_outline(&mut self, id: u64, outline: Outline) {
+        let bytes = outline.gpu_bytes;
+        if let Some(previous) = self.outlines.insert(id, outline) {
+            self.outline_buffer_bytes -= previous.gpu_bytes;
+        }
+        self.outline_buffer_bytes += bytes;
+    }
+    fn remove_outline(&mut self, id: u64) {
+        if let Some(outline) = self.outlines.remove(&id) {
+            self.outline_buffer_bytes -= outline.gpu_bytes;
+        }
     }
     fn check_fault(&self) -> Result<(), String> {
         if let Some(error) = self.faults.lock().unwrap_or_else(|e| e.into_inner()).take() {
@@ -1190,7 +1206,7 @@ impl Renderer {
     fn stats(&self) -> String {
         let textures: usize = self.resources.values().map(|r| r.bytes.len()).sum();
         let outline_sources: usize = self.outlines.values().map(|r| r.segments.len() * 4).sum();
-        let outlines: usize = self.outlines.values().map(|r| r.gpu_bytes).sum();
+        let outlines = self.outline_buffer_bytes;
         let target = if self.headless.is_some() {
             u64::from(self.pixels.0) * u64::from(self.pixels.1) * 4
         } else {
@@ -1317,7 +1333,7 @@ pub unsafe extern "C" fn mantle_renderer_upload_outline(
 pub unsafe extern "C" fn mantle_renderer_remove(handle: *mut c_void, id: u64) {
     call(handle, |r| {
         r.resources.remove(&id);
-        r.outlines.remove(&id);
+        r.remove_outline(id);
         r.frame_pending = true;
         Ok(0)
     });
@@ -1753,7 +1769,8 @@ mod tests {
         *r.lost.lock().unwrap() = Some("outline recovery test".into());
         r.recover().unwrap();
         close(pixel(&r.capture().unwrap(), 8, 4, 4), [0, 0, 0, 255]);
-        r.outlines.remove(&1);
+        r.remove_outline(1);
+        assert_eq!(r.outline_buffer_bytes, 0);
         assert!(r.capture().is_err());
         // The upload budget counts replacements as well as retained resources.
         let maximal = vec![0.; MAX_OUTLINE_SEGMENTS * 4];
@@ -1776,7 +1793,8 @@ mod tests {
         invisible.clip = rect(2048., 2048., 1., 1.);
         r.render(&[invisible], 16., 16., 1., 0., 0.).unwrap();
         r.upload_outline(2, &maximal).unwrap();
-        r.outlines.clear();
+        r.remove_outline(2);
+        assert_eq!(r.outline_buffer_bytes, 0);
         r.render(&[], 16., 16., 1., 0., 0.).unwrap();
         let retained_count = MAX_OUTLINE_BYTES / (Renderer::pack_outline(&maximal).len() * 16);
         for id in 100..100 + retained_count as u64 {
@@ -1792,6 +1810,48 @@ mod tests {
         assert_eq!(r.outlines.len(), retained_count);
         r.upload_outline(100, &edges).unwrap();
         r.upload_outline(999, &maximal).unwrap();
+    }
+    #[test]
+    fn metal_outline_accounting_survives_replacement_failures_removal_and_recovery() {
+        let mut r = gpu();
+        let small = polygon(&[(0., 0.), (8., 0.), (0., 8.)]);
+        let large = [0., -100., 0., 100.].repeat(MAX_OUTLINE_SEGMENTS);
+        let small_bytes = Renderer::outline_bytes(&small).unwrap();
+        let large_bytes = Renderer::outline_bytes(&large).unwrap();
+        r.upload_outline(1, &small).unwrap();
+        r.upload_outline(2, &large).unwrap();
+        assert_eq!(r.outline_buffer_bytes, small_bytes + large_bytes);
+        r.upload_outline(2, &small).unwrap();
+        assert_eq!(r.outline_buffer_bytes, small_bytes * 2);
+        r.upload_outline(1, &large).unwrap();
+        assert_eq!(r.outline_buffer_bytes, small_bytes + large_bytes);
+
+        for id in [1, 3] {
+            assert!(r.upload_outline(id, &[f32::NAN; 4]).is_err());
+            *r.faults.lock().unwrap() = Some("injected upload fault".into());
+            assert!(r.upload_outline(id, &small).is_err());
+            assert_eq!(r.outline_buffer_bytes, small_bytes + large_bytes);
+            assert!(!r.outlines.contains_key(&3));
+        }
+        let uploaded = r.outline_upload_bytes;
+        r.outline_upload_bytes = MAX_OUTLINE_BYTES;
+        assert!(r.upload_outline(1, &small).is_err());
+        assert_eq!(r.outline_buffer_bytes, small_bytes + large_bytes);
+        r.outline_upload_bytes = uploaded;
+        *r.lost.lock().unwrap() = Some("outline accounting recovery".into());
+        r.recover().unwrap();
+        assert_eq!(r.outline_buffer_bytes, small_bytes + large_bytes);
+        assert_eq!(r.outline_upload_bytes, uploaded);
+        r.remove_outline(1);
+        r.remove_outline(1);
+        r.remove_outline(999);
+        assert_eq!(r.outline_buffer_bytes, small_bytes);
+        r.remove_outline(2);
+        assert_eq!(r.outline_buffer_bytes, 0);
+        r.upload_outline(1, &large).unwrap();
+        assert_eq!(r.outline_buffer_bytes, large_bytes);
+        let stats: serde_json::Value = serde_json::from_str(&r.stats()).unwrap();
+        assert_eq!(stats["outline_buffer_bytes"], large_bytes);
     }
     #[test]
     fn metal_banded_outlines_match_full_scan_exactly() {
@@ -1817,7 +1877,7 @@ mod tests {
         r.upload_outline(1, &edges).unwrap();
         let mut full = Renderer::pack_outline(&edges);
         full[0][1] = -1.; // Internal test control: force unindexed full-edge scans.
-        r.outlines.insert(
+        r.retain_outline(
             2,
             Renderer::outline(&r.device, &r.outline_layout, edges.clone(), full),
         );

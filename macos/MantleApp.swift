@@ -973,6 +973,40 @@ final class Browser: NSObject, NSWindowDelegate {
                     "cpuPreparationAndSubmissionMs": ["median": durations[60], "p95": durations[114], "maximum": durations[119]],
                     "statistics": self.canvas.statistics])
                 try self.canvas.capturePNG(to: directory.appendingPathComponent("weight-stress-2x.png"), scale: 2, effectTimeOverride: spatialAnimationTickInterval)
+                // A warmed 3x replay includes the real calc VM and native bridge.
+                // These are offscreen preparation/submission timings, not phone FPS.
+                var warmDurations: [Double] = []
+                var stageTimes: [String: [Double]] = [:]
+                let stageNames = ["spatialPreparationMs", "spatialEvaluationMs", "fontVariationMs",
+                    "outlineFlattenMs", "outlinePreflightMs", "outlineEvictionMs", "outlineUploadMs"]
+                var maximumOutlines = 0
+                for index in 0..<360 {
+                    let began = ProcessInfo.processInfo.systemUptime
+                    self.canvas.renderNow(scaleOverride: 3, effectTimeOverride: (Double(index) + 0.01) * spatialAnimationTickInterval)
+                    let elapsed = (ProcessInfo.processInfo.systemUptime - began) * 1000
+                    if let error = self.canvas.lastError { throw GPUFailure(message: error) }
+                    let stats = self.canvas.statistics
+                    let text = stats["text"] as? [String: Any] ?? [:]
+                    maximumOutlines = max(maximumOutlines, text["outlineBytes"] as? Int ?? Int.max)
+                    if index >= 120 {
+                        warmDurations.append(elapsed)
+                        for name in stageNames { stageTimes[name, default: []].append(text[name] as? Double ?? -1) }
+                        stageTimes["strictVMEffectMs", default: []].append((stats["effects"] as? [String: Double])?["elapsed_ms"] ?? -1)
+                    }
+                }
+                func summary(_ values: [Double]) -> [String: Double] {
+                    let sorted = values.sorted()
+                    return ["mean": values.reduce(0, +) / Double(values.count), "median": sorted[sorted.count / 2],
+                        "p95": sorted[Int(Double(sorted.count - 1) * 0.95)], "maximum": sorted.last!]
+                }
+                self.tests.append(["name": "weight_gradient_warmed_3x_profile", "passed": self.frameCount == frameCalls
+                    && self.spatialStatistics["errors"] == 0 && maximumOutlines <= 4 * 1_048_576,
+                    "warmupFrames": 120, "measuredFrames": warmDurations.count,
+                    "cpuPreparationAndSubmissionMs": summary(warmDurations),
+                    "stagesMs": stageTimes.mapValues(summary), "maximumOutlineBytes": maximumOutlines,
+                    "statistics": self.canvas.statistics])
+                try self.canvas.capturePNG(to: directory.appendingPathComponent("weight-stress-3x.png"), scale: 3,
+                    effectTimeOverride: spatialAnimationTickInterval)
             } catch { self.tests.append(["name": "weight_gradient_stress_integration", "passed": false, "error": error.localizedDescription]) }
             self.exportEvidence("weight-stress")
             self.window.setContentSize(NSSize(width: 760, height: 680))
