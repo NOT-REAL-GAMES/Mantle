@@ -43,6 +43,10 @@ struct Compiler<'s> {
     utf16_corrections: Vec<(usize, usize)>,
     script_completion: C,
 }
+enum Arguments {
+    Fixed(Vec<u16>),
+    Dynamic(u16),
+}
 #[derive(Clone)]
 enum Place {
     Name(String),
@@ -1647,6 +1651,96 @@ impl Compiler<'_> {
         self.leave_lexicals(f, entered, class.span)?;
         Ok(dst)
     }
+    fn arguments(
+        &mut self,
+        f: &mut FunctionBuilder,
+        arguments: &[Argument<'_>],
+        span: Span,
+    ) -> R<Arguments> {
+        if !arguments
+            .iter()
+            .any(|arg| matches!(arg, Argument::SpreadElement(_)))
+        {
+            let mut registers = Vec::with_capacity(arguments.len());
+            for argument in arguments {
+                let expression = argument
+                    .as_expression()
+                    .ok_or_else(|| self.err(argument.span(), "unsupported argument"))?;
+                registers.push(self.expr(f, expression)?);
+            }
+            return Ok(Arguments::Fixed(registers));
+        }
+
+        // The callee and receiver were already captured by the caller. The
+        // private list stays rooted in this authored frame, preserving direct
+        // eval's environment and each argument's left-to-right evaluation.
+        let list = self.reg(f, span)?;
+        self.emit(f, I::ArgumentsNew { dst: list }, span)?;
+        let cleanup = self.emit(f, I::PushFinally { target: 0 }, span)?;
+        f.handlers += 1;
+        for argument in arguments {
+            let argument_span = argument.span();
+            if let Argument::SpreadElement(spread) = argument {
+                let iterable = self.expr(f, &spread.argument)?;
+                let iterator = self.reg(f, argument_span)?;
+                self.emit(
+                    f,
+                    I::GetIterator {
+                        dst: iterator,
+                        value: iterable,
+                    },
+                    argument_span,
+                )?;
+                let start = f.function.code.len();
+                let available = self.reg(f, argument_span)?;
+                self.emit(
+                    f,
+                    I::IteratorStep {
+                        dst: available,
+                        iterator,
+                    },
+                    argument_span,
+                )?;
+                let end = self.emit(
+                    f,
+                    I::JumpIfFalse {
+                        condition: available,
+                        target: 0,
+                    },
+                    argument_span,
+                )?;
+                let value = self.reg(f, argument_span)?;
+                self.emit(
+                    f,
+                    I::IteratorValue {
+                        dst: value,
+                        iterator,
+                    },
+                    argument_span,
+                )?;
+                self.emit(f, I::ArgumentsAppend { list, value }, argument_span)?;
+                self.emit(f, I::Jump { target: start }, argument_span)?;
+                Self::patch(f, end, f.function.code.len());
+            } else {
+                let expression = argument
+                    .as_expression()
+                    .ok_or_else(|| self.err(argument_span, "unsupported argument"))?;
+                let value = self.expr(f, expression)?;
+                self.emit(f, I::ArgumentsAppend { list, value }, argument_span)?;
+            }
+        }
+        self.emit(f, I::PopFinally, span)?;
+        f.handlers -= 1;
+        let normal = self.emit(f, I::Jump { target: 0 }, span)?;
+        Self::patch(f, cleanup, f.function.code.len());
+        // This trampoline only releases private storage. Argument-list spread
+        // never performs IteratorClose, including next/done/value failures.
+        // EndFinally restores the original exception and its source location.
+        self.emit(f, I::ArgumentsDrop { list }, span)?;
+        self.emit(f, I::EndFinally, span)?;
+        Self::patch(f, normal, f.function.code.len());
+        Ok(Arguments::Dynamic(list))
+    }
     fn array_expression(&mut self, f: &mut FunctionBuilder, array: &ArrayExpression<'_>) -> R<u16> {
         let span = array.span;
         if !array
@@ -2028,48 +2122,43 @@ impl Compiler<'_> {
                 } else {
                     self.callee(f, &v.callee)?
                 };
-                let mut args = vec![];
-                for arg in &v.arguments {
-                    args.push(self.expr(
-                        f,
-                        arg.as_expression().ok_or_else(|| {
-                            self.err(arg.span(), "argument spread is unsupported")
-                        })?,
-                    )?);
-                }
+                let arguments = self.arguments(f, &v.arguments, span)?;
                 let dst = self.reg(f, span)?;
-                if is_super {
-                    self.emit(f, I::SuperCall { dst, callee, args }, span)?;
-                } else if matches!(v.callee.get_inner_expression(), Expression::Identifier(id) if id.name.as_str() == "eval")
-                {
-                    self.emit(f, I::DirectEval { dst, callee, args }, span)?;
-                } else {
-                    self.emit(
-                        f,
-                        I::Call {
-                            dst,
-                            callee,
-                            this,
-                            args,
-                        },
-                        span,
-                    )?;
-                }
+                let direct_eval = matches!(v.callee.get_inner_expression(), Expression::Identifier(id) if id.name.as_str() == "eval");
+                let instruction = match arguments {
+                    Arguments::Fixed(args) if is_super => I::SuperCall { dst, callee, args },
+                    Arguments::Fixed(args) if direct_eval => I::DirectEval { dst, callee, args },
+                    Arguments::Fixed(args) => I::Call {
+                        dst,
+                        callee,
+                        this,
+                        args,
+                    },
+                    Arguments::Dynamic(list) if is_super => {
+                        I::SuperCallArguments { dst, callee, list }
+                    }
+                    Arguments::Dynamic(list) if direct_eval => {
+                        I::DirectEvalArguments { dst, callee, list }
+                    }
+                    Arguments::Dynamic(list) => I::CallArguments {
+                        dst,
+                        callee,
+                        this,
+                        list,
+                    },
+                };
+                self.emit(f, instruction, span)?;
                 Ok(dst)
             }
             Expression::NewExpression(v) => {
                 let callee = self.expr(f, &v.callee)?;
-                let mut args = vec![];
-                for arg in &v.arguments {
-                    args.push(self.expr(
-                        f,
-                        arg.as_expression().ok_or_else(|| {
-                            self.err(arg.span(), "constructor spread is unsupported")
-                        })?,
-                    )?);
-                }
+                let arguments = self.arguments(f, &v.arguments, span)?;
                 let dst = self.reg(f, span)?;
-                self.emit(f, I::Construct { dst, callee, args }, span)?;
+                let instruction = match arguments {
+                    Arguments::Fixed(args) => I::Construct { dst, callee, args },
+                    Arguments::Dynamic(list) => I::ConstructArguments { dst, callee, list },
+                };
+                self.emit(f, instruction, span)?;
                 Ok(dst)
             }
             Expression::RegExpLiteral(v) => {

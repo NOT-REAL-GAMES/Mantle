@@ -373,10 +373,8 @@ impl JsRuntime {
         &mut self,
         values: Vec<Option<JsValue>>,
     ) -> Result<JsValue, JsError> {
-        // Ordinary object properties are currently a vector. Account for its
-        // insertion scans before building a potentially large snapshot array.
-        let length = values.len() as u64;
-        self.charge(length.saturating_mul(length.saturating_sub(1)) / 2)?;
+        // The fresh Array builder admits storage and charges its linear scans
+        // and index creation. It does not search prior properties on insertion.
         self.array(values)
     }
     pub(super) fn content_own_keys(

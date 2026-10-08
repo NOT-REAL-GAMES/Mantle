@@ -203,8 +203,8 @@ fn retained_spread_values_cannot_bypass_accounted_heap_limit() {
 fn unrelated_spread_consumers_remain_explicitly_unsupported() {
     for source in [
         "var x={...{a:1}};",
-        "function f(){}f(...[1]);",
-        "function F(){}new F(...[1]);",
+        "function f(...items){}",
+        "function f(){}f?.(...[1]);",
     ] {
         let diagnostic = compile(
             "fixture:other-spread.js",

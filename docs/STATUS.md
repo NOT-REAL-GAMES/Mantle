@@ -3,6 +3,144 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Spread arguments, invocation storage and clock costs
+
+The JavaScript frontend now supports spread arguments in calls, constructors,
+direct eval and explicit super calls. It captures the callee/receiver before
+argument effects, exhausts each spread in order, and checks callability or
+constructibility afterward. Spread failures skip later arguments without
+IteratorClose. Direct eval retains the caller environment and strictness; bound
+construction preserves argument order and new.target. Implicit derived
+constructors forward their original internal argument list without acquiring an
+Array or Arguments iterator.
+
+Verified compatibility instructions use private GC-traced argument lists with
+checked capacity growth, copied-payload accounting, single consumption and
+same-frame exceptional cleanup. Bound chains combine admitted storage once and
+use a bounded iterative walk. Fresh Arguments and Array properties are populated
+linearly; sparse arrays reserve only present-property storage. Object.keys and
+related snapshots no longer pay an obsolete quadratic construction charge. The
+initial 6,000-argument regression exposed that stale charge; its original failed
+log is retained. Production limits, authored Rustscript behavior and upstream
+sources remain unchanged.
+
+The initial native run also exposed five prior-pass URI active-time regressions
+and a Debug HTML5test timeout. Newly admitted synchronous argument buffers now
+release their exact live charge and collection debt at instruction return,
+including fault paths. A per-buffer ledger promotes only the buffer retained by
+constructor forwarding; it cannot release an unrelated private list. Ordinary
+unbound dispatch avoids bound-chain setup, and URI decoding uses four stack bytes
+for each UTF-8 sequence. Limits and GC thresholds are unchanged. The six targeted
+URI CLI variants pass before and after; their approximately 0.74–0.82-second
+job timings show no consistent speedup, so they did not establish native recovery.
+The second full native run fixed those five URI regressions and the Debug timeout,
+but exposed six different prior-pass URI time-limit failures; both full attempts
+remain preserved.
+
+The final Apple-only optimization skips a thread-CPU read at an instruction
+boundary only when a checked raw-uptime upper bound, with a one-microsecond
+early-sampling margin, proves both deadlines are still distant. It recomputes the
+remaining job budget after external worker CPU, samples precisely near a deadline
+and at every return, and keeps all other platforms on the existing path.
+Suspension is not charged. This relies on pinned Rust 1.99's Apple CLOCK_UPTIME_RAW
+implementation and needs re-auditing when that backend changes. Gate boundary,
+fallback, sleep, active expiry, quantum, microtask and separate-job checks pass.
+The same six URI CLI variants now use **416,721–460,691 microseconds**, versus
+**743,693–822,640** before the clock change, with identical instructions, charged
+units, sources and outcomes. These single-run focused measurements do not
+establish a universal speedup.
+
+This does not establish universal preallocation admission: existing fixed-array
+literal temporaries and generic property-vector mutation remain broader gaps.
+Native invocation startup and descriptor construction remain instruction-atomic;
+the four-millisecond scheduling target is cooperative, not a hard bound on every
+native operation.
+
+Portable verification passes **888 Rust tests and 1,152 Node checks**, formatting,
+Clippy, WASM build/target Clippy and the standalone native probe. Two existing
+ignored Rust checks are excluded; Node has zero skips. The new Node file contains
+77 differential checks and seven fixed ES2025 assertions. The initial installed
+Node 18 reference disagrees on six spread-eval cases and implicit constructor
+forwarding; those observations are retained and are still printed diagnostically.
+Pinned edition-16 algorithms and unchanged Test262 cases establish the required
+results. [V8's published bug-5690 fix](https://chromium.googlesource.com/v8/v8/+/0aeec0ba5ff5211bd2ec0d57e31527a819ec6f0d) independently identifies the spread-eval
+reference defect. No guest source was altered to avoid the disagreement, and no
+runtime behavior was changed to match it. The standalone probe does not establish
+page-WASM execution.
+
+The unchanged focused selection completes **256 variants: 130 pass and 126
+unsupported**, preserving its two baseline passes and adding 128. All eight eval
+variants pass. The unsupported variants retain their object-spread (114) or
+generator (12) prerequisites; no variants were removed. There are no focused
+fail, resource, timeout, internal, verification or protocol outcomes.
+
+All 256 original IDs, source hashes, categories and raw reasons agree with the
+completed native report.
+
+The final **macOS Release, offscreen GPU** run completes **80,410/80,410** variants:
+**33,499 pass / 8,635 fail / 38,080 unsupported / 72 harness / 124 resource**, with
+**zero timeout, internal, verification or protocol errors**. All **33,346 previous
+passes are retained**. There are **144 unsupported-to-pass and 9 resource-to-pass**
+transitions, giving **153 additional passes**, **80,255 unchanged outcomes** and
+no new resource failures. Two newly reached TypedArray-constructor failures report
+missing ArrayBuffer and remain failures. ES2025 parity remains incomplete; the
+remaining 124 resource outcomes are blockers, not low conformance scores.
+
+The first two complete native attempts are preserved: **33,491/8,635/38,080/72/132**
+and **33,487/8,635/38,080/72/136** (pass/fail/unsupported/harness/resource).
+All eleven distinct prior-pass URI regressions across those attempts now pass at
+**1,042,783–1,208,469 microseconds** of maximum job active time, under the unchanged
+two-second limit. These are native results, separately from the faster CLI
+measurements above. There were no quota, source, harness, scope-policy or
+verdict-policy changes between attempts.
+
+All nine native suite checks pass, covering live progress, filtering, pagination
+and GPU readback; the completed capture was inspected. Streaming validation
+confirms ordered IDs, original hashes, package identity, negative metadata,
+count conservation and complete EOF. It does not independently prove semantics.
+The full run reports **177,519,221 microseconds active work**, **4,048,699 bytes
+peak VM heap**, **2,771,357 bytes peak native source buffers**, **11,957,935 bytes
+retained UI diagnostics** and a **90,122,587-byte** disk report. Source buffers
+return to zero. The generic null/undefined property exception still appears in
+**356 other failing variants**; this is a diagnostic-text count, not a single
+cause. The screenshot's escape, unescape and toGMTString families were already
+fixed in `a644c07`; legitimate TypeErrors remain observable.
+
+All five Apple builds pass: CLI macOS and Xcode macOS/iOS Debug and Release,
+serially with one compiler job and existing caches. Both macOS configurations
+pass **194 ordinary assertions plus native button dispatch and 15 live HTML5test
+checks**. Debug/Release HTML5test maximum job active time is **1,655,028 / 262,912
+microseconds**, with **193 collections** each. Their GC active time is
+**1,001,335 / 110,502 microseconds**; peak VM heap is **8,846,953 / 8,847,615 bytes**.
+Apple-build, browser-runtime, physical-device, page-WASM and worldwide-distribution
+gates remain separate. Existing Xcode project and scheme files retain their
+saved hashes.
+
+The connected iPhone still requires its passcode. The final Release build
+installed successfully without launch; **current physical execution remains
+pending**. No simulator or new manual-touch acceptance is claimed.
+
+Release logical bundles, including the compressed suite and license, are
+**19,043,649 bytes CLI / 21,898,400 bytes Xcode macOS / 21,764,951 bytes iPhone**
+(**18.16 / 20.88 / 20.76 MiB**), all below 64 MiB. All eight offscreen performance
+targets pass. Median launch-to-first-submission is **201.36 ms** (previous committed
+205.71), range **188.18–1,397.10 ms**, retaining the long sample. Blank/counter
+post-idle footprint is **35.19 / 40.66 MiB** (previous 35.16 / 40.44); idle CPU is
+**0.141% / 0.086%** of one core over 30 seconds (previous 0.070% / 0.063%). GPU
+submissions remain **2/3**, VM frame calls **1/3**, textures **12,443,201 / 13,491,777
+bytes** and buffers **832 / 66,112 bytes**, excluding swapchain bytes. These
+measurements do not establish visible presentation or iPhone performance.
+
+Evidence is under `artifacts/test262-es2025/call-spread/`: both earlier attempts
+(`apple/`, `apple-final/`) and their source patches are retained separately from
+`apple-verified/`, `focused-verified/` and the final clock comparison/audits.
+Portable checks, exact report comparisons, GPU captures, measurements and review
+notes are preserved. The final source patch and temporary-index replay proof
+exclude the three existing Xcode edits. Object spread is the next planned
+consumer; Iterator helpers, destructuring, async/generators, collections, typed
+arrays and broader host behavior remain outstanding. The following section
+records the prior committed checkpoint and its then-current blockers.
+
 ## Array.from, array spread and execution costs
 
 The compatibility VM now implements `Array.from` for iterable and array-like

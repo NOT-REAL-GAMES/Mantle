@@ -1,0 +1,626 @@
+//! Private argument List storage. It is neither an Array nor a guest iterable.
+//! Transfers finish before the VM's next instruction/GC safepoint.
+use super::*;
+
+#[derive(Clone, Debug)]
+pub(super) struct ArgumentList {
+    values: Vec<JsValue>,
+    payload_bytes: usize,
+    consumed: bool,
+}
+
+/// Admission owned by a synchronous native instruction, not by the GC heap.
+/// A pointer identifies promotion of this exact Vec into a forwarding frame.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct ScratchAdmission {
+    buffer: usize,
+    bytes: usize,
+}
+
+impl ArgumentList {
+    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+        for value in &self.values {
+            if let JsValue::Object(id) = value {
+                pending.push(*id);
+            }
+        }
+    }
+    pub(super) fn heap_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.values.capacity() * std::mem::size_of::<JsValue>()
+            + self.payload_bytes
+    }
+}
+
+fn overflow() -> JsError {
+    JsError::Resource("argument storage size exhausted".into())
+}
+fn next_capacity(capacity: usize) -> Result<usize, JsError> {
+    capacity
+        .checked_mul(2)
+        .map(|next| next.max(4))
+        .ok_or_else(overflow)
+}
+type FlattenedArguments = (JsValue, JsValue, Vec<JsValue>, Option<JsValue>);
+
+fn invalid() -> JsError {
+    JsError::Verification("invalid or consumed private argument List".into())
+}
+fn payload(value: &JsValue) -> usize {
+    value_bytes(value).saturating_sub(std::mem::size_of::<JsValue>())
+}
+
+impl JsRuntime {
+    fn begin_argument_scratch(&mut self, bytes: usize) -> Result<Option<usize>, JsError> {
+        if bytes == 0 {
+            return Ok(None);
+        }
+        self.stats
+            .owned_heap_bytes
+            .checked_add(bytes)
+            .ok_or_else(overflow)?;
+        self.bytes_since_collection
+            .checked_add(bytes)
+            .ok_or_else(overflow)?;
+        let length = self.argument_scratch.len();
+        let capacity = self.argument_scratch.capacity();
+        if length == capacity {
+            let next = next_capacity(capacity)?;
+            let unit = std::mem::size_of::<ScratchAdmission>();
+            let metadata = next.checked_mul(unit).ok_or_else(overflow)?;
+            if let Err(error) = self.charge_bytes(metadata) {
+                self.release_argument_scratch_bytes(metadata)?;
+                return Err(error);
+            }
+            if self
+                .argument_scratch
+                .try_reserve_exact(next - length)
+                .is_err()
+            {
+                self.release_argument_scratch_bytes(metadata)?;
+                return Err(overflow());
+            }
+            let extra = if self.argument_scratch.capacity() > next {
+                self.charge_bytes(
+                    (self.argument_scratch.capacity() - next)
+                        .checked_mul(unit)
+                        .ok_or_else(overflow)?,
+                )
+            } else {
+                Ok(())
+            };
+            self.stats.owned_heap_bytes = self
+                .stats
+                .owned_heap_bytes
+                .checked_sub(capacity * unit)
+                .ok_or_else(|| {
+                    JsError::Internal("argument scratch metadata accounting underflow".into())
+                })?;
+            extra?;
+        }
+        // Record before admission: even a failed charge is part of the amount
+        // charge_bytes added, and must be released on the fatal unwind path.
+        self.stats
+            .owned_heap_bytes
+            .checked_add(bytes)
+            .ok_or_else(overflow)?;
+        self.bytes_since_collection
+            .checked_add(bytes)
+            .ok_or_else(overflow)?;
+        self.argument_scratch
+            .push(ScratchAdmission { buffer: 0, bytes });
+        self.charge_bytes(bytes)?;
+        Ok(Some(length))
+    }
+    fn extend_argument_scratch(
+        &mut self,
+        token: Option<usize>,
+        bytes: usize,
+    ) -> Result<(), JsError> {
+        if bytes == 0 {
+            return Ok(());
+        }
+        self.stats
+            .owned_heap_bytes
+            .checked_add(bytes)
+            .ok_or_else(overflow)?;
+        self.bytes_since_collection
+            .checked_add(bytes)
+            .ok_or_else(overflow)?;
+        let entry = token
+            .and_then(|token| self.argument_scratch.get_mut(token))
+            .ok_or_else(|| JsError::Internal("missing argument scratch admission".into()))?;
+        entry.bytes = entry.bytes.checked_add(bytes).ok_or_else(overflow)?;
+        self.charge_bytes(bytes)
+    }
+    fn attach_argument_scratch(&mut self, token: Option<usize>, values: &[JsValue]) {
+        if let Some(token) = token {
+            self.argument_scratch[token].buffer = values.as_ptr() as usize;
+        }
+    }
+    pub(super) fn promote_argument_scratch(
+        &mut self,
+        values: &Vec<JsValue>,
+    ) -> Result<(), JsError> {
+        let pointer = values.as_ptr() as usize;
+        let Some(token) = self
+            .argument_scratch
+            .iter()
+            .rposition(|entry| entry.bytes != 0 && entry.buffer == pointer)
+        else {
+            // An incoming List moved from a private heap state or an earlier
+            // forwarding frame already owns its admission. Never release it.
+            return Ok(());
+        };
+        let retained = values.iter().try_fold(
+            values
+                .capacity()
+                .checked_mul(std::mem::size_of::<JsValue>())
+                .ok_or_else(overflow)?,
+            |bytes, value| bytes.checked_add(payload(value)).ok_or_else(overflow),
+        )?;
+        self.charge_category(values.len() as u64, ChargeKind::Arguments)?;
+        let previous = self.argument_scratch[token].bytes;
+        if retained >= previous {
+            // A merged bound Vec also contains moved supplied values whose
+            // original scratch admission is released separately below.
+            self.extend_argument_scratch(Some(token), retained - previous)?;
+        } else {
+            self.release_argument_scratch_bytes(previous - retained)?;
+        }
+        self.argument_scratch[token].bytes = 0;
+        self.argument_scratch[token].buffer = 0;
+        Ok(())
+    }
+    fn release_argument_scratch_bytes(&mut self, bytes: usize) -> Result<(), JsError> {
+        let owned = self
+            .stats
+            .owned_heap_bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| {
+                JsError::Internal("argument scratch ownership accounting underflow".into())
+            })?;
+        let debt = self
+            .bytes_since_collection
+            .checked_sub(bytes)
+            .ok_or_else(|| {
+                JsError::Internal("argument scratch collection accounting underflow".into())
+            })?;
+        self.stats.owned_heap_bytes = owned;
+        self.bytes_since_collection = debt;
+        Ok(())
+    }
+    pub(super) fn release_argument_scratch(&mut self) -> Result<(), JsError> {
+        if self.argument_scratch.is_empty() {
+            return Ok(());
+        }
+        let bytes = self
+            .argument_scratch
+            .iter()
+            .try_fold(0usize, |bytes, entry| {
+                bytes.checked_add(entry.bytes).ok_or_else(overflow)
+            })?;
+        self.release_argument_scratch_bytes(bytes)?;
+        self.argument_scratch.clear();
+        Ok(())
+    }
+    fn argument_list(&self, value: &JsValue) -> Result<&ArgumentList, JsError> {
+        let JsValue::Object(id) = value else {
+            return Err(invalid());
+        };
+        let object = self.get_object(*id).map_err(|_| invalid())?;
+        let ObjectKind::ArgumentList(state) = &object.kind else {
+            return Err(invalid());
+        };
+        if state.consumed {
+            return Err(invalid());
+        }
+        Ok(state)
+    }
+    fn argument_list_mut(&mut self, value: &JsValue) -> Result<&mut ArgumentList, JsError> {
+        let JsValue::Object(id) = value else {
+            return Err(invalid());
+        };
+        let object = self.get_object_mut(*id).map_err(|_| invalid())?;
+        let ObjectKind::ArgumentList(state) = &mut object.kind else {
+            return Err(invalid());
+        };
+        if state.consumed {
+            return Err(invalid());
+        }
+        Ok(state)
+    }
+    pub(super) fn arguments_new(&mut self) -> Result<JsValue, JsError> {
+        self.object(
+            ObjectKind::ArgumentList(Box::new(ArgumentList {
+                values: Vec::new(),
+                payload_bytes: 0,
+                consumed: false,
+            })),
+            None,
+        )
+    }
+    pub(super) fn arguments_append(
+        &mut self,
+        list: &JsValue,
+        value: JsValue,
+    ) -> Result<(), JsError> {
+        let state = self.argument_list(list)?;
+        let length = state.values.len();
+        let capacity = state.values.capacity();
+        let new_payload = state
+            .payload_bytes
+            .checked_add(payload(&value))
+            .ok_or_else(overflow)?;
+        length.checked_add(1).ok_or_else(overflow)?;
+        self.charge_category(1, ChargeKind::Arguments)?;
+        self.charge_bytes(payload(&value))?;
+        if length == capacity {
+            let next = next_capacity(capacity)?;
+            let bytes = next
+                .checked_mul(std::mem::size_of::<JsValue>())
+                .ok_or_else(overflow)?;
+            // During reallocation both old and replacement buffers can exist.
+            self.charge_bytes(bytes)?;
+            self.charge_category(length as u64, ChargeKind::Arguments)?;
+            let state = self.argument_list_mut(list)?;
+            state
+                .values
+                .try_reserve_exact(next - length)
+                .map_err(|_| overflow())?;
+            let actual = state.values.capacity();
+            if actual > next {
+                self.charge_bytes(
+                    (actual - next)
+                        .checked_mul(std::mem::size_of::<JsValue>())
+                        .ok_or_else(overflow)?,
+                )?;
+            }
+            self.stats.owned_heap_bytes = self
+                .stats
+                .owned_heap_bytes
+                .saturating_sub(capacity * std::mem::size_of::<JsValue>());
+        }
+        let state = self.argument_list_mut(list)?;
+        state.values.push(value);
+        state.payload_bytes = new_payload;
+        Ok(())
+    }
+    pub(super) fn arguments_take(&mut self, list: &JsValue) -> Result<Vec<JsValue>, JsError> {
+        let state = self.argument_list_mut(list)?;
+        state.consumed = true;
+        state.payload_bytes = 0;
+        // Do not subtract the transferred allocation here: it remains live in
+        // invocation startup until installed into a callee's accounted roots.
+        Ok(std::mem::take(&mut state.values))
+    }
+    pub(super) fn arguments_drop(&mut self, list: &JsValue) -> Result<(), JsError> {
+        let state = self.argument_list(list)?;
+        let released = state.heap_bytes() - std::mem::size_of::<ArgumentList>();
+        let values = self.arguments_take(list)?;
+        drop(values);
+        self.stats.owned_heap_bytes = self.stats.owned_heap_bytes.saturating_sub(released);
+        Ok(())
+    }
+    pub(super) fn fixed_arguments(&mut self, registers: &[u16]) -> Result<Vec<JsValue>, JsError> {
+        let values = &self.frames.last().expect("frame").registers;
+        let bytes = registers.iter().try_fold(
+            registers
+                .len()
+                .checked_mul(std::mem::size_of::<JsValue>())
+                .ok_or_else(overflow)?,
+            |bytes, register| {
+                bytes
+                    .checked_add(payload(&values[usize::from(*register)]))
+                    .ok_or_else(overflow)
+            },
+        )?;
+        let scratch = self.begin_argument_scratch(bytes)?;
+        self.charge_category(registers.len() as u64, ChargeKind::Arguments)?;
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(registers.len())
+            .map_err(|_| overflow())?;
+        if result.capacity() > registers.len() {
+            self.extend_argument_scratch(
+                scratch,
+                (result.capacity() - registers.len()) * std::mem::size_of::<JsValue>(),
+            )?;
+        }
+        for register in registers {
+            result.push(self.reg(*register));
+        }
+        self.attach_argument_scratch(scratch, &result);
+        Ok(result)
+    }
+    pub(super) fn copy_arguments(&mut self, values: &[JsValue]) -> Result<Vec<JsValue>, JsError> {
+        let bytes = values.iter().try_fold(0usize, |bytes, value| {
+            bytes.checked_add(value_bytes(value)).ok_or_else(overflow)
+        })?;
+        let scratch = self.begin_argument_scratch(bytes)?;
+        self.charge_category(values.len() as u64, ChargeKind::Arguments)?;
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(values.len())
+            .map_err(|_| overflow())?;
+        if result.capacity() > values.len() {
+            self.extend_argument_scratch(
+                scratch,
+                (result.capacity() - values.len()) * std::mem::size_of::<JsValue>(),
+            )?;
+        }
+        result.extend_from_slice(values);
+        self.attach_argument_scratch(scratch, &result);
+        Ok(result)
+    }
+    pub(super) fn fresh_arguments_properties(
+        &mut self,
+        id: u64,
+        values: &[JsValue],
+    ) -> Result<(), JsError> {
+        let capacity = values.len().checked_add(3).ok_or_else(overflow)?;
+        let inline = std::mem::size_of::<Property>().max(96 + std::mem::size_of::<JsValue>());
+        let mut bytes = capacity.checked_mul(inline).ok_or_else(overflow)?;
+        for value in values {
+            bytes = bytes.checked_add(payload(value)).ok_or_else(overflow)?;
+        }
+        self.charge_bytes(bytes)?;
+        // Index creation is linear; the few following named descriptor writes
+        // each scan this fresh vector once, and are admitted here as well.
+        self.charge_category(values.len() as u64 * 8 + 1, ChargeKind::Arguments)?;
+        let mut properties = Vec::new();
+        properties
+            .try_reserve_exact(capacity)
+            .map_err(|_| overflow())?;
+        if properties.capacity() > capacity {
+            self.charge_bytes((properties.capacity() - capacity) * inline)?;
+        }
+        for (index, value) in values.iter().enumerate() {
+            properties.push(Property {
+                key: self.fresh_index_key(index)?,
+                value: value.clone(),
+                getter: None,
+                setter: None,
+                accessor: false,
+                writable: true,
+                enumerable: true,
+                configurable: true,
+            });
+        }
+        let object = self.get_object_mut(id)?;
+        if !object.properties.is_empty() || !matches!(object.kind, ObjectKind::Arguments { .. }) {
+            return Err(JsError::Verification(
+                "Arguments startup requires a fresh object".into(),
+            ));
+        }
+        object.properties = properties;
+        Ok(())
+    }
+    fn fresh_index_key(&mut self, mut index: usize) -> Result<Key, JsError> {
+        let mut units = [0u16; 20];
+        let mut start = units.len();
+        loop {
+            start -= 1;
+            units[start] = 48 + (index % 10) as u16;
+            index /= 10;
+            if index == 0 {
+                break;
+            }
+        }
+        let count = units.len() - start;
+        self.charge_category(count as u64, ChargeKind::Arguments)?;
+        self.charge_bytes(count * 2)?;
+        let mut text = Vec::new();
+        text.try_reserve_exact(count).map_err(|_| overflow())?;
+        if text.capacity() > count {
+            self.charge_bytes((text.capacity() - count) * 2)?;
+        }
+        text.extend_from_slice(&units[start..]);
+        Ok(Key::String(text))
+    }
+    pub(super) fn fresh_array_values(
+        &mut self,
+        items: impl ExactSizeIterator<Item = Option<JsValue>>,
+    ) -> Result<JsValue, JsError> {
+        let present = items.len();
+        self.fresh_array_properties(items, present)
+    }
+    pub(super) fn fresh_array_properties(
+        &mut self,
+        items: impl ExactSizeIterator<Item = Option<JsValue>>,
+        present: usize,
+    ) -> Result<JsValue, JsError> {
+        let length = items.len();
+        let array_length = u32::try_from(length).map_err(|_| overflow())?;
+        let capacity = present.checked_add(1).ok_or_else(overflow)?;
+        let inline = std::mem::size_of::<Property>().max(96 + std::mem::size_of::<JsValue>());
+        let bytes = capacity.checked_mul(inline).ok_or_else(overflow)?;
+        self.charge_category(length as u64 + 1, ChargeKind::Arguments)?;
+        self.charge_bytes(bytes)?;
+        let mut properties = Vec::new();
+        properties
+            .try_reserve_exact(capacity)
+            .map_err(|_| overflow())?;
+        if properties.capacity() > capacity {
+            self.charge_bytes((properties.capacity() - capacity) * inline)?;
+        }
+        let array = self.object(ObjectKind::Array(array_length), Some(self.array_prototype))?;
+        let JsValue::Object(id) = array else {
+            unreachable!()
+        };
+        properties.push(
+            self.get_object_mut(id)?
+                .properties
+                .pop()
+                .expect("fresh array length"),
+        );
+        for (index, item) in items.enumerate() {
+            if let Some(value) = item {
+                if properties.len() == capacity {
+                    return Err(JsError::Verification(
+                        "fresh Array present count mismatch".into(),
+                    ));
+                }
+                self.charge_bytes(payload(&value))?;
+                properties.push(Property {
+                    key: self.fresh_index_key(index)?,
+                    value,
+                    getter: None,
+                    setter: None,
+                    accessor: false,
+                    writable: true,
+                    enumerable: true,
+                    configurable: true,
+                });
+            }
+        }
+        self.get_object_mut(id)?.properties = properties;
+        Ok(array)
+    }
+    pub(super) fn direct_eval_arguments(
+        &mut self,
+        callee: JsValue,
+        args: Vec<JsValue>,
+        dst: u16,
+        host: &mut impl JsHost,
+    ) -> Result<(), Fault> {
+        let direct = if let JsValue::Object(id) = &callee {
+            matches!(&self.get_object(*id)?.kind, ObjectKind::Builtin(name) if name == "eval")
+        } else {
+            false
+        };
+        if direct {
+            if let Some(JsValue::String(source)) = args.first() {
+                let caller = self.frames.last().expect("frame");
+                let inherited_strict = self.programs[caller.program as usize].functions
+                    [caller.function as usize]
+                    .strict;
+                self.charge(source.len() as u64)?;
+                let result = host.compile_eval(source, "<eval>", inherited_strict);
+                let program = self.finish_host(host, result)?;
+                let id = self.add_program(program)?;
+                let function = self.programs[id as usize].entry;
+                let frame = self.frames.last().expect("frame");
+                let env = frame.environment;
+                let variable = frame.variable_environment;
+                let this = frame.this.clone();
+                self.push_frame(
+                    id,
+                    function,
+                    env,
+                    this,
+                    Vec::new(),
+                    Some(dst),
+                    None,
+                    FrameKind::Eval { variable },
+                )?;
+            } else {
+                self.put(dst, args.first().cloned().unwrap_or(JsValue::Undefined))?;
+            }
+        } else {
+            match self.invoke(callee, JsValue::Undefined, args, Some(dst), false, host)? {
+                InvocationResult::Value(value) => self.put(dst, value)?,
+                InvocationResult::Frame => {}
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn flatten_bound_arguments(
+        &mut self,
+        mut callee: JsValue,
+        mut this: JsValue,
+        args: Vec<JsValue>,
+        mut new_target: Option<JsValue>,
+    ) -> Result<FlattenedArguments, Fault> {
+        let mut chain = [0u64; 128];
+        let mut count = 0usize;
+        let mut length = args.len();
+        let mut copied_payload = 0usize;
+        while let JsValue::Object(id) = &callee {
+            let id = *id;
+            let prefix_length = match &self.get_object(id)?.kind {
+                ObjectKind::Bound { args, .. } => args.len(),
+                _ => break,
+            };
+            if count == chain.len() {
+                return Err(JsError::Resource("bound function chain limit exceeded".into()).into());
+            }
+            self.charge_category(prefix_length as u64 + 1, ChargeKind::Arguments)?;
+            length = length.checked_add(prefix_length).ok_or_else(overflow)?;
+            let ObjectKind::Bound {
+                target,
+                this: bound_this,
+                args: prefix,
+            } = &self.get_object(id)?.kind
+            else {
+                unreachable!()
+            };
+            for value in prefix {
+                copied_payload = copied_payload
+                    .checked_add(payload(value))
+                    .ok_or_else(overflow)?;
+            }
+            let target_bytes = payload(target)
+                .checked_mul(if new_target.as_ref() == Some(&JsValue::Object(id)) {
+                    2
+                } else {
+                    1
+                })
+                .ok_or_else(overflow)?;
+            let this_bytes = if new_target.is_none() {
+                payload(bound_this)
+            } else {
+                0
+            };
+            self.charge_bytes(target_bytes.checked_add(this_bytes).ok_or_else(overflow)?)?;
+            let ObjectKind::Bound {
+                target,
+                this: bound_this,
+                ..
+            } = &self.get_object(id)?.kind
+            else {
+                unreachable!()
+            };
+            let target = target.clone();
+            if new_target.is_none() {
+                this = bound_this.clone();
+            }
+            if new_target.as_ref() == Some(&JsValue::Object(id)) {
+                new_target = Some(target.clone());
+            }
+            chain[count] = id;
+            count += 1;
+            callee = target;
+        }
+        if count == 0 {
+            return Ok((callee, this, args, new_target));
+        }
+        let bytes = length
+            .checked_mul(std::mem::size_of::<JsValue>())
+            .and_then(|bytes| bytes.checked_add(copied_payload))
+            .ok_or_else(overflow)?;
+        let scratch = self.begin_argument_scratch(bytes)?;
+        self.charge_category(length as u64 + count as u64, ChargeKind::Arguments)?;
+        let mut combined = Vec::new();
+        combined.try_reserve_exact(length).map_err(|_| overflow())?;
+        if combined.capacity() > length {
+            self.extend_argument_scratch(
+                scratch,
+                (combined.capacity() - length) * std::mem::size_of::<JsValue>(),
+            )?;
+        }
+        for id in chain[..count].iter().rev() {
+            let ObjectKind::Bound { args, .. } = &self.get_object(*id)?.kind else {
+                unreachable!()
+            };
+            combined.extend_from_slice(args);
+        }
+        combined.extend(args);
+        self.attach_argument_scratch(scratch, &combined);
+        Ok((callee, this, combined, new_target))
+    }
+}
+
+#[cfg(test)]
+#[path = "arguments_list_tests.rs"]
+mod tests;

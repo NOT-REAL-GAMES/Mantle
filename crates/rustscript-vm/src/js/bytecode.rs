@@ -326,6 +326,37 @@ pub enum JsInstruction {
         callee: u16,
         args: Vec<u16>,
     },
+    ArgumentsNew {
+        dst: u16,
+    },
+    ArgumentsAppend {
+        list: u16,
+        value: u16,
+    },
+    ArgumentsDrop {
+        list: u16,
+    },
+    CallArguments {
+        dst: u16,
+        callee: u16,
+        this: u16,
+        list: u16,
+    },
+    ConstructArguments {
+        dst: u16,
+        callee: u16,
+        list: u16,
+    },
+    DirectEvalArguments {
+        dst: u16,
+        callee: u16,
+        list: u16,
+    },
+    SuperCallArguments {
+        dst: u16,
+        callee: u16,
+        list: u16,
+    },
     Return {
         value: u16,
     },
@@ -491,6 +522,22 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 | JsInstruction::ToString { dst, value: src } => registers.extend([*dst, *src]),
                 JsInstruction::GetIteratorFromMethod { dst, value, method } => {
                     registers.extend([*dst, *value, *method]);
+                }
+                JsInstruction::ArgumentsNew { dst } => registers.push(*dst),
+                JsInstruction::ArgumentsAppend { list, value } => registers.extend([*list, *value]),
+                JsInstruction::ArgumentsDrop { list } => registers.push(*list),
+                JsInstruction::CallArguments {
+                    dst,
+                    callee,
+                    this,
+                    list,
+                } => {
+                    registers.extend([*dst, *callee, *this, *list]);
+                }
+                JsInstruction::ConstructArguments { dst, callee, list }
+                | JsInstruction::DirectEvalArguments { dst, callee, list }
+                | JsInstruction::SuperCallArguments { dst, callee, list } => {
+                    registers.extend([*dst, *callee, *list]);
                 }
                 JsInstruction::DeleteName { dst, .. } => {
                     if function.strict {

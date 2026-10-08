@@ -74,7 +74,7 @@ unchanged from commit `4b6f655486fd909c5d70e785656b3f142249ed20`.
 The frontend supports the audited classic-script constructs: function/var
 hoisting, closures, constructors, `this`, arrays, object properties and accessors,
 loops, switch, exceptions and finally cleanup, regular-expression literals,
-non-strict direct eval and Function construction. Supported dynamic compilation follows the same bounded frontend.
+direct eval and Function construction. Supported dynamic compilation follows the same bounded frontend.
 Untagged template literals preserve cooked escapes and UTF-16 code units. Each
 substitution is converted immediately with a string hint through resumable VM
 frames, independently of the mutable global `String` function. Tagged templates
@@ -177,9 +177,25 @@ capability metadata and data definitions on native objects remain explicit
 unsupported paths.
 
 Array literal spread (`[...items]`) consumes the same iterator protocol, in
-source order, with sparse elisions preserved. Global Iterator and its helpers,
-destructuring, call/new/super spread, object spread, async iteration, typed-array
-iteration and the Array unscopables descriptor remain incomplete.
+source order, with sparse elisions preserved. Calls, construction and explicit
+`super()` calls also accept spread arguments. The callee and receiver, or super
+constructor, are captured before argument evaluation; each spread is exhausted
+before the next argument runs. Callability and constructibility are checked
+after argument effects. Argument-list spread does not close iterators when
+acquisition or stepping fails, and later arguments are skipped. Invocation uses
+the captured function without consulting mutable `call`, `apply`, `Array` or
+`push` helpers.
+
+`eval(...items)` preserves direct eval's caller environment, `this` and inherited
+strictness; all arguments are evaluated even though eval consumes only the first.
+Shadowed eval remains an ordinary call, while property and comma-expression eval
+remain indirect. Bound calls retain their receiver and argument-prefix order;
+construction and `super()` retain the appropriate `new.target`. Implicit derived
+constructors forward their original internal argument list without acquiring an
+Array or Arguments iterator. This differs observably from an authored
+`super(...arguments)` call. Global Iterator and its helpers, destructuring, object
+spread, async iteration, typed-array iteration and the Array unscopables
+descriptor remain incomplete.
 
 JavaScript strings preserve UTF-16 code units, including lone surrogates. The
 current UTF-8 DOM boundary rejects lone-surrogate keys/text explicitly instead of
@@ -272,8 +288,18 @@ in STATUS.md. The global compatibility profile is 10 million units per job,
 2 seconds of active work per job and 16 MiB retained VM heap, with no URL-specific
 overrides. The runtime's absolute configurable heap ceiling remains 32 MiB.
 The active-job and 4 ms conditions share one clock sample between VM instructions,
-with a final active-time check when returning to the host. Yields retain the job
-budget, including its microtasks. Regexes, native DOM
+with a final active-time check when returning to the host. On 64-bit macOS and iOS,
+a checked raw-uptime bound can skip a CPU-clock read only when elapsed uptime plus
+a one-microsecond early-sampling margin is strictly below both deadlines. The
+remaining job budget is recomputed at every boundary, including after external
+compiler work. Near a deadline, on a clock anomaly, without a CPU mark, and on
+other platforms, the VM uses its existing precise CPU or elapsed-wall fallback.
+Every return still samples elapsed time. The gate changes neither limits nor
+fallback accounting; suspension remains excluded when the CPU clock is used.
+This optimization relies on pinned Rust 1.99's Apple `Instant` using
+`CLOCK_UPTIME_RAW`; toolchain or clock-backend changes require rechecking that
+premise. Yields retain the job
+budget, including its microtasks. Native invocation startup, regexes, native DOM
 operations and compilation currently run synchronously within an instruction;
 they can exceed one slice before control returns. Resumable expensive builtins
 are still required for a strict 4 ms maximum. Regex scratch state is separately
@@ -284,6 +310,25 @@ budget. Shared immutable UTF-16 buffers avoid argument and regex-input copies;
 heap accounting conservatively counts a shared payload for each live reference.
 Substring searches use metered linear KMP with accounted temporary prefix storage,
 and regex backreferences charge each compared UTF-16 unit.
+
+Spread arguments accumulate in private, GC-traced lists. Backing growth and
+combined bound-argument storage are admitted before allocation, with capacity and
+retained payloads included in accounting. Invocation consumes each list once;
+guest exceptions during argument evaluation release its storage without calling
+iterator cleanup. Synchronous argument buffers retain their live/peak charge
+during invocation and release it, including collection debt, at instruction
+return. Constructor forwarding promotes only the matching retained buffer;
+private-list transfers cannot release unrelated temporary storage. Ordinary
+unbound calls bypass bound-chain setup. Bound chains are traversed iteratively
+with a 128-link safety limit. Fresh Arguments and Array data properties are
+populated linearly, and sparse arrays retain property storage only for present
+elements. Direct Array
+construction consumes its argument list without an intermediate optional-value
+vector. The existing fixed array-literal instruction still creates such a
+temporary before population; this is not a universal allocation-before-admission
+guarantee. Native startup remains instruction-atomic, so one operation may exceed
+4 ms; it uses the same production resource limits. URI decoding uses four stack
+bytes per escaped UTF-8 sequence and preserves strict sequence validation.
 
 Native DOM/source/callback accounting is separately bounded and reported.
 DOM operations charge measured node visits and byte work. Bytecode, names and
@@ -304,19 +349,20 @@ fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
 The supported language is incomplete: class fields/private members/static blocks,
 async/generator functions,
-for-await-of, destructuring (including for-of heads), call/new/super and object
-spread, optional chaining,
+for-await-of, destructuring (including for-of heads), object spread, optional chaining,
 and explicit resource-management declarations (`using`/`await using`)
 are explicit compilation errors. Anonymous function name inference and restricted
 function `caller`/`arguments` reflection remain incomplete. Two constructor/super
 edge regressions use normative expectations corroborated by JavaScriptCore and
 Test262 because the development Mac's Node 18.16.1 disagrees: a super-property
 reference retains its base before RHS effects, and `finally { super(); }` can
-initialize a derived constructor after `return;`. The remaining supported cases
-are compared directly against Node, except two iterator-state checks that use
+initialize a derived constructor after `return;`. Two iterator-state checks use
 ES2025's CreateArrayIterator/GeneratorStart/GeneratorValidate requirements:
 reentrant next throws and an escaping length-getter error completes the iterator.
-Node 18.16.1 retains older behavior for those cases. Unsupported
+Seven spread checks also use fixed normative expectations: six direct-eval cases
+and implicit derived-constructor argument forwarding. Node's observations remain
+diagnostic evidence rather than the oracle for those cases; the remaining checks
+in those regression suites compare directly against Node. Unsupported
 regular-expression syntax is also explicit. Strict eval has isolated bindings and inherits caller strictness; non-string and
 shadowed eval calls retain their normal behavior.
 Full ES2025 conformance is not claimed; historical ES5 parity is also incomplete. Invalid syntax, exhausted resources
