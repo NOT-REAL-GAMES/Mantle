@@ -272,6 +272,36 @@ output strings and retained values consume the unchanged production budgets.
 Resource termination remains uncatchable, and native final string assembly remains
 an instruction-atomic operation.
 
+`Array.of` constructs an admitted custom result with the argument count, defines
+own data elements, then strictly sets length; a nonconstructor receiver selects
+the intrinsic Array. `at`, `copyWithin`, `fill` and the four find methods use live
+reads after length/index normalization. Find callbacks visit holes; copyWithin
+uses HasProperty and strict Set/Delete in overlap order. An opaque native target
+without exact presence semantics reports unsupported at the required Has step.
+
+`toReversed`, `toSorted`, `toSpliced` and `with` create intrinsic arrays without
+species lookup and materialize holes as own undefined elements. toSpliced skips
+deleted indices; with skips its replaced index. Sorting collects values before
+comparisons, preserves stability and completes left ToString before converting
+the right operand. `flat` and `flatMap` use species, skip absent properties and
+flatten actual arrays, ignoring Symbol.isConcatSpreadable. Their iterative,
+GC-traced stack and sorting buffers have one frame owner through normal return,
+exceptions, fatal termination and cancellation; no Rust recursion is used for
+flattening. flatMap maps only the outer present elements.
+
+Array.prototype.toLocaleString dynamically invokes each non-nullish element's
+locale method and converts its result, preserving UTF-16 and callback order.
+Object.prototype.toLocaleString invokes the receiver's current toString method
+without boxing the receiver or coercing its result. Mantle implements the
+ECMA-262 non-Intl algorithms: Array elements receive no locales/options arguments,
+and separators are commas. This does not establish ECMA-402 localization or Date
+locale formatting. Array.prototype[Symbol.unscopables] has the standard null
+prototype and sixteen data flags; the reserved name `with` is excluded.
+This does not complete all Array conformance: `Array.fromAsync`, Proxy-backed
+operations, cross-realm behavior and `with` name resolution remain unsupported.
+Large ordinary-array setup and typed-array construction can still exhaust the
+unchanged active-time budget; no bulk-operation speed guarantee is established.
+
 `map`, `filter`, `slice`, `splice` and `concat` use resumable `ArraySpeciesCreate`.
 They read the receiver's constructor and `Symbol.species` in specification order,
 construct admitted guest/custom results with the prescribed length argument, and
@@ -459,7 +489,7 @@ construction and `super()` retain the appropriate `new.target`. Implicit derived
 constructors forward their original internal argument list without acquiring an
 Array or Arguments iterator. This differs observably from an authored
 `super(...arguments)` call. Global Iterator and its helpers, destructuring, object
-rest, async iteration and the Array unscopables descriptor remain incomplete.
+rest, async iteration and `with` name resolution remain incomplete.
 Number typed-array iteration uses internal view length and current bounds,
 including when Array iterator methods are borrowed; abrupt completion closes
 that iterator permanently.

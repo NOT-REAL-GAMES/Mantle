@@ -393,10 +393,16 @@ impl JsRuntime {
         Ok(self.argument_list(list)?.values.len())
     }
     pub(super) fn arguments_value(&self, list: &JsValue, index: usize) -> Result<JsValue, JsError> {
+        self.arguments_value_ref(list, index).cloned()
+    }
+    pub(super) fn arguments_value_ref(
+        &self,
+        list: &JsValue,
+        index: usize,
+    ) -> Result<&JsValue, JsError> {
         self.argument_list(list)?
             .values
             .get(index)
-            .cloned()
             .ok_or_else(invalid)
     }
     pub(super) fn arguments_take(&mut self, list: &JsValue) -> Result<Vec<JsValue>, JsError> {

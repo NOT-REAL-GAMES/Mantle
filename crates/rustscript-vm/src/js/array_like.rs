@@ -40,9 +40,9 @@ fn relative(number: f64, length: f64) -> f64 {
 // Registers 0..2 are object, intrinsic arguments Array, private operation.
 // Constants: 3 undefined, 4 "length", 5 zero, 6 one, 7 maximum safe length.
 // 8 is snapshotted length, 9 argument count; 45 is the private operation name.
-struct Code(Vec<I>);
+pub(super) struct Code(pub(super) Vec<I>);
 impl Code {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut c = Self(Vec::new());
         for (dst, name) in ["object", "argumentsList", "intrinsic"].iter().enumerate() {
             c.emit(I::GetName {
@@ -58,15 +58,15 @@ impl Code {
         c.get(9, 1, 4);
         c
     }
-    fn emit(&mut self, instruction: I) -> usize {
+    pub(super) fn emit(&mut self, instruction: I) -> usize {
         let i = self.0.len();
         self.0.push(instruction);
         i
     }
-    fn at(&self) -> usize {
+    pub(super) fn at(&self) -> usize {
         self.0.len()
     }
-    fn patch(&mut self, at: usize, target: usize) {
+    pub(super) fn patch(&mut self, at: usize, target: usize) {
         match &mut self.0[at] {
             I::Jump { target: t }
             | I::JumpIfFalse { target: t, .. }
@@ -74,26 +74,26 @@ impl Code {
             _ => unreachable!("array-like helper branch"),
         }
     }
-    fn constant(&mut self, dst: u16, value: C) {
+    pub(super) fn constant(&mut self, dst: u16, value: C) {
         self.emit(I::Constant { dst, value });
     }
-    fn mov(&mut self, dst: u16, src: u16) {
+    pub(super) fn mov(&mut self, dst: u16, src: u16) {
         self.emit(I::Move { dst, src });
     }
-    fn get(&mut self, dst: u16, object: u16, key: u16) {
+    pub(super) fn get(&mut self, dst: u16, object: u16, key: u16) {
         self.emit(I::GetProperty { dst, object, key });
     }
-    fn set(&mut self, object: u16, key: u16, value: u16) {
+    pub(super) fn set(&mut self, object: u16, key: u16, value: u16) {
         self.emit(I::SetProperty { object, key, value });
     }
-    fn delete(&mut self, object: u16, key: u16) {
+    pub(super) fn delete(&mut self, object: u16, key: u16) {
         self.emit(I::DeleteProperty {
             dst: 44,
             object,
             key,
         });
     }
-    fn binary(&mut self, dst: u16, op: B, left: u16, right: u16) {
+    pub(super) fn binary(&mut self, dst: u16, op: B, left: u16, right: u16) {
         self.emit(I::Binary {
             dst,
             op,
@@ -101,7 +101,7 @@ impl Code {
             right,
         });
     }
-    fn call(&mut self, dst: u16, callee: u16, this: u16, args: &[u16]) {
+    pub(super) fn call(&mut self, dst: u16, callee: u16, this: u16, args: &[u16]) {
         self.emit(I::Call {
             dst,
             callee,
@@ -109,13 +109,13 @@ impl Code {
             args: args.into(),
         });
     }
-    fn native(&mut self, dst: u16, name: &str, args: &[u16]) {
+    pub(super) fn native(&mut self, dst: u16, name: &str, args: &[u16]) {
         self.constant(45, C::String(key(name).into()));
         let mut inputs = vec![45];
         inputs.extend_from_slice(args);
         self.call(dst, 2, 3, &inputs);
     }
-    fn arg(&mut self, dst: u16, index: u32) {
+    pub(super) fn arg(&mut self, dst: u16, index: u32) {
         // The internal Array retains only present actual arguments. A missing
         // argument is undefined even if Array.prototype has an indexed getter.
         self.constant(43, C::Number(f64::from(index)));
@@ -127,46 +127,46 @@ impl Code {
         self.mov(dst, 3);
         self.patch(done, self.at());
     }
-    fn number(&mut self, dst: u16, value: u16) {
+    pub(super) fn number(&mut self, dst: u16, value: u16) {
         self.emit(I::Unary {
             dst,
             op: JsUnaryOp::Plus,
             value,
         });
     }
-    fn length(&mut self) {
+    pub(super) fn length(&mut self) {
         self.get(8, 0, 4);
         self.number(8, 8);
         self.native(8, "length", &[8]);
     }
-    fn ret(&mut self, value: u16) {
+    pub(super) fn ret(&mut self, value: u16) {
         self.emit(I::Return { value });
     }
-    fn jump(&mut self) -> usize {
+    pub(super) fn jump(&mut self) -> usize {
         self.emit(I::Jump { target: 0 })
     }
-    fn unless(&mut self, condition: u16) -> usize {
+    pub(super) fn unless(&mut self, condition: u16) -> usize {
         self.emit(I::JumpIfFalse {
             condition,
             target: 0,
         })
     }
-    fn loop_if_less(&mut self, index: u16, length: u16) -> (usize, usize) {
+    pub(super) fn loop_if_less(&mut self, index: u16, length: u16) -> (usize, usize) {
         let start = self.at();
         self.binary(42, B::Less, index, length);
         let done = self.unless(42);
         (start, done)
     }
-    fn back(&mut self, start: usize) {
+    pub(super) fn back(&mut self, start: usize) {
         self.emit(I::Jump { target: start });
     }
-    fn increment(&mut self, index: u16) {
+    pub(super) fn increment(&mut self, index: u16) {
         self.binary(index, B::Add, index, 6);
     }
-    fn decrement(&mut self, index: u16) {
+    pub(super) fn decrement(&mut self, index: u16) {
         self.binary(index, B::Subtract, index, 6);
     }
-    fn define(&mut self, target: u16, index: u16, value: u16) {
+    pub(super) fn define(&mut self, target: u16, index: u16, value: u16) {
         self.native(44, "define", &[target, index, value]);
     }
     fn move_property(&mut self, source: u16, target: u16) {
@@ -188,6 +188,18 @@ impl Code {
 }
 
 impl JsRuntime {
+    pub(super) fn array_like_function(&mut self) -> Result<JsValue, JsError> {
+        if self.array_like_intrinsic == 0 {
+            let JsValue::Object(id) = self.builtin("[[arrayLike]]")? else {
+                return Err(JsError::Internal(
+                    "array-like intrinsic is not a function".into(),
+                ));
+            };
+            self.array_like_intrinsic = id;
+        }
+        Ok(JsValue::Object(self.array_like_intrinsic))
+    }
+
     pub(super) fn call_array_like(
         &mut self,
         name: &str,
@@ -211,22 +223,11 @@ impl JsRuntime {
         };
         let helper = self.array_like_helper(name)?;
         let arguments = self.fresh_array_values(args.into_iter().map(Some))?;
-        if self.array_like_intrinsic == 0 {
-            let JsValue::Object(id) = self.builtin("[[arrayLike]]")? else {
-                return Err(
-                    JsError::Internal("array-like intrinsic is not a function".into()).into(),
-                );
-            };
-            self.array_like_intrinsic = id;
-        }
+        let intrinsic = self.array_like_function()?;
         self.invoke(
             helper,
             JsValue::Undefined,
-            vec![
-                object,
-                arguments,
-                JsValue::Object(self.array_like_intrinsic),
-            ],
+            vec![object, arguments, intrinsic],
             destination,
             false,
             host,

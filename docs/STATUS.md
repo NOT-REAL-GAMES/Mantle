@@ -3,6 +3,127 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Compact interpreter: generic Array completion
+
+The shared VM now implements Array.of, at, copyWithin, fill, the four find
+methods, toLocaleString, toReversed, toSorted, toSpliced, with, flat and flatMap.
+Observable coercion, property access and callbacks use verified yielding frames;
+stable sorting and iterative flattening have bounded, traced scratch storage
+released on normal, exceptional, fatal and cancelled completion. The shared sort
+comparator completes left ToString before converting the right operand.
+Object.prototype.toLocaleString supplies the non-Intl prerequisite, and the
+standard sixteen Array unscopables flags are installed. Dependencies, the single
+VM architecture and production quotas are unchanged. Proxy, Array.fromAsync,
+cross-realm behavior, Date locale formatting and `with` syntax remain limitations;
+this is not full Array or ES2025 conformance. See [JAVASCRIPT.md](JAVASCRIPT.md).
+
+Portable verification passes **1,386 Rust tests and 2,990 Node checks**, formatting,
+workspace/all-target Clippy, WASM build/Clippy and the standalone native probe
+(42, three native calls). Two existing Rust ignores remain; Node has zero skips.
+The VM suite has 313 tests, including 25 new operation/resource tests; the frontend
+adds 22 group/resource tests. All 163 local Mantle cases pass under both Node
+18.16.1 and 24.19.0 reference wrappers. Node 24 agrees on 162; one intentionally
+checks ECMA-262's non-Intl zero-argument locale invocation, differing from Node's
+ECMA-402 behavior. Node 18 additionally lacks APIs used by 38 cases. No Mantle
+assertions are skipped. Earlier oracle mistakes and a test statistics-access
+compile error remain preserved, with corrections preceding candidate validation.
+These probes do not establish the preserved page-WASM native-import gate.
+
+The frozen selection has **12 groups, 6,329 unchanged sources and 12,312 variants**.
+Baseline projection from `40f99f6` is **9,072 pass / 807 fail / 2,431 unsupported /
+2 resource**. The focused CLI run records **9,625 pass / 244 fail / 2,431 unsupported /
+8 resource / 4 parent timeouts**. Its **557 fail-to-pass gains** comprise 413
+behavior/abrupt-completion assertions, 106 builtin metadata checks, 30 actual
+nonconstructor probes and eight unscopables metadata checks. All 66 historical
+absent-method TypeError passes remain explicitly qualified: their negative
+assertions alone do not trace the intended rejection. Eight typed-array locale
+gains unblock existing behavior through Array locale setup, and eight resize
+callback gains allow caught resize errors; neither establishes new resize support.
+
+**Four previous passes hit the CLI parent wall deadline**, without retained VM
+evidence. Their independent native counterparts pass, but the original failed
+CLI retention checks remain. All 12,308 focused VM outcomes agree with native
+categories and reasons. The 64 remaining Array failures comprise 62 requiring
+missing Proxy and two reaching existing Function.prototype.toString source
+retention limits through Array.at conversion. The source audit found no new
+Array algorithm defect in those failures; unsupported checks remain nonpasses.
+
+The full macOS Release run completes **80,410/80,410** with **39,874 pass /
+6,144 fail / 34,249 unsupported / 72 harness / 71 resource**. All **39,299 prior
+native passes remain**, with **575 fail-to-pass gains**. Raw passes are **49.59%**,
+not a conformance or project-completion percentage. The 18 gains beyond the
+focused selection are ten genuine Object locale controls and **eight incidental
+inherited-Date metadata/type passes**: Date.prototype still lacks its own locale
+method. All 65 earlier resource identities remain, plus six new setup resource
+outcomes. No native timeout, internal, verification or protocol errors occur.
+
+Those six newly reached resources stop at **typed-array construction after a
+10,000-element Array.fill**, before the intended detached copyWithin assertion.
+They formerly failed calling the absent fill method. The counters and source
+locations do not establish fill as the dominant cost. Read-only inspection found
+repeated linear property scans in both stages; a checked numeric-slot lookup
+with complete fallback is a candidate for measurement in a subsequent checkpoint.
+The unchanged two-second active limit is retained, and these remain optimization
+blockers rather than passes. See `generic-fill-cost-review.md` in the evidence.
+
+The offscreen Metal full run takes **135.224 seconds wall / 120.781 seconds active
+test work**. Peak accounted VM heap is **4,629,688 bytes**; source buffers peak at
+**2,771,357 bytes** and return to zero. UI diagnostics retain **11,299,187 bytes**,
+the report occupies **87,776,882 bytes**, and final process footprint is
+**135,939,128 bytes**. All ten native runner/UI assertions pass, including filtering,
+pagination, GPU readback and activity ownership. The completed GPU capture was
+inspected. Newly reached test work prevents an equal-work speed comparison;
+offscreen execution does not prove physical Mac input or visible presentation.
+
+All five serial Apple builds pass: CLI macOS plus Xcode macOS/iOS Debug and
+Release. Each macOS configuration passes **199 fixture assertions plus native
+button dispatch**. Release HTML5test passes **15/15**, scores **17/588**, and records
+**315,419 microseconds** maximum job time. **macOS Debug HTML5test remains blocked**
+by the unchanged two-second limit at `base.js:757:15`, recording **2,000,145
+microseconds** maximum job time. Its 13 failed/blocked assertions, including GPU
+capture, remain recorded.
+The successful Release score capture was inspected independently.
+
+The physical iPhone passes **113 fixture assertions and 15 HTML5test checks in
+both Debug and Release**, including expansion, filtering, navigation and reload.
+Maximum HTML5test job time is **1,938,451 microseconds Debug / 264,600 microseconds
+Release**; Debug remains marginal with 61.5 ms headroom. Its full Release run
+completes **80,410/80,410** in **106.501 seconds active test work**, with identical
+per-case categories and reasons to macOS and all 39,299 prior passes retained.
+The six active-time resource cases have different instruction/fuel counters at
+termination; those differences are preserved, not normalized away. Peak VM heap
+is **4,629,688 bytes**, source buffers return to zero, retained UI diagnostics are
+**11,299,185 bytes**, and the report is **87,775,069 bytes**. All nine physical
+runner/UI assertions pass. Fresh run identities and binary provenance identify
+the installed candidate. Debug/Release HTML5test score and completed Test262 GPU
+captures were inspected. Release remains installed. Automated device actions do
+not replace manual touch-quality approval; no simulator was started.
+
+Logical installed Release sizes including Test262 are **18.9207 MiB CLI /
+21.7048 MiB macOS Xcode / 21.5569 MiB iOS**, below **64 MiB**. Corpus and license
+remain **7,897,161 bytes (7.5313 MiB)**, **34.70% of macOS / 34.94% of iOS**.
+All eight offscreen performance targets pass. Ten fresh processes record
+**185.983 ms median launch to first GPU submission** (188.540 ms to ready), versus
+182.956 ms previously, with range **176.206–1,394.904 ms**. The slow sample is
+retained. Blank/demo footprint after idle is **36,864,984 / 42,615,768 bytes**,
+versus 37,028,824 / 42,386,368 previously. Valid 30-second idle CPU is **0.06985% /
+0.07586%** of one core. VM frame calls remain **1 / 3**, GPU submissions **2 / 3**,
+owned textures **12,443,201 / 13,491,777 bytes** and buffers **832 / 66,112 bytes**,
+excluding swapchain storage. These are uncontrolled macOS offscreen observations
+with caches retained, not physical iPhone refresh measurements.
+
+Evidence is in `artifacts/test262-es2025/array-completion/`, including source
+selection, exact initial/final oracle records, failed preflight and replay proofs,
+focused/full source audits and original timeout/resource envelopes. Production
+and verification inputs remained frozen through candidate validation. Existing
+Xcode-generated edits stay separate. Aggregate verification exits **1**, retaining
+the macOS Debug HTML5test failure and all **four prior-pass CLI timeout
+regressions**; independent successful native checks do not waive either gate.
+The reproducible patch is `artifacts/test262-es2025/array-completion/source.patch`,
+with exact replay metadata in `source-reproduction.json` against `40f99f6`.
+ES2025 parity, browser-runtime feasibility, manual touch quality and worldwide
+iOS distribution remain unresolved.
+
 ## Compact interpreter: remaining Reflect operations and shared descriptors
 
 All thirteen ES2025 Reflect entry points now have implementations for the VM's

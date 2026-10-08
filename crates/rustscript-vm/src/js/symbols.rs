@@ -92,6 +92,42 @@ impl JsRuntime {
         Ok(())
     }
 
+    /// ES2025 Array.prototype [ @@unscopables ]. This exists independently of whether
+    /// this frontend admits `with` statements that consume its names.
+    pub(super) fn initialize_array_unscopables(&mut self) -> Result<(), JsError> {
+        let value = self.object(ObjectKind::Ordinary, None)?;
+        let JsValue::Object(id) = value else {
+            unreachable!()
+        };
+        for name in [
+            "at",
+            "copyWithin",
+            "entries",
+            "fill",
+            "find",
+            "findIndex",
+            "findLast",
+            "findLastIndex",
+            "flat",
+            "flatMap",
+            "includes",
+            "keys",
+            "toReversed",
+            "toSorted",
+            "toSpliced",
+            "values",
+        ] {
+            self.own_set(id, pkey(name), JsValue::Boolean(true))?;
+        }
+        self.symbol_intrinsic_property(
+            self.array_prototype,
+            Key::Symbol(JsWellKnownSymbol::Unscopables.symbol()),
+            value,
+            false,
+            true,
+        )
+    }
+
     fn symbol_intrinsic_property(
         &mut self,
         object: u64,

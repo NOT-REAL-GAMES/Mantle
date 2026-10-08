@@ -1,0 +1,1354 @@
+{
+  "format": "mantle-array-completion-local-v1",
+  "reference": "ECMA-262 edition16; Node18 and Node24 controls; explicit non-Intl difference",
+  "cases": [
+    {
+      "group": "metadata",
+      "name": "of own descriptors and identity",
+      "source": "var result=(function(){var f=Array.of,d=Object.getOwnPropertyDescriptor(Array,'of'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='of' && f.length===0 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='of' && !n.writable && !n.enumerable && n.configurable && l.value===0 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.of"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "of is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.of,[]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.of"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "at own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.at,d=Object.getOwnPropertyDescriptor(Array.prototype,'at'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='at' && f.length===1 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='at' && !n.writable && !n.enumerable && n.configurable && l.value===1 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.at"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "at is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.at,[]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.at"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "copyWithin own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.copyWithin,d=Object.getOwnPropertyDescriptor(Array.prototype,'copyWithin'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='copyWithin' && f.length===2 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='copyWithin' && !n.writable && !n.enumerable && n.configurable && l.value===2 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "copyWithin is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.copyWithin,[]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "fill own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.fill,d=Object.getOwnPropertyDescriptor(Array.prototype,'fill'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='fill' && f.length===1 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='fill' && !n.writable && !n.enumerable && n.configurable && l.value===1 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "fill is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.fill,[]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "find own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.find,d=Object.getOwnPropertyDescriptor(Array.prototype,'find'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='find' && f.length===1 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='find' && !n.writable && !n.enumerable && n.configurable && l.value===1 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.find"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "find is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.find,[function(){return false;}]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.find"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "findIndex own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.findIndex,d=Object.getOwnPropertyDescriptor(Array.prototype,'findIndex'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='findIndex' && f.length===1 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='findIndex' && !n.writable && !n.enumerable && n.configurable && l.value===1 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "findIndex is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.findIndex,[function(){return false;}]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "findLast own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.findLast,d=Object.getOwnPropertyDescriptor(Array.prototype,'findLast'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='findLast' && f.length===1 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='findLast' && !n.writable && !n.enumerable && n.configurable && l.value===1 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "findLast is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.findLast,[function(){return false;}]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "findLastIndex own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.findLastIndex,d=Object.getOwnPropertyDescriptor(Array.prototype,'findLastIndex'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='findLastIndex' && f.length===1 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='findLastIndex' && !n.writable && !n.enumerable && n.configurable && l.value===1 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "findLastIndex is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.findLastIndex,[function(){return false;}]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "toLocaleString own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.toLocaleString,d=Object.getOwnPropertyDescriptor(Array.prototype,'toLocaleString'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='toLocaleString' && f.length===0 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='toLocaleString' && !n.writable && !n.enumerable && n.configurable && l.value===0 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "toLocaleString is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.toLocaleString,[]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "toReversed own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.toReversed,d=Object.getOwnPropertyDescriptor(Array.prototype,'toReversed'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='toReversed' && f.length===0 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='toReversed' && !n.writable && !n.enumerable && n.configurable && l.value===0 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.toReversed"
+      ],
+      "modern": true
+    },
+    {
+      "group": "metadata",
+      "name": "toReversed is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.toReversed,[]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.toReversed"
+      ],
+      "modern": true
+    },
+    {
+      "group": "metadata",
+      "name": "toSorted own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.toSorted,d=Object.getOwnPropertyDescriptor(Array.prototype,'toSorted'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='toSorted' && f.length===1 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='toSorted' && !n.writable && !n.enumerable && n.configurable && l.value===1 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.toSorted"
+      ],
+      "modern": true
+    },
+    {
+      "group": "metadata",
+      "name": "toSorted is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.toSorted,[]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.toSorted"
+      ],
+      "modern": true
+    },
+    {
+      "group": "metadata",
+      "name": "toSpliced own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.toSpliced,d=Object.getOwnPropertyDescriptor(Array.prototype,'toSpliced'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='toSpliced' && f.length===2 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='toSpliced' && !n.writable && !n.enumerable && n.configurable && l.value===2 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.toSpliced"
+      ],
+      "modern": true
+    },
+    {
+      "group": "metadata",
+      "name": "toSpliced is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.toSpliced,[]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.toSpliced"
+      ],
+      "modern": true
+    },
+    {
+      "group": "metadata",
+      "name": "with own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.with,d=Object.getOwnPropertyDescriptor(Array.prototype,'with'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='with' && f.length===2 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='with' && !n.writable && !n.enumerable && n.configurable && l.value===2 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.with"
+      ],
+      "modern": true
+    },
+    {
+      "group": "metadata",
+      "name": "with is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.with,[]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.with"
+      ],
+      "modern": true
+    },
+    {
+      "group": "metadata",
+      "name": "flat own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.flat,d=Object.getOwnPropertyDescriptor(Array.prototype,'flat'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='flat' && f.length===0 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='flat' && !n.writable && !n.enumerable && n.configurable && l.value===0 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "flat is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.flat,[]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "flatMap own descriptors and identity",
+      "source": "var result=(function(){var f=Array.prototype.flatMap,d=Object.getOwnPropertyDescriptor(Array.prototype,'flatMap'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='flatMap' && f.length===1 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='flatMap' && !n.writable && !n.enumerable && n.configurable && l.value===1 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Array.prototype.flatMap"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "flatMap is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Array.prototype.flatMap,[function(){return false;}]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Array.prototype.flatMap"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "objectLocale own descriptors and identity",
+      "source": "var result=(function(){var f=Object.prototype.toLocaleString,d=Object.getOwnPropertyDescriptor(Object.prototype,'toLocaleString'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');return typeof f==='function' && f.name==='toLocaleString' && f.length===0 && d.value===f && d.writable && !d.enumerable && d.configurable && n.value==='toLocaleString' && !n.writable && !n.enumerable && n.configurable && l.value===0 && !l.writable && !l.enumerable && l.configurable && !Object.prototype.hasOwnProperty.call(f,'prototype');})();",
+      "guards": [
+        "Object.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "objectLocale is not a constructor",
+      "source": "var result=(function(){var hit=false;try{Reflect.construct(Object.prototype.toLocaleString,[]);}catch(e){hit=e instanceof TypeError;}return hit;})();",
+      "guards": [
+        "Object.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "at",
+      "name": "at rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.at.call(null);}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.at.call(undefined);}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.at"
+      ]
+    },
+    {
+      "group": "copyWithin",
+      "name": "copyWithin rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.copyWithin.call(null);}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.copyWithin.call(undefined);}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "fill rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.fill.call(null);}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.fill.call(undefined);}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "find",
+      "name": "find rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.find.call(null,function(){return false;});}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.find.call(undefined,function(){return false;});}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.find"
+      ]
+    },
+    {
+      "group": "findIndex",
+      "name": "findIndex rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.findIndex.call(null,function(){return false;});}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.findIndex.call(undefined,function(){return false;});}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "findLast",
+      "name": "findLast rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.findLast.call(null,function(){return false;});}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.findLast.call(undefined,function(){return false;});}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "findLastIndex",
+      "name": "findLastIndex rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.findLastIndex.call(null,function(){return false;});}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.findLastIndex.call(undefined,function(){return false;});}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "toLocaleString",
+      "name": "toLocaleString rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.toLocaleString.call(null);}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.toLocaleString.call(undefined);}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "toReversed",
+      "name": "toReversed rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.toReversed.call(null);}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.toReversed.call(undefined);}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.toReversed"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSorted",
+      "name": "toSorted rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.toSorted.call(null);}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.toSorted.call(undefined);}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.toSorted"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSpliced",
+      "name": "toSpliced rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.toSpliced.call(null);}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.toSpliced.call(undefined);}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.toSpliced"
+      ],
+      "modern": true
+    },
+    {
+      "group": "with",
+      "name": "with rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.with.call(null);}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.with.call(undefined);}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.with"
+      ],
+      "modern": true
+    },
+    {
+      "group": "flat",
+      "name": "flat rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.flat.call(null);}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.flat.call(undefined);}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "flatMap",
+      "name": "flatMap rejects nullish receiver",
+      "source": "var result=(function(){var n=0;try{Array.prototype.flatMap.call(null,function(){return false;});}catch(e){if(e instanceof TypeError)n++;}try{Array.prototype.flatMap.call(undefined,function(){return false;});}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Array.prototype.flatMap"
+      ]
+    },
+    {
+      "group": "of",
+      "name": "ordinary and empty Array.of",
+      "source": "var result=(function(){var x={},a=Array.of(7,x,undefined),b=Array.of();return Array.isArray(a)&&a.length===3&&a[0]===7&&a[1]===x&&a.hasOwnProperty('2')&&b.length===0;})();",
+      "guards": [
+        "Array.of"
+      ]
+    },
+    {
+      "group": "of",
+      "name": "custom constructor receives length once and strict final length set",
+      "source": "var result=(function(){var log='',obj={};Object.defineProperty(obj,'length',{set:function(n){log+='L'+n;}});function C(n){log+='C'+n+':'+arguments.length;return obj;}var a=Array.of.call(C,'a','b');return a===obj&&log==='C2:1L2'&&a[0]==='a'&&a[1]==='b';})();",
+      "guards": [
+        "Array.of"
+      ]
+    },
+    {
+      "group": "of",
+      "name": "empty custom constructor gets zero",
+      "source": "var result=(function(){var n=-1,argc=-1;function C(v){n=v;argc=arguments.length;}var a=Array.of.call(C);return a instanceof C&&n===0&&argc===1&&a.length===0;})();",
+      "guards": [
+        "Array.of"
+      ]
+    },
+    {
+      "group": "of",
+      "name": "nonconstructor receiver creates intrinsic Array",
+      "source": "var result=(function(){var a=Array.of.call(Math.max,3),b=Array.of.call(null,4);return Array.isArray(a)&&Array.isArray(b)&&a[0]===3&&b[0]===4;})();",
+      "guards": [
+        "Array.of"
+      ]
+    },
+    {
+      "group": "of",
+      "name": "elements define own data without inherited setters",
+      "source": "var result=(function(){var hits=0;function C(){}Object.defineProperty(C.prototype,'0',{set:function(){hits++;},configurable:true});var a=Array.of.call(C,5),d=Object.getOwnPropertyDescriptor(a,'0');return hits===0&&d.value===5&&d.writable&&d.enumerable&&d.configurable;})();",
+      "guards": [
+        "Array.of"
+      ]
+    },
+    {
+      "group": "of",
+      "name": "read-only length rejects only after element definitions",
+      "source": "var result=(function(){var o={};Object.defineProperty(o,'length',{value:0,writable:false});function C(){return o;}var bad=false;try{Array.of.call(C,9);}catch(e){bad=e instanceof TypeError;}return bad&&o[0]===9&&o.length===0;})();",
+      "guards": [
+        "Array.of"
+      ]
+    },
+    {
+      "group": "of",
+      "name": "constructor exception retains identity",
+      "source": "var result=(function(){var e={};function C(){throw e;}try{Array.of.call(C,1);}catch(v){return v===e;}return false;})();",
+      "guards": [
+        "Array.of"
+      ]
+    },
+    {
+      "group": "of",
+      "name": "nonextensible constructor result rejects actual own definition",
+      "source": "var result=(function(){var o=Object.preventExtensions({});function C(){return o;}try{Array.of.call(C,8);}catch(e){return e instanceof TypeError&&!('0'in o);}return false;})();",
+      "guards": [
+        "Array.of"
+      ]
+    },
+    {
+      "group": "of",
+      "name": "no species lookup",
+      "source": "var result=(function(){function C(){}Object.defineProperty(C,Symbol.species,{get:function(){throw 1;}});return Array.of.call(C,'x')[0]==='x';})();",
+      "guards": [
+        "Array.of"
+      ]
+    },
+    {
+      "group": "at",
+      "name": "relative integers infinities and default",
+      "source": "var result=(function(){var a=['a','b','c'];return a.at()==='a'&&a.at(NaN)==='a'&&a.at(-1)==='c'&&a.at(-1.9)==='c'&&a.at(Infinity)===undefined&&a.at(-Infinity)===undefined&&a.at(3)===undefined;})();",
+      "guards": [
+        "Array.prototype.at"
+      ]
+    },
+    {
+      "group": "at",
+      "name": "length conversion before index and live value read",
+      "source": "var result=(function(){var log='',o={get length(){log+='L';return {valueOf:function(){log+='N';return 2;}}},get 1(){log+='G';return 9;}};var i={valueOf:function(){log+='I';return -1;}};return Array.prototype.at.call(o,i)===9&&log==='LNIG';})();",
+      "guards": [
+        "Array.prototype.at"
+      ]
+    },
+    {
+      "group": "at",
+      "name": "out of bounds avoids indexed getter",
+      "source": "var result=(function(){var hits=0,o={length:0,get 0(){hits++;}};return Array.prototype.at.call(o,0)===undefined&&hits===0;})();",
+      "guards": [
+        "Array.prototype.at"
+      ]
+    },
+    {
+      "group": "at",
+      "name": "inherited index and max safe logical length",
+      "source": "var result=(function(){var p={'9007199254740990':'x'},o=Object.create(p);o.length=Infinity;return Array.prototype.at.call(o,-1)==='x';})();",
+      "guards": [
+        "Array.prototype.at"
+      ]
+    },
+    {
+      "group": "at",
+      "name": "string uses UTF16 code units",
+      "source": "var result=(function(){return Array.prototype.at.call('\\ud83d\\ude00',0).charCodeAt(0)===0xd83d&&Array.prototype.at.call('\\ud83d\\ude00',-1).charCodeAt(0)===0xde00;})();",
+      "guards": [
+        "Array.prototype.at"
+      ]
+    },
+    {
+      "group": "at",
+      "name": "index symbol fails after length",
+      "source": "var result=(function(){var hit=0,o={get length(){hit++;return 0;}};try{Array.prototype.at.call(o,Symbol());}catch(e){return hit===1&&e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.at"
+      ]
+    },
+    {
+      "group": "copyWithin",
+      "name": "overlap direction both ways",
+      "source": "var result=(function(){var a=[1,2,3,4,5],b=[1,2,3,4,5];return a.copyWithin(1,0,4)===a&&a.join()==='1,1,2,3,4'&&b.copyWithin(0,1,5)===b&&b.join()==='2,3,4,5,5';})();",
+      "guards": [
+        "Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "copyWithin",
+      "name": "holes delete destination and inherited indices copy",
+      "source": "var result=(function(){var a=[1,,3],p=Object.create(Array.prototype);p[1]=8;Object.setPrototypeOf(a,p);a.copyWithin(0,1,2);var b=[1,,3];b.copyWithin(0,1,2);return a[0]===8&&!b.hasOwnProperty('0')&&b.length===3;})();",
+      "guards": [
+        "Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "copyWithin",
+      "name": "observable normalization order even no copy",
+      "source": "var result=(function(){var log='',o={get length(){log+='L';return 0;}};function x(s){return {valueOf:function(){log+=s;return 0;}};}return Array.prototype.copyWithin.call(o,x('T'),x('S'),x('E'))===o&&log==='LTSE';})();",
+      "guards": [
+        "Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "copyWithin",
+      "name": "strict deletion rejects nonconfigurable target",
+      "source": "var result=(function(){var o={length:2};Object.defineProperty(o,'0',{value:4,configurable:false});try{Array.prototype.copyWithin.call(o,0,1);}catch(e){return e instanceof TypeError&&o[0]===4;}return false;})();",
+      "guards": [
+        "Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "copyWithin",
+      "name": "strict write rejects readonly destination",
+      "source": "var result=(function(){var o={length:2,1:8};Object.defineProperty(o,'0',{value:4,writable:false});try{Array.prototype.copyWithin.call(o,0,1);}catch(e){return e instanceof TypeError&&o[0]===4;}return false;})();",
+      "guards": [
+        "Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "copyWithin",
+      "name": "backwards getter setter order",
+      "source": "var result=(function(){var log='',o={length:3};[0,1,2].forEach(function(i){Object.defineProperty(o,i,{get:function(){log+='g'+i;return i;},set:function(v){log+='s'+i+v;}});});Array.prototype.copyWithin.call(o,1,0,2);return log==='g1s21g0s10';})();",
+      "guards": [
+        "Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "copyWithin",
+      "name": "typed array borrowed method respects live writes",
+      "source": "var result=(function(){var a=new Uint8Array([1,2,3]);Array.prototype.copyWithin.call(a,1,0,2);return a[0]===1&&a[1]===1&&a[2]===2;})();",
+      "guards": [
+        "Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "copyWithin",
+      "name": "partial mutation survives later setter exception",
+      "source": "var result=(function(){var e={},o={length:3,0:1,1:2};Object.defineProperty(o,'2',{set:function(){throw e;}});try{Array.prototype.copyWithin.call(o,1,0,2);}catch(v){return v===e&&o[1]===2;}return false;})();",
+      "guards": [
+        "Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "negative bounds and identity",
+      "source": "var result=(function(){var v={},a=[1,2,3,4];return a.fill(v,-3,-1)===a&&a[0]===1&&a[1]===v&&a[2]===v&&a[3]===4;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "undefined end differs from null",
+      "source": "var result=(function(){var a=[1,2],b=[1,2];a.fill(9,0,undefined);b.fill(9,0,null);return a.join()==='9,9'&&b.join()==='1,2';})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "conversion order and unconverted fill value",
+      "source": "var result=(function(){var log='',v={valueOf:function(){throw 1;}},o={get length(){log+='L';return 2;},set 0(x){log+='A';if(x!==v)throw 2;},set 1(x){log+='B';if(x!==v)throw 3;}};Array.prototype.fill.call(o,v,{valueOf:function(){log+='S';return 0;}},{valueOf:function(){log+='E';return 2;}});return log==='LSEAB';})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "setter mutation does not change captured length",
+      "source": "var result=(function(){var log='',o={length:3,set 0(v){log+='0';this.length=0;},set 1(v){log+='1';},set 2(v){log+='2';}};Array.prototype.fill.call(o,5);return log==='012'&&o.length===0;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "strict failure preserves earlier writes",
+      "source": "var result=(function(){var o={length:3};Object.defineProperty(o,'1',{value:8,writable:false});try{Array.prototype.fill.call(o,9);}catch(e){return e instanceof TypeError&&o[0]===9&&o[1]===8&&!('2'in o);}return false;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "boxed strings reject writes",
+      "source": "var result=(function(){try{Array.prototype.fill.call('ab','x');}catch(e){return e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "find",
+      "name": "find variants visit every hole in correct direction",
+      "source": "var result=(function(){var log='',a=new Array(3),t={},r=a.find(function(v,i,o){log+=i;return false;},t);return log==='012'&&r===undefined;})();",
+      "guards": [
+        "Array.prototype.find"
+      ]
+    },
+    {
+      "group": "find",
+      "name": "callback receiver values and early exit",
+      "source": "var result=(function(){var a=['a','b','c'],t={},log='',r=a.find(function(v,i,o){'use strict';if(this!==t||o!==a)throw 1;log+=i;return v==='b';},t);return r==='b'&&log==='01';})();",
+      "guards": [
+        "Array.prototype.find"
+      ]
+    },
+    {
+      "group": "find",
+      "name": "length read before predicate validation",
+      "source": "var result=(function(){var log='',o={get length(){log+='L';return 0;}};try{Array.prototype.find.call(o,4);}catch(e){return log==='L'&&e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.find"
+      ]
+    },
+    {
+      "group": "find",
+      "name": "inherited getters remain live",
+      "source": "var result=(function(){var a=new Array(3),p=Object.create(Array.prototype);p[1]='b';Object.setPrototypeOf(a,p);return a.find(function(v){return v==='b';})==='b';})();",
+      "guards": [
+        "Array.prototype.find"
+      ]
+    },
+    {
+      "group": "find",
+      "name": "predicate exception preserves identity",
+      "source": "var result=(function(){var e={};try{[1].find(function(){throw e;});}catch(v){return v===e;}return false;})();",
+      "guards": [
+        "Array.prototype.find"
+      ]
+    },
+    {
+      "group": "find",
+      "name": "empty array still rejects missing predicate",
+      "source": "var result=(function(){try{[].find();}catch(e){return e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.find"
+      ]
+    },
+    {
+      "group": "find",
+      "name": "length snapshot survives deletion and growth",
+      "source": "var result=(function(){var a=[1,2,3],log='';a.find(function(v,i){log+=i;if(i===0){a.length=0;a[3]=9;}return false;});return log==='012';})();",
+      "guards": [
+        "Array.prototype.find"
+      ]
+    },
+    {
+      "group": "find",
+      "name": "strict predicate preserves primitive thisArg",
+      "source": "var result=(function(){return [8].find(function(v){'use strict';return this===7;},7)===8;})();",
+      "guards": [
+        "Array.prototype.find"
+      ]
+    },
+    {
+      "group": "findIndex",
+      "name": "find variants visit every hole in correct direction",
+      "source": "var result=(function(){var log='',a=new Array(3),t={},r=a.findIndex(function(v,i,o){log+=i;return false;},t);return log==='012'&&r===-1;})();",
+      "guards": [
+        "Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "findIndex",
+      "name": "callback receiver values and early exit",
+      "source": "var result=(function(){var a=['a','b','c'],t={},log='',r=a.findIndex(function(v,i,o){'use strict';if(this!==t||o!==a)throw 1;log+=i;return v==='b';},t);return r===1&&log==='01';})();",
+      "guards": [
+        "Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "findIndex",
+      "name": "length read before predicate validation",
+      "source": "var result=(function(){var log='',o={get length(){log+='L';return 0;}};try{Array.prototype.findIndex.call(o,4);}catch(e){return log==='L'&&e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "findIndex",
+      "name": "inherited getters remain live",
+      "source": "var result=(function(){var a=new Array(3),p=Object.create(Array.prototype);p[1]='b';Object.setPrototypeOf(a,p);return a.findIndex(function(v){return v==='b';})===1;})();",
+      "guards": [
+        "Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "findIndex",
+      "name": "predicate exception preserves identity",
+      "source": "var result=(function(){var e={};try{[1].findIndex(function(){throw e;});}catch(v){return v===e;}return false;})();",
+      "guards": [
+        "Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "findIndex",
+      "name": "empty array still rejects missing predicate",
+      "source": "var result=(function(){try{[].findIndex();}catch(e){return e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "findIndex",
+      "name": "length snapshot survives deletion and growth",
+      "source": "var result=(function(){var a=[1,2,3],log='';a.findIndex(function(v,i){log+=i;if(i===0){a.length=0;a[3]=9;}return false;});return log==='012';})();",
+      "guards": [
+        "Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "findIndex",
+      "name": "strict predicate preserves primitive thisArg",
+      "source": "var result=(function(){return [8].findIndex(function(v){'use strict';return this===7;},7)===0;})();",
+      "guards": [
+        "Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "findLast",
+      "name": "find variants visit every hole in correct direction",
+      "source": "var result=(function(){var log='',a=new Array(3),t={},r=a.findLast(function(v,i,o){log+=i;return false;},t);return log==='210'&&r===undefined;})();",
+      "guards": [
+        "Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "findLast",
+      "name": "callback receiver values and early exit",
+      "source": "var result=(function(){var a=['a','b','c'],t={},log='',r=a.findLast(function(v,i,o){'use strict';if(this!==t||o!==a)throw 1;log+=i;return v==='b';},t);return r==='b'&&log==='21';})();",
+      "guards": [
+        "Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "findLast",
+      "name": "length read before predicate validation",
+      "source": "var result=(function(){var log='',o={get length(){log+='L';return 0;}};try{Array.prototype.findLast.call(o,4);}catch(e){return log==='L'&&e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "findLast",
+      "name": "inherited getters remain live",
+      "source": "var result=(function(){var a=new Array(3),p=Object.create(Array.prototype);p[1]='b';Object.setPrototypeOf(a,p);return a.findLast(function(v){return v==='b';})==='b';})();",
+      "guards": [
+        "Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "findLast",
+      "name": "predicate exception preserves identity",
+      "source": "var result=(function(){var e={};try{[1].findLast(function(){throw e;});}catch(v){return v===e;}return false;})();",
+      "guards": [
+        "Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "findLast",
+      "name": "empty array still rejects missing predicate",
+      "source": "var result=(function(){try{[].findLast();}catch(e){return e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "findLast",
+      "name": "length snapshot survives deletion and growth",
+      "source": "var result=(function(){var a=[1,2,3],log='';a.findLast(function(v,i){log+=i;if(i===2){a.length=0;a[3]=9;}return false;});return log==='210';})();",
+      "guards": [
+        "Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "findLast",
+      "name": "strict predicate preserves primitive thisArg",
+      "source": "var result=(function(){return [8].findLast(function(v){'use strict';return this===7;},7)===8;})();",
+      "guards": [
+        "Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "findLastIndex",
+      "name": "find variants visit every hole in correct direction",
+      "source": "var result=(function(){var log='',a=new Array(3),t={},r=a.findLastIndex(function(v,i,o){log+=i;return false;},t);return log==='210'&&r===-1;})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "findLastIndex",
+      "name": "callback receiver values and early exit",
+      "source": "var result=(function(){var a=['a','b','c'],t={},log='',r=a.findLastIndex(function(v,i,o){'use strict';if(this!==t||o!==a)throw 1;log+=i;return v==='b';},t);return r===1&&log==='21';})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "findLastIndex",
+      "name": "length read before predicate validation",
+      "source": "var result=(function(){var log='',o={get length(){log+='L';return 0;}};try{Array.prototype.findLastIndex.call(o,4);}catch(e){return log==='L'&&e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "findLastIndex",
+      "name": "inherited getters remain live",
+      "source": "var result=(function(){var a=new Array(3),p=Object.create(Array.prototype);p[1]='b';Object.setPrototypeOf(a,p);return a.findLastIndex(function(v){return v==='b';})===1;})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "findLastIndex",
+      "name": "predicate exception preserves identity",
+      "source": "var result=(function(){var e={};try{[1].findLastIndex(function(){throw e;});}catch(v){return v===e;}return false;})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "findLastIndex",
+      "name": "empty array still rejects missing predicate",
+      "source": "var result=(function(){try{[].findLastIndex();}catch(e){return e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "findLastIndex",
+      "name": "length snapshot survives deletion and growth",
+      "source": "var result=(function(){var a=[1,2,3],log='';a.findLastIndex(function(v,i){log+=i;if(i===2){a.length=0;a[3]=9;}return false;});return log==='210';})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "findLastIndex",
+      "name": "strict predicate preserves primitive thisArg",
+      "source": "var result=(function(){return [8].findLastIndex(function(v){'use strict';return this===7;},7)===0;})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "findLastIndex",
+      "name": "large logical length supports first backwards access",
+      "source": "var result=(function(){var seen=-1,o={length:9007199254740991};return Array.prototype.findLastIndex.call(o,function(v,i){seen=i;return true;})===9007199254740990&&seen===9007199254740990;})();",
+      "guards": [
+        "Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "toLocaleString",
+      "name": "null undefined holes and primitives",
+      "source": "var result=(function(){return [1,null,undefined,,'a',true].toLocaleString()==='1,,,,a,true';})();",
+      "guards": [
+        "Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "toLocaleString",
+      "name": "live method lookup and conversion after each call",
+      "source": "var result=(function(){var log='',b={toLocaleString:function(){log+='B';return 'b';}},a={get toLocaleString(){log+='G';return function(){log+='A';return {toString:function(){log+='S';b.toLocaleString=function(){log+='C';return 'c';};return 'a';}};}}};return [a,b].toLocaleString()==='a,c'&&log==='GASC';})();",
+      "guards": [
+        "Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "toLocaleString",
+      "name": "element method receiver is original value",
+      "source": "var result=(function(){var x={toLocaleString:function(){return this===x?'yes':'no';}};return [x].toLocaleString()==='yes';})();",
+      "guards": [
+        "Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "toLocaleString",
+      "name": "noncallable element method throws",
+      "source": "var result=(function(){try{[{toLocaleString:1}].toLocaleString();}catch(e){return e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "toLocaleString",
+      "name": "conversion Symbol result throws",
+      "source": "var result=(function(){try{[{toLocaleString:function(){return Symbol();}}].toLocaleString();}catch(e){return e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "toLocaleString",
+      "name": "non Intl spec passes no locale arguments",
+      "source": "var result=(function(){var n=-1,x={toLocaleString:function(){n=arguments.length;return 'x';}};return [x].toLocaleString('en',{})==='x'&&n===0;})();",
+      "guards": [
+        "Array.prototype.toLocaleString"
+      ],
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "ECMA-262 edition16 non-Intl Array.prototype.toLocaleString invokes the element method with no arguments; Node implements ECMA-402 forwarding.",
+      "knownReferenceObservation": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    {
+      "group": "toLocaleString",
+      "name": "getter abrupt completion is preserved",
+      "source": "var result=(function(){var e={},o={length:2,get 0(){throw e;}};try{Array.prototype.toLocaleString.call(o);}catch(v){return v===e;}return false;})();",
+      "guards": [
+        "Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "toLocaleString",
+      "name": "UTF16 including lone surrogate preserved",
+      "source": "var result=(function(){return [{toLocaleString:function(){return '\\ud800';}},'x'].toLocaleString()==='\\ud800,x';})();",
+      "guards": [
+        "Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "objectLocale",
+      "name": "generic inherited locale invokes live toString",
+      "source": "var result=(function(){var x={toString:function(){return this===x?'ok':'bad';}};return Object.prototype.toLocaleString.call(x)==='ok';})();",
+      "guards": [
+        "Object.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "objectLocale",
+      "name": "result returned without coercion",
+      "source": "var result=(function(){var sentinel={},x={toString:function(){return sentinel;}};return Object.prototype.toLocaleString.call(x)===sentinel;})();",
+      "guards": [
+        "Object.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "objectLocale",
+      "name": "does not box receiver or pass arguments",
+      "source": "var result=(function(){var saved=Number.prototype.toString;Number.prototype.toString=function(){'use strict';return this===7&&arguments.length===0;};return Object.prototype.toLocaleString.call(7,'x')===true;})();",
+      "guards": [
+        "Object.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "objectLocale",
+      "name": "getter exception and noncallable reject exactly",
+      "source": "var result=(function(){var e={},hit=false;try{Object.prototype.toLocaleString.call({get toString(){throw e;}});}catch(v){hit=v===e;}try{Object.prototype.toLocaleString.call({toString:1});}catch(v){return hit&&v instanceof TypeError;}return false;})();",
+      "guards": [
+        "Object.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "objectLocale",
+      "name": "nullish property reads throw",
+      "source": "var result=(function(){var n=0;try{Object.prototype.toLocaleString.call(null);}catch(e){if(e instanceof TypeError)n++;}try{Object.prototype.toLocaleString.call(undefined);}catch(e){if(e instanceof TypeError)n++;}return n===2;})();",
+      "guards": [
+        "Object.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "toReversed",
+      "name": "copying creates intrinsic array ignoring species",
+      "source": "var result=(function(){var a=[3,2,1];Object.defineProperty(a,'constructor',{get:function(){throw 1;}});var b=a.toReversed();return Array.isArray(b)&&Object.getPrototypeOf(b)===Array.prototype&&b!==a&&a[0]===3&&b.length===3;})();",
+      "guards": [
+        "Array.prototype.toReversed"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toReversed",
+      "name": "holes become own undefined entries",
+      "source": "var result=(function(){var a=new Array(3),b=a.toReversed();return b.length===3&&b.hasOwnProperty('0')&&b.hasOwnProperty('1')&&b.hasOwnProperty('2')&&b[1]===undefined;})();",
+      "guards": [
+        "Array.prototype.toReversed"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSorted",
+      "name": "copying creates intrinsic array ignoring species",
+      "source": "var result=(function(){var a=[3,2,1];Object.defineProperty(a,'constructor',{get:function(){throw 1;}});var b=a.toSorted();return Array.isArray(b)&&Object.getPrototypeOf(b)===Array.prototype&&b!==a&&a[0]===3&&b.length===3;})();",
+      "guards": [
+        "Array.prototype.toSorted"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSorted",
+      "name": "holes become own undefined entries",
+      "source": "var result=(function(){var a=new Array(3),b=a.toSorted();return b.length===3&&b.hasOwnProperty('0')&&b.hasOwnProperty('1')&&b.hasOwnProperty('2')&&b[1]===undefined;})();",
+      "guards": [
+        "Array.prototype.toSorted"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSpliced",
+      "name": "copying creates intrinsic array ignoring species",
+      "source": "var result=(function(){var a=[3,2,1];Object.defineProperty(a,'constructor',{get:function(){throw 1;}});var b=a.toSpliced(0,0);return Array.isArray(b)&&Object.getPrototypeOf(b)===Array.prototype&&b!==a&&a[0]===3&&b.length===3;})();",
+      "guards": [
+        "Array.prototype.toSpliced"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSpliced",
+      "name": "holes become own undefined entries",
+      "source": "var result=(function(){var a=new Array(3),b=a.toSpliced(0,0);return b.length===3&&b.hasOwnProperty('0')&&b.hasOwnProperty('1')&&b.hasOwnProperty('2')&&b[1]===undefined;})();",
+      "guards": [
+        "Array.prototype.toSpliced"
+      ],
+      "modern": true
+    },
+    {
+      "group": "with",
+      "name": "copying creates intrinsic array ignoring species",
+      "source": "var result=(function(){var a=[3,2,1];Object.defineProperty(a,'constructor',{get:function(){throw 1;}});var b=a.with(0,9);return Array.isArray(b)&&Object.getPrototypeOf(b)===Array.prototype&&b!==a&&a[0]===3&&b.length===3;})();",
+      "guards": [
+        "Array.prototype.with"
+      ],
+      "modern": true
+    },
+    {
+      "group": "with",
+      "name": "holes become own undefined entries",
+      "source": "var result=(function(){var a=new Array(3),b=a.with(0,9);return b.length===3&&b.hasOwnProperty('0')&&b.hasOwnProperty('1')&&b.hasOwnProperty('2')&&b[0]===9;})();",
+      "guards": [
+        "Array.prototype.with"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toReversed",
+      "name": "reverse reads in descending order",
+      "source": "var result=(function(){var log='',o={length:3,get 0(){log+='0';return 1;},get 1(){log+='1';return 2;},get 2(){log+='2';return 3;}};var b=Array.prototype.toReversed.call(o);return log==='210'&&b.join()==='3,2,1';})();",
+      "guards": [
+        "Array.prototype.toReversed"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toReversed",
+      "name": "generic UTF16 and inherited values",
+      "source": "var result=(function(){var p={1:'b'},o=Object.create(p);o.length=3;o[0]='a';var b=Array.prototype.toReversed.call(o);return b[0]===undefined&&b[1]==='b'&&b[2]==='a'&&Array.prototype.toReversed.call('ab').join()==='b,a';})();",
+      "guards": [
+        "Array.prototype.toReversed"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSorted",
+      "name": "stable numeric comparator and source unchanged",
+      "source": "var result=(function(){var a=[{k:1,v:'a'},{k:0,v:'b'},{k:1,v:'c'}],b=a.toSorted(function(x,y){return x.k-y.k;});return b.map(function(x){return x.v;}).join()==='b,a,c'&&a[0].v==='a';})();",
+      "guards": [
+        "Array.prototype.toSorted"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSorted",
+      "name": "invalid comparator precedes receiver length getter",
+      "source": "var result=(function(){var hit=false,o={get length(){hit=true;throw 1;}};try{Array.prototype.toSorted.call(o,1);}catch(e){return e instanceof TypeError&&!hit;}return false;})();",
+      "guards": [
+        "Array.prototype.toSorted"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSorted",
+      "name": "collect every value before comparisons",
+      "source": "var result=(function(){var log='',o={length:3,get 0(){log+='0';return 3;},get 1(){log+='1';return 1;},get 2(){log+='2';return 2;}};var b=Array.prototype.toSorted.call(o,function(a,b){log+='C';return a-b;});return log.slice(0,3)==='012'&&log.indexOf('C')===3&&b.join()==='1,2,3';})();",
+      "guards": [
+        "Array.prototype.toSorted"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSorted",
+      "name": "undefined sorts last without comparator calls for it",
+      "source": "var result=(function(){var count=0,b=[undefined,2,,1].toSorted(function(a,b){if(a===undefined||b===undefined)throw 1;count++;return a-b;});return count>0&&b.join()==='1,2,,'&&b.hasOwnProperty('2')&&b.hasOwnProperty('3');})();",
+      "guards": [
+        "Array.prototype.toSorted"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSorted",
+      "name": "default UTF16 lexical comparison and abrupt conversion",
+      "source": "var result=(function(){var b=[20,3,1].toSorted(),e={};var hit=false;try{[{toString:function(){throw e;}},'x'].toSorted();}catch(v){hit=v===e;}return b.join()==='1,20,3'&&hit;})();",
+      "guards": [
+        "Array.prototype.toSorted"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSorted",
+      "name": "coerce comparator result once",
+      "source": "var result=(function(){var n=0,c=0,b=[2,1].toSorted(function(a,b){c++;return {valueOf:function(){n++;return a-b;}};});return n>0&&n===c&&b[0]===1;})();",
+      "guards": [
+        "Array.prototype.toSorted"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSpliced",
+      "name": "argument count distinguishes omitted and undefined deleteCount",
+      "source": "var result=(function(){var a=[1,2,3];return a.toSpliced().join()==='1,2,3'&&a.toSpliced(1).join()==='1'&&a.toSpliced(1,undefined,'x').join()==='1,x,2,3'&&a.join()==='1,2,3';})();",
+      "guards": [
+        "Array.prototype.toSpliced"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSpliced",
+      "name": "deleted positions are never read",
+      "source": "var result=(function(){var log='',o={length:3,get 0(){log+='0';return 'a';},get 1(){throw 1;},get 2(){log+='2';return 'c';}};return Array.prototype.toSpliced.call(o,1,1,'b').join()==='a,b,c'&&log==='02';})();",
+      "guards": [
+        "Array.prototype.toSpliced"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSpliced",
+      "name": "normalization order before indexed reads",
+      "source": "var result=(function(){var log='',o={get length(){log+='L';return 1;},get 0(){log+='G';return 5;}};var a=Array.prototype.toSpliced.call(o,{valueOf:function(){log+='S';return 1;}},{valueOf:function(){log+='D';return 0;}});return a[0]===5&&log==='LSDG';})();",
+      "guards": [
+        "Array.prototype.toSpliced"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSpliced",
+      "name": "max safe overflow errors before array allocation",
+      "source": "var result=(function(){try{Array.prototype.toSpliced.call({length:9007199254740991},0,0,1);}catch(e){return e instanceof TypeError;}return false;})();",
+      "guards": [
+        "Array.prototype.toSpliced"
+      ],
+      "modern": true
+    },
+    {
+      "group": "toSpliced",
+      "name": "intrinsic array length overflow is RangeError",
+      "source": "var result=(function(){try{Array.prototype.toSpliced.call({length:4294967296},0,0);}catch(e){return e instanceof RangeError;}return false;})();",
+      "guards": [
+        "Array.prototype.toSpliced"
+      ],
+      "modern": true
+    },
+    {
+      "group": "with",
+      "name": "replacement index getter never read",
+      "source": "var result=(function(){var log='',o={length:3,get 0(){log+='0';return 1;},get 1(){throw 1;},get 2(){log+='2';return 3;}};return Array.prototype.with.call(o,1,9).join()==='1,9,3'&&log==='02';})();",
+      "guards": [
+        "Array.prototype.with"
+      ],
+      "modern": true
+    },
+    {
+      "group": "with",
+      "name": "index normalization and abrupt range before reads",
+      "source": "var result=(function(){var got=0,o={length:2,get 0(){got++;}};var errors=0;[2,-3,Infinity,-Infinity].forEach(function(i){try{Array.prototype.with.call(o,i,1);}catch(e){if(e instanceof RangeError)errors++;}});return errors===4&&got===0&&[1,2].with(-1,8).join()==='1,8'&&[1,2].with(NaN,8).join()==='8,2';})();",
+      "guards": [
+        "Array.prototype.with"
+      ],
+      "modern": true
+    },
+    {
+      "group": "with",
+      "name": "raw replacement object retains identity without conversion",
+      "source": "var result=(function(){var x={valueOf:function(){throw 1;}},a=[1].with(0,x);return a[0]===x;})();",
+      "guards": [
+        "Array.prototype.with"
+      ],
+      "modern": true
+    },
+    {
+      "group": "with",
+      "name": "index conversion mutates source before copying",
+      "source": "var result=(function(){var a=[1,2];var b=a.with({valueOf:function(){a[1]=7;return 0;}},9);return b.join()==='9,7'&&a.join()==='1,7';})();",
+      "guards": [
+        "Array.prototype.with"
+      ],
+      "modern": true
+    },
+    {
+      "group": "flat",
+      "name": "default depth and infinity",
+      "source": "var result=(function(){var a=[1,[2,[3]],,4];return a.flat().length===4&&Array.isArray(a.flat()[2])&&a.flat(Infinity).join()==='1,2,3,4';})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "flat",
+      "name": "zero negative NaN depth copies present slots",
+      "source": "var result=(function(){var a=[,[1],2];return a.flat(0).length===2&&a.flat(-1)[0]===a[1]&&a.flat(NaN)[0]===a[1];})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "flat",
+      "name": "isConcatSpreadable is ignored",
+      "source": "var result=(function(){var a=[1];a[Symbol.isConcatSpreadable]=false;var o={0:2,length:1};o[Symbol.isConcatSpreadable]=true;var b=[a,o].flat();return b.length===2&&b[0]===1&&b[1]===o;})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "flat",
+      "name": "inherited holes are live and only arrays flatten",
+      "source": "var result=(function(){var a=new Array(2),p=Object.create(Array.prototype);p[0]=[1,,2];Object.setPrototypeOf(a,p);return a.flat().join()==='1,2';})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "flat",
+      "name": "species sees zero and defines data without length set",
+      "source": "var result=(function(){var log='',o={};function C(n){log+='C'+n;return o;}var a=[1,[2]];a.constructor={};a.constructor[Symbol.species]=C;Object.defineProperty(o,'length',{set:function(){throw 1;}});var r=a.flat();return r===o&&r[0]===1&&r[1]===2&&log==='C0';})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "flat",
+      "name": "depth conversion precedes species lookup",
+      "source": "var result=(function(){var log='',a=[];Object.defineProperty(a,'constructor',{get:function(){log+='C';return undefined;}});a.flat({valueOf:function(){log+='D';return 0;}});return log==='DC';})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "flat",
+      "name": "generic source ignores constructor and stays shallow at zero",
+      "source": "var result=(function(){var o={length:2,0:[1],1:2,get constructor(){throw 1;}};var b=Array.prototype.flat.call(o,0);return b.length===2&&b[0]===o[0]&&b[1]===2;})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "flat",
+      "name": "nested getters can mutate later source entries",
+      "source": "var result=(function(){var a=[[],[3]],x=[];Object.defineProperty(x,'0',{get:function(){a[1]=[9];return 1;},enumerable:true});a[0]=x;return a.flat().join()==='1,9';})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "flat",
+      "name": "symbol depth errors before species",
+      "source": "var result=(function(){var hit=false,a=[];Object.defineProperty(a,'constructor',{get:function(){hit=true;}});try{a.flat(Symbol());}catch(e){return e instanceof TypeError&&!hit;}return false;})();",
+      "guards": [
+        "Array.prototype.flat"
+      ]
+    },
+    {
+      "group": "flatMap",
+      "name": "maps only outer present elements then flattens once",
+      "source": "var result=(function(){var calls='',a=[1,,3],t={},b=a.flatMap(function(v,i,o){if(this!==t||o!==a)throw 1;calls+=i;return [v,[v+1]];},t);return calls==='02'&&b.length===4&&b[0]===1&&b[1][0]===2&&b[2]===3&&b[3][0]===4;})();",
+      "guards": [
+        "Array.prototype.flatMap"
+      ]
+    },
+    {
+      "group": "flatMap",
+      "name": "callback validation precedes species but follows length",
+      "source": "var result=(function(){var log='',a=[];Object.defineProperty(a,'constructor',{get:function(){log+='C';throw 1;}});var hit=false;try{a.flatMap(1);}catch(e){hit=e instanceof TypeError;}var o={get length(){log+='L';return 0;}};try{Array.prototype.flatMap.call(o,1);}catch(e){return hit&&e instanceof TypeError&&log==='L';}return false;})();",
+      "guards": [
+        "Array.prototype.flatMap"
+      ]
+    },
+    {
+      "group": "flatMap",
+      "name": "species defined elements bypass inherited setters",
+      "source": "var result=(function(){var n=0;function C(){}Object.defineProperty(C.prototype,'0',{set:function(){n++;}});var a=[1];a.constructor={};a.constructor[Symbol.species]=C;var b=a.flatMap(function(v){return [v];});return b instanceof C&&b[0]===1&&b.hasOwnProperty('0')&&n===0;})();",
+      "guards": [
+        "Array.prototype.flatMap"
+      ]
+    },
+    {
+      "group": "flatMap",
+      "name": "nonarray returned arraylike is not flattened",
+      "source": "var result=(function(){var o={length:1,0:8};return [1].flatMap(function(){return o;})[0]===o;})();",
+      "guards": [
+        "Array.prototype.flatMap"
+      ]
+    },
+    {
+      "group": "flatMap",
+      "name": "callback mutates later presence with snapshot length",
+      "source": "var result=(function(){var a=[1,2,3],calls='';var b=a.flatMap(function(v,i){calls+=i;if(i===0){delete a[1];a[3]=4;}return [v];});return calls==='02'&&b.join()==='1,3';})();",
+      "guards": [
+        "Array.prototype.flatMap"
+      ]
+    },
+    {
+      "group": "flatMap",
+      "name": "callback exception retains identity",
+      "source": "var result=(function(){var e={};try{[1].flatMap(function(){throw e;});}catch(v){return v===e;}return false;})();",
+      "guards": [
+        "Array.prototype.flatMap"
+      ]
+    },
+    {
+      "group": "flatMap",
+      "name": "generic string outer values",
+      "source": "var result=(function(){return Array.prototype.flatMap.call('ab',function(v,i){return [i,v];}).join()==='0,a,1,b';})();",
+      "guards": [
+        "Array.prototype.flatMap"
+      ]
+    },
+    {
+      "group": "unscopables",
+      "name": "standard null prototype mutable flags and outer descriptor",
+      "source": "var result=(function(){var names=['at','copyWithin','entries','fill','find','findIndex','findLast','findLastIndex','flat','flatMap','includes','keys','toReversed','toSorted','toSpliced','values'],u=Array.prototype[Symbol.unscopables],d=Object.getOwnPropertyDescriptor(Array.prototype,Symbol.unscopables);if(Object.getPrototypeOf(u)!==null||d.writable||d.enumerable||!d.configurable||Object.keys(u).join()!==names.join())return false;return names.every(function(n){var p=Object.getOwnPropertyDescriptor(u,n);return p.value===true&&p.writable&&p.enumerable&&p.configurable;});})();",
+      "guards": [
+        "Array.prototype.at"
+      ],
+      "modern": true
+    }
+  ]
+}

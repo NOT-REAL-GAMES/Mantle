@@ -155,7 +155,7 @@ impl JsRuntime {
         Ok(InvocationResult::Value(result))
     }
 
-    fn reflect_has(&mut self, mut id: u64, name: &Key) -> Result<bool, Fault> {
+    pub(super) fn reflect_has(&mut self, mut id: u64, name: &Key) -> Result<bool, Fault> {
         for _ in 0..128 {
             self.receiver_property_charge(id, name, 1)?;
             if let Some(view) = self.typed_view(id)?

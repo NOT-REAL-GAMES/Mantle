@@ -477,7 +477,7 @@ impl JsRuntime {
         }
         Ok(())
     }
-    fn sort_compare_helper(&mut self) -> Result<JsValue, JsError> {
+    pub(super) fn sort_compare_helper(&mut self) -> Result<JsValue, JsError> {
         let name = "[[ArraySortCompare]]";
         if let Some(value) = self.cached_helper(name) {
             return Ok(value);
@@ -510,8 +510,10 @@ impl JsRuntime {
             condition: 8,
             target: 0,
         });
-        c.call(0, 3, 5, &[0, 6]);
-        c.call(1, 3, 5, &[1, 6]);
+        // Complete each ToString in specification order: a Symbol produced by
+        // the left conversion throws before any right-side conversion runs.
+        c.emit(I::ToString { dst: 0, value: 0 });
+        c.emit(I::ToString { dst: 1, value: 1 });
         c.constant(8, C::Boolean(true));
         c.call(8, 4, 5, &[0, 1, 8]);
         c.emit(I::Return { value: 8 });

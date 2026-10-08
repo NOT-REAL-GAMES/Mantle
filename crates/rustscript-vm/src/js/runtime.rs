@@ -10,8 +10,12 @@ use super::*;
 mod annex_b;
 #[path = "arguments_list.rs"]
 mod arguments_list;
+#[path = "array_copying.rs"]
+mod array_copying;
 #[path = "array_from.rs"]
 mod array_from;
+#[path = "array_generic.rs"]
+mod array_generic;
 #[path = "array_like.rs"]
 mod array_like;
 #[path = "array_methods.rs"]
@@ -312,6 +316,7 @@ enum ObjectKind {
     DataView(binary_data::View),
     TypedArray(typed_arrays::TypedView),
     TypedMethodScratch(Box<typed_array_methods::TypedMethodScratch>),
+    ArrayCopyScratch(Box<array_copying::ArrayCopyScratch>),
 }
 #[derive(Clone, Debug)]
 struct Object {
@@ -431,6 +436,7 @@ struct Frame {
     /// Constructor-owned iterator List, released even when fatal cleanup skips finally.
     typed_list: Option<u64>,
     typed_method_scratch: Option<u64>,
+    array_copy_scratch: Option<u64>,
 }
 #[derive(Clone, Debug)]
 struct Invocation {
@@ -508,6 +514,8 @@ pub struct JsRuntime {
     number_parse_intrinsics: [u64; 2],
     function_bind_intrinsics: [u64; 2],
     array_like_intrinsic: u64,
+    array_copy_intrinsic: u64,
+    array_generic_intrinsic: u64,
     array_species_intrinsic: u64,
     array_constructor: u64,
     buffer_prototype: u64,
@@ -588,6 +596,8 @@ impl JsRuntime {
             number_parse_intrinsics: [0; 2],
             function_bind_intrinsics: [0; 2],
             array_like_intrinsic: 0,
+            array_copy_intrinsic: 0,
+            array_generic_intrinsic: 0,
             array_species_intrinsic: 0,
             array_constructor: 0,
             buffer_prototype: 0,
@@ -847,6 +857,9 @@ impl JsRuntime {
             }
             if let Some(state) = frame.typed_method_scratch {
                 self.release_typed_method_scratch(state);
+            }
+            if let Some(state) = frame.array_copy_scratch {
+                self.release_array_copy_scratch(state);
             }
         }
         self.jobs.clear();
@@ -1630,7 +1643,7 @@ impl JsRuntime {
         self.charge_bytes(
             registers * std::mem::size_of::<JsValue>()
                 + std::mem::size_of::<Option<(String, JsLocation)>>()
-                + 4 * std::mem::size_of::<Option<u64>>()
+                + 5 * std::mem::size_of::<Option<u64>>()
                 + std::mem::size_of::<Option<Vec<JsValue>>>(),
         )?;
         let context = self.allocate(HeapEntry::FunctionContext {
@@ -1666,6 +1679,7 @@ impl JsRuntime {
             binary_scratch: None,
             typed_list: None,
             typed_method_scratch: None,
+            array_copy_scratch: None,
         });
         Ok(())
     }
@@ -2549,6 +2563,9 @@ impl JsRuntime {
             if let Some(state) = frame.typed_method_scratch {
                 self.release_typed_method_scratch(state);
             }
+            if let Some(state) = frame.array_copy_scratch {
+                self.release_array_copy_scratch(state);
+            }
             if let Some(derived) = frame.class_derived {
                 if derived && !is_object(&value) && value != JsValue::Undefined {
                     return self.handle_fault(
@@ -2731,6 +2748,9 @@ impl JsRuntime {
                         }
                         if let Some(state) = frame.typed_method_scratch {
                             self.release_typed_method_scratch(state);
+                        }
+                        if let Some(state) = frame.array_copy_scratch {
+                            self.release_array_copy_scratch(state);
                         }
                     }
                 }
@@ -3707,6 +3727,8 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.number_parse_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.function_bind_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_like_intrinsic))?;
+        self.charge_bytes(std::mem::size_of_val(&self.array_copy_intrinsic))?;
+        self.charge_bytes(std::mem::size_of_val(&self.array_generic_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_species_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_constructor))?;
         self.charge_bytes(std::mem::size_of_val(&self.buffer_prototype))?;
@@ -3835,6 +3857,7 @@ impl JsRuntime {
                 self.object_prototype,
                 &[
                     "toString",
+                    "toLocaleString",
                     "valueOf",
                     "hasOwnProperty",
                     "propertyIsEnumerable",
@@ -3850,6 +3873,20 @@ impl JsRuntime {
             (
                 self.array_prototype,
                 &[
+                    "at",
+                    "copyWithin",
+                    "fill",
+                    "find",
+                    "findIndex",
+                    "findLast",
+                    "findLastIndex",
+                    "toLocaleString",
+                    "toReversed",
+                    "toSorted",
+                    "toSpliced",
+                    "with",
+                    "flat",
+                    "flatMap",
                     "push",
                     "pop",
                     "shift",
@@ -3998,7 +4035,7 @@ impl JsRuntime {
                     "isSealed",
                 ][..],
             ),
-            ("Array", &["isArray", "from"][..]),
+            ("Array", &["isArray", "from", "of"][..]),
             ("String", &["fromCharCode", "fromCodePoint"][..]),
             (
                 "Number",
@@ -4042,6 +4079,7 @@ impl JsRuntime {
         self.initialize_symbol_protocols()?;
         self.initialize_iterators()?;
         self.initialize_array_species()?;
+        self.initialize_array_unscopables()?;
         self.collect();
         Ok(())
     }
@@ -4066,6 +4104,38 @@ impl JsRuntime {
         }
         if name.starts_with("[[objectSpread.") {
             return self.call_object_spread_builtin(name, args);
+        }
+        if name == "[[arrayGeneric]]" {
+            return self.call_array_generic_intrinsic(args);
+        }
+        if name == "[[arrayCopy]]" {
+            return self.call_array_copy_intrinsic(args, destination, host);
+        }
+        if matches!(
+            name,
+            "Array.of"
+                | "Object.prototype.toLocaleString"
+                | "Array.prototype.at"
+                | "Array.prototype.copyWithin"
+                | "Array.prototype.fill"
+                | "Array.prototype.find"
+                | "Array.prototype.findIndex"
+                | "Array.prototype.findLast"
+                | "Array.prototype.findLastIndex"
+                | "Array.prototype.toLocaleString"
+        ) {
+            return self.call_array_generic(name, this, args, destination, host);
+        }
+        if matches!(
+            name,
+            "Array.prototype.toReversed"
+                | "Array.prototype.toSorted"
+                | "Array.prototype.toSpliced"
+                | "Array.prototype.with"
+                | "Array.prototype.flat"
+                | "Array.prototype.flatMap"
+        ) {
+            return self.call_array_copying(name, this, args, destination, host);
         }
         if Self::is_array_from_builtin(name) {
             return self.call_array_from_builtin(name, this, args, destination, host);
@@ -5616,6 +5686,12 @@ impl JsRuntime {
         if self.regexp_to_string_join != 0 {
             pending.push(self.regexp_to_string_join);
         }
+        if self.array_generic_intrinsic != 0 {
+            pending.push(self.array_generic_intrinsic);
+        }
+        if self.array_copy_intrinsic != 0 {
+            pending.push(self.array_copy_intrinsic);
+        }
         if self.array_like_intrinsic != 0 {
             pending.push(self.array_like_intrinsic);
         }
@@ -5674,6 +5750,8 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.number_parse_intrinsics)
             + std::mem::size_of_val(&self.function_bind_intrinsics)
             + std::mem::size_of_val(&self.array_like_intrinsic)
+            + std::mem::size_of_val(&self.array_copy_intrinsic)
+            + std::mem::size_of_val(&self.array_generic_intrinsic)
             + std::mem::size_of_val(&self.array_species_intrinsic)
             + std::mem::size_of_val(&self.array_constructor)
             + std::mem::size_of_val(&self.buffer_prototype)
@@ -5711,6 +5789,8 @@ impl JsRuntime {
             pending.extend(frame.typed_list);
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.typed_method_scratch));
             pending.extend(frame.typed_method_scratch);
+            bytes = bytes.saturating_add(std::mem::size_of_val(&frame.array_copy_scratch));
+            pending.extend(frame.array_copy_scratch);
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.caught_origin));
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.incoming_arguments));
             if let Some(values) = &frame.incoming_arguments {
@@ -5828,6 +5908,7 @@ impl JsRuntime {
                         ObjectKind::Arguments { environment, .. } => pending.push(*environment),
                         ObjectKind::DataView(view) => pending.push(view.buffer),
                         ObjectKind::TypedMethodScratch(state) => state.trace(&mut pending),
+                        ObjectKind::ArrayCopyScratch(state) => state.trace(&mut pending),
                         ObjectKind::TypedArray(view) => {
                             if view.buffer != 0 {
                                 pending.push(view.buffer);
@@ -6090,6 +6171,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                                     )
                         }
                         ObjectKind::TypedMethodScratch(state) => state.heap_bytes(),
+                        ObjectKind::ArrayCopyScratch(state) => state.heap_bytes(),
                         ObjectKind::TypedArray(_) => {
                             std::mem::size_of::<typed_arrays::TypedView>()
                                 + (object.properties.capacity() * std::mem::size_of::<Property>())
