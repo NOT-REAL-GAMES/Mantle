@@ -206,6 +206,7 @@ impl JsRuntime {
         let object = self.get_object(source)?;
         let virtual_length = match &object.kind {
             ObjectKind::Boxed(JsValue::String(text)) => text.len(),
+            ObjectKind::TypedArray(view) => self.typed_length(*view)?.unwrap_or(0) as usize,
             _ => 0,
         };
         let properties = object.properties.len();
@@ -492,6 +493,12 @@ impl JsRuntime {
                     .find(|property| property.key == *name)
                 {
                     property.enumerable
+                } else if let ObjectKind::TypedArray(view) = object.kind {
+                    if let Some(index) = typed_arrays::canonical_index(name) {
+                        self.typed_valid(view, index)?
+                    } else {
+                        false
+                    }
                 } else if let ObjectKind::Boxed(JsValue::String(text)) = &object.kind {
                     property_index(name).is_some_and(|index| (index as usize) < text.len())
                 } else {

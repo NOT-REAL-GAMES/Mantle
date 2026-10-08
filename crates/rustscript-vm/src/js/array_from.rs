@@ -140,7 +140,13 @@ impl JsRuntime {
                 if !(0.0..9_007_199_254_740_991.0).contains(&index) || index.fract() != 0.0 {
                     return Err(JsError::Verification("Array.from index is invalid".into()).into());
                 }
-                self.array_from_define(arg(0), Key::String(key(&number_string(index))), arg(2))?;
+                let name = pkey(&number_string(index));
+                if let Some(result) =
+                    self.typed_create_data(arg(0), &name, arg(2), destination, host)?
+                {
+                    return Ok(result);
+                }
+                self.array_from_define(arg(0), name, arg(2))?;
                 JsValue::Undefined
             }
             _ => return Err(JsError::Internal("unknown Array.from intrinsic".into()).into()),

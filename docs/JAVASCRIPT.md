@@ -34,6 +34,10 @@ and VM limits. See STATUS.md for measured results and remaining blockers.
 The connected buffer, DataView, typed-array and shared-memory implementation
 contract is in [BINARY_DATA.md](BINARY_DATA.md), including storage ownership,
 portable addressability, resource limits and the remaining implementation sequence.
+The ten Number typed-array constructors share these buffers and implement
+integer-indexed properties, constructor overloads, reflection and resize/detach
+behavior. Their separate iterator, static and prototype algorithms remain further
+work; BigInt and shared memory require their own real value/storage models.
 The compact-interpreter priority, measurement plan and optional future execution
 tiers are described in [EXECUTION_TIERS.md](EXECUTION_TIERS.md).
 
@@ -175,9 +179,9 @@ static methods/accessors, computed names, inheritance, lexical `super`, and
 `new.target`. Derived constructors keep their initialization state in traced VM
 contexts, including arrows retained across yields and garbage collection. Fields,
 private members and static blocks remain explicit unsupported cases. Function,
-Array, ArrayBuffer and DataView subclassing is supported; Symbol is also a valid
-superclass, although `new Symbol` and a `super()` call to Symbol throw. Remaining
-intrinsic/native subclassing is unsupported.
+Array, ArrayBuffer, DataView and Number typed-array subclassing is supported;
+Symbol is also a valid superclass, although `new Symbol` and a `super()` call to
+Symbol throw. Remaining intrinsic/native subclassing is unsupported.
 Accessor-based superclass prototypes are explicitly rejected
 until class creation can suspend for that getter. Method parameters retain the
 existing destructuring/rest/default-parameter limits. Class name inference covers
@@ -278,8 +282,8 @@ bindings cannot replace internal constructors or well-known keys.
 coercion and falling back to the Array brand only when the hook is undefined.
 Live length and indexed reads preserve holes, abrupt exits and safe-integer limits.
 Array subclasses preserve `newTarget` and read its prototype before argument
-validation. ArrayBuffer and DataView also preserve `newTarget`; intrinsic
-superclasses beyond those listed above, Proxy and cross-realm object transfer
+validation. ArrayBuffer, DataView and Number typed arrays also preserve
+`newTarget`; intrinsic superclasses beyond those listed above, Proxy and cross-realm object transfer
 remain explicit limitations. Ordinary guest functions have readonly,
 configurable name/length properties and writable, nonconfigurable prototypes.
 

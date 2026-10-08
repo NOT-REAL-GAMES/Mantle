@@ -1,0 +1,597 @@
+{
+  "specification": "ECMA-262 16th edition, sections 10.4.5 and 23.2.5.1; every case expects Boolean true",
+  "preludeFixed": "var __ctors=[Int8Array,Uint8Array,Uint8ClampedArray,Int16Array,Uint16Array,Int32Array,Uint32Array,Float32Array,Float64Array]; for(var __c=0;__c<__ctors.length;__c++){var __v=new __ctors[__c](1);__v[0]=7;if(!ArrayBuffer.isView(__v)||__v[0]!==7)throw new Error(\"typed-array foundation unavailable\");}\n",
+  "preludeModern": "var __ctors=[Int8Array,Uint8Array,Uint8ClampedArray,Int16Array,Uint16Array,Int32Array,Uint32Array,Float16Array,Float32Array,Float64Array]; for(var __c=0;__c<__ctors.length;__c++){var __v=new __ctors[__c](1);__v[0]=7;if(!ArrayBuffer.isView(__v)||__v[0]!==7)throw new Error(\"typed-array foundation unavailable\");}\n",
+  "cases": [
+    {
+      "group": "families",
+      "name": "Int8Array constructor metadata and intrinsic hierarchy",
+      "modern": false,
+      "source": "var C=Int8Array, T=Object.getPrototypeOf(C), P=Object.getPrototypeOf(C.prototype), c=Object.getOwnPropertyDescriptor(C,'BYTES_PER_ELEMENT'),p=Object.getOwnPropertyDescriptor(C.prototype,'BYTES_PER_ELEMENT'),v=new C(3);\nvar result=C.name==='Int8Array' && C.length===3 && T.name==='TypedArray' && T.prototype===P && Object.getPrototypeOf(T)===Function.prototype && Object.getPrototypeOf(P)===Object.prototype && C.prototype.constructor===C && C.BYTES_PER_ELEMENT===1 && c.value===1 && !c.writable && !c.enumerable && !c.configurable && p.value===1 && !p.writable && !p.enumerable && !p.configurable && v.length===3 && v.byteLength===3*1 && v.byteOffset===0 && v[0]===0 && v[2]===0 && !Array.isArray(v) && ArrayBuffer.isView(v) && Object.prototype.toString.call(v)==='[object Int8Array]';"
+    },
+    {
+      "group": "families",
+      "name": "Int8Array Number conversion uses real shared storage",
+      "modern": false,
+      "source": "var v=new Int8Array([-1.75,257]),w=new Int8Array(v.buffer),x=new Int8Array(v);w[0]=42;\nvar result=x[0]===-1 && v[1]===1 && x[1]===1 && v[0]===42 && x.buffer!==v.buffer && w.buffer===v.buffer && x.byteOffset===0;"
+    },
+    {
+      "group": "families",
+      "name": "Int8Array call rejects before inspecting arguments",
+      "modern": false,
+      "source": "var n=0,o={get [Symbol.iterator](){n++;throw 'iterator';},valueOf:function(){n++;throw 'value';}},caught=false;\ntry{Int8Array(o);}catch(e){caught=e instanceof TypeError;}\nvar result=caught && n===0;"
+    },
+    {
+      "group": "families",
+      "name": "Int8Array numeric descriptors cannot become ordinary slots",
+      "modern": false,
+      "source": "var v=new Int8Array(2),x=Object.getOwnPropertyDescriptor(v,'0'),n=0,caught=0;\nObject.defineProperty(v,'0',{value:{valueOf:function(){n++;return 42;}}});\ntry{Object.defineProperty(v,'0',{configurable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{writable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{enumerable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{get:function(){return 9;}});}catch(e){if(e instanceof TypeError)caught++;}\nvar result=x.value===0 && x.writable && x.enumerable && x.configurable && v[0]===42 && n===1 && caught===4 && delete v[0]===false && delete v[2]===true && Object.keys(v).join(',')==='0,1';"
+    },
+    {
+      "group": "families",
+      "name": "Int8Array bound and derived constructors preserve slots",
+      "modern": false,
+      "source": "class Child extends Int8Array{}var v=new Child([1,2]),B=Child.bind(null,3),w=new B();\nvar result=Object.getPrototypeOf(v)===Child.prototype && Object.getPrototypeOf(w)===Child.prototype && v.length===2 && v[1]===2 && w.length===3 && ArrayBuffer.isView(v) && v instanceof Int8Array;"
+    },
+    {
+      "group": "families",
+      "name": "Uint8Array constructor metadata and intrinsic hierarchy",
+      "modern": false,
+      "source": "var C=Uint8Array, T=Object.getPrototypeOf(C), P=Object.getPrototypeOf(C.prototype), c=Object.getOwnPropertyDescriptor(C,'BYTES_PER_ELEMENT'),p=Object.getOwnPropertyDescriptor(C.prototype,'BYTES_PER_ELEMENT'),v=new C(3);\nvar result=C.name==='Uint8Array' && C.length===3 && T.name==='TypedArray' && T.prototype===P && Object.getPrototypeOf(T)===Function.prototype && Object.getPrototypeOf(P)===Object.prototype && C.prototype.constructor===C && C.BYTES_PER_ELEMENT===1 && c.value===1 && !c.writable && !c.enumerable && !c.configurable && p.value===1 && !p.writable && !p.enumerable && !p.configurable && v.length===3 && v.byteLength===3*1 && v.byteOffset===0 && v[0]===0 && v[2]===0 && !Array.isArray(v) && ArrayBuffer.isView(v) && Object.prototype.toString.call(v)==='[object Uint8Array]';"
+    },
+    {
+      "group": "families",
+      "name": "Uint8Array Number conversion uses real shared storage",
+      "modern": false,
+      "source": "var v=new Uint8Array([-1.75,257]),w=new Uint8Array(v.buffer),x=new Uint8Array(v);w[0]=42;\nvar result=x[0]===255 && v[1]===1 && x[1]===1 && v[0]===42 && x.buffer!==v.buffer && w.buffer===v.buffer && x.byteOffset===0;"
+    },
+    {
+      "group": "families",
+      "name": "Uint8Array call rejects before inspecting arguments",
+      "modern": false,
+      "source": "var n=0,o={get [Symbol.iterator](){n++;throw 'iterator';},valueOf:function(){n++;throw 'value';}},caught=false;\ntry{Uint8Array(o);}catch(e){caught=e instanceof TypeError;}\nvar result=caught && n===0;"
+    },
+    {
+      "group": "families",
+      "name": "Uint8Array numeric descriptors cannot become ordinary slots",
+      "modern": false,
+      "source": "var v=new Uint8Array(2),x=Object.getOwnPropertyDescriptor(v,'0'),n=0,caught=0;\nObject.defineProperty(v,'0',{value:{valueOf:function(){n++;return 42;}}});\ntry{Object.defineProperty(v,'0',{configurable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{writable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{enumerable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{get:function(){return 9;}});}catch(e){if(e instanceof TypeError)caught++;}\nvar result=x.value===0 && x.writable && x.enumerable && x.configurable && v[0]===42 && n===1 && caught===4 && delete v[0]===false && delete v[2]===true && Object.keys(v).join(',')==='0,1';"
+    },
+    {
+      "group": "families",
+      "name": "Uint8Array bound and derived constructors preserve slots",
+      "modern": false,
+      "source": "class Child extends Uint8Array{}var v=new Child([1,2]),B=Child.bind(null,3),w=new B();\nvar result=Object.getPrototypeOf(v)===Child.prototype && Object.getPrototypeOf(w)===Child.prototype && v.length===2 && v[1]===2 && w.length===3 && ArrayBuffer.isView(v) && v instanceof Uint8Array;"
+    },
+    {
+      "group": "families",
+      "name": "Uint8ClampedArray constructor metadata and intrinsic hierarchy",
+      "modern": false,
+      "source": "var C=Uint8ClampedArray, T=Object.getPrototypeOf(C), P=Object.getPrototypeOf(C.prototype), c=Object.getOwnPropertyDescriptor(C,'BYTES_PER_ELEMENT'),p=Object.getOwnPropertyDescriptor(C.prototype,'BYTES_PER_ELEMENT'),v=new C(3);\nvar result=C.name==='Uint8ClampedArray' && C.length===3 && T.name==='TypedArray' && T.prototype===P && Object.getPrototypeOf(T)===Function.prototype && Object.getPrototypeOf(P)===Object.prototype && C.prototype.constructor===C && C.BYTES_PER_ELEMENT===1 && c.value===1 && !c.writable && !c.enumerable && !c.configurable && p.value===1 && !p.writable && !p.enumerable && !p.configurable && v.length===3 && v.byteLength===3*1 && v.byteOffset===0 && v[0]===0 && v[2]===0 && !Array.isArray(v) && ArrayBuffer.isView(v) && Object.prototype.toString.call(v)==='[object Uint8ClampedArray]';"
+    },
+    {
+      "group": "families",
+      "name": "Uint8ClampedArray Number conversion uses real shared storage",
+      "modern": false,
+      "source": "var v=new Uint8ClampedArray([-1.75,257]),w=new Uint8ClampedArray(v.buffer),x=new Uint8ClampedArray(v);w[0]=42;\nvar result=x[0]===0 && v[1]===255 && x[1]===255 && v[0]===42 && x.buffer!==v.buffer && w.buffer===v.buffer && x.byteOffset===0;"
+    },
+    {
+      "group": "families",
+      "name": "Uint8ClampedArray call rejects before inspecting arguments",
+      "modern": false,
+      "source": "var n=0,o={get [Symbol.iterator](){n++;throw 'iterator';},valueOf:function(){n++;throw 'value';}},caught=false;\ntry{Uint8ClampedArray(o);}catch(e){caught=e instanceof TypeError;}\nvar result=caught && n===0;"
+    },
+    {
+      "group": "families",
+      "name": "Uint8ClampedArray numeric descriptors cannot become ordinary slots",
+      "modern": false,
+      "source": "var v=new Uint8ClampedArray(2),x=Object.getOwnPropertyDescriptor(v,'0'),n=0,caught=0;\nObject.defineProperty(v,'0',{value:{valueOf:function(){n++;return 42;}}});\ntry{Object.defineProperty(v,'0',{configurable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{writable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{enumerable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{get:function(){return 9;}});}catch(e){if(e instanceof TypeError)caught++;}\nvar result=x.value===0 && x.writable && x.enumerable && x.configurable && v[0]===42 && n===1 && caught===4 && delete v[0]===false && delete v[2]===true && Object.keys(v).join(',')==='0,1';"
+    },
+    {
+      "group": "families",
+      "name": "Uint8ClampedArray bound and derived constructors preserve slots",
+      "modern": false,
+      "source": "class Child extends Uint8ClampedArray{}var v=new Child([1,2]),B=Child.bind(null,3),w=new B();\nvar result=Object.getPrototypeOf(v)===Child.prototype && Object.getPrototypeOf(w)===Child.prototype && v.length===2 && v[1]===2 && w.length===3 && ArrayBuffer.isView(v) && v instanceof Uint8ClampedArray;"
+    },
+    {
+      "group": "families",
+      "name": "Int16Array constructor metadata and intrinsic hierarchy",
+      "modern": false,
+      "source": "var C=Int16Array, T=Object.getPrototypeOf(C), P=Object.getPrototypeOf(C.prototype), c=Object.getOwnPropertyDescriptor(C,'BYTES_PER_ELEMENT'),p=Object.getOwnPropertyDescriptor(C.prototype,'BYTES_PER_ELEMENT'),v=new C(3);\nvar result=C.name==='Int16Array' && C.length===3 && T.name==='TypedArray' && T.prototype===P && Object.getPrototypeOf(T)===Function.prototype && Object.getPrototypeOf(P)===Object.prototype && C.prototype.constructor===C && C.BYTES_PER_ELEMENT===2 && c.value===2 && !c.writable && !c.enumerable && !c.configurable && p.value===2 && !p.writable && !p.enumerable && !p.configurable && v.length===3 && v.byteLength===3*2 && v.byteOffset===0 && v[0]===0 && v[2]===0 && !Array.isArray(v) && ArrayBuffer.isView(v) && Object.prototype.toString.call(v)==='[object Int16Array]';"
+    },
+    {
+      "group": "families",
+      "name": "Int16Array Number conversion uses real shared storage",
+      "modern": false,
+      "source": "var v=new Int16Array([-1.75,257]),w=new Int16Array(v.buffer),x=new Int16Array(v);w[0]=42;\nvar result=x[0]===-1 && v[1]===257 && x[1]===257 && v[0]===42 && x.buffer!==v.buffer && w.buffer===v.buffer && x.byteOffset===0;"
+    },
+    {
+      "group": "families",
+      "name": "Int16Array call rejects before inspecting arguments",
+      "modern": false,
+      "source": "var n=0,o={get [Symbol.iterator](){n++;throw 'iterator';},valueOf:function(){n++;throw 'value';}},caught=false;\ntry{Int16Array(o);}catch(e){caught=e instanceof TypeError;}\nvar result=caught && n===0;"
+    },
+    {
+      "group": "families",
+      "name": "Int16Array numeric descriptors cannot become ordinary slots",
+      "modern": false,
+      "source": "var v=new Int16Array(2),x=Object.getOwnPropertyDescriptor(v,'0'),n=0,caught=0;\nObject.defineProperty(v,'0',{value:{valueOf:function(){n++;return 42;}}});\ntry{Object.defineProperty(v,'0',{configurable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{writable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{enumerable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{get:function(){return 9;}});}catch(e){if(e instanceof TypeError)caught++;}\nvar result=x.value===0 && x.writable && x.enumerable && x.configurable && v[0]===42 && n===1 && caught===4 && delete v[0]===false && delete v[2]===true && Object.keys(v).join(',')==='0,1';"
+    },
+    {
+      "group": "families",
+      "name": "Int16Array bound and derived constructors preserve slots",
+      "modern": false,
+      "source": "class Child extends Int16Array{}var v=new Child([1,2]),B=Child.bind(null,3),w=new B();\nvar result=Object.getPrototypeOf(v)===Child.prototype && Object.getPrototypeOf(w)===Child.prototype && v.length===2 && v[1]===2 && w.length===3 && ArrayBuffer.isView(v) && v instanceof Int16Array;"
+    },
+    {
+      "group": "families",
+      "name": "Uint16Array constructor metadata and intrinsic hierarchy",
+      "modern": false,
+      "source": "var C=Uint16Array, T=Object.getPrototypeOf(C), P=Object.getPrototypeOf(C.prototype), c=Object.getOwnPropertyDescriptor(C,'BYTES_PER_ELEMENT'),p=Object.getOwnPropertyDescriptor(C.prototype,'BYTES_PER_ELEMENT'),v=new C(3);\nvar result=C.name==='Uint16Array' && C.length===3 && T.name==='TypedArray' && T.prototype===P && Object.getPrototypeOf(T)===Function.prototype && Object.getPrototypeOf(P)===Object.prototype && C.prototype.constructor===C && C.BYTES_PER_ELEMENT===2 && c.value===2 && !c.writable && !c.enumerable && !c.configurable && p.value===2 && !p.writable && !p.enumerable && !p.configurable && v.length===3 && v.byteLength===3*2 && v.byteOffset===0 && v[0]===0 && v[2]===0 && !Array.isArray(v) && ArrayBuffer.isView(v) && Object.prototype.toString.call(v)==='[object Uint16Array]';"
+    },
+    {
+      "group": "families",
+      "name": "Uint16Array Number conversion uses real shared storage",
+      "modern": false,
+      "source": "var v=new Uint16Array([-1.75,257]),w=new Uint16Array(v.buffer),x=new Uint16Array(v);w[0]=42;\nvar result=x[0]===65535 && v[1]===257 && x[1]===257 && v[0]===42 && x.buffer!==v.buffer && w.buffer===v.buffer && x.byteOffset===0;"
+    },
+    {
+      "group": "families",
+      "name": "Uint16Array call rejects before inspecting arguments",
+      "modern": false,
+      "source": "var n=0,o={get [Symbol.iterator](){n++;throw 'iterator';},valueOf:function(){n++;throw 'value';}},caught=false;\ntry{Uint16Array(o);}catch(e){caught=e instanceof TypeError;}\nvar result=caught && n===0;"
+    },
+    {
+      "group": "families",
+      "name": "Uint16Array numeric descriptors cannot become ordinary slots",
+      "modern": false,
+      "source": "var v=new Uint16Array(2),x=Object.getOwnPropertyDescriptor(v,'0'),n=0,caught=0;\nObject.defineProperty(v,'0',{value:{valueOf:function(){n++;return 42;}}});\ntry{Object.defineProperty(v,'0',{configurable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{writable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{enumerable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{get:function(){return 9;}});}catch(e){if(e instanceof TypeError)caught++;}\nvar result=x.value===0 && x.writable && x.enumerable && x.configurable && v[0]===42 && n===1 && caught===4 && delete v[0]===false && delete v[2]===true && Object.keys(v).join(',')==='0,1';"
+    },
+    {
+      "group": "families",
+      "name": "Uint16Array bound and derived constructors preserve slots",
+      "modern": false,
+      "source": "class Child extends Uint16Array{}var v=new Child([1,2]),B=Child.bind(null,3),w=new B();\nvar result=Object.getPrototypeOf(v)===Child.prototype && Object.getPrototypeOf(w)===Child.prototype && v.length===2 && v[1]===2 && w.length===3 && ArrayBuffer.isView(v) && v instanceof Uint16Array;"
+    },
+    {
+      "group": "families",
+      "name": "Int32Array constructor metadata and intrinsic hierarchy",
+      "modern": false,
+      "source": "var C=Int32Array, T=Object.getPrototypeOf(C), P=Object.getPrototypeOf(C.prototype), c=Object.getOwnPropertyDescriptor(C,'BYTES_PER_ELEMENT'),p=Object.getOwnPropertyDescriptor(C.prototype,'BYTES_PER_ELEMENT'),v=new C(3);\nvar result=C.name==='Int32Array' && C.length===3 && T.name==='TypedArray' && T.prototype===P && Object.getPrototypeOf(T)===Function.prototype && Object.getPrototypeOf(P)===Object.prototype && C.prototype.constructor===C && C.BYTES_PER_ELEMENT===4 && c.value===4 && !c.writable && !c.enumerable && !c.configurable && p.value===4 && !p.writable && !p.enumerable && !p.configurable && v.length===3 && v.byteLength===3*4 && v.byteOffset===0 && v[0]===0 && v[2]===0 && !Array.isArray(v) && ArrayBuffer.isView(v) && Object.prototype.toString.call(v)==='[object Int32Array]';"
+    },
+    {
+      "group": "families",
+      "name": "Int32Array Number conversion uses real shared storage",
+      "modern": false,
+      "source": "var v=new Int32Array([-1.75,257]),w=new Int32Array(v.buffer),x=new Int32Array(v);w[0]=42;\nvar result=x[0]===-1 && v[1]===257 && x[1]===257 && v[0]===42 && x.buffer!==v.buffer && w.buffer===v.buffer && x.byteOffset===0;"
+    },
+    {
+      "group": "families",
+      "name": "Int32Array call rejects before inspecting arguments",
+      "modern": false,
+      "source": "var n=0,o={get [Symbol.iterator](){n++;throw 'iterator';},valueOf:function(){n++;throw 'value';}},caught=false;\ntry{Int32Array(o);}catch(e){caught=e instanceof TypeError;}\nvar result=caught && n===0;"
+    },
+    {
+      "group": "families",
+      "name": "Int32Array numeric descriptors cannot become ordinary slots",
+      "modern": false,
+      "source": "var v=new Int32Array(2),x=Object.getOwnPropertyDescriptor(v,'0'),n=0,caught=0;\nObject.defineProperty(v,'0',{value:{valueOf:function(){n++;return 42;}}});\ntry{Object.defineProperty(v,'0',{configurable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{writable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{enumerable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{get:function(){return 9;}});}catch(e){if(e instanceof TypeError)caught++;}\nvar result=x.value===0 && x.writable && x.enumerable && x.configurable && v[0]===42 && n===1 && caught===4 && delete v[0]===false && delete v[2]===true && Object.keys(v).join(',')==='0,1';"
+    },
+    {
+      "group": "families",
+      "name": "Int32Array bound and derived constructors preserve slots",
+      "modern": false,
+      "source": "class Child extends Int32Array{}var v=new Child([1,2]),B=Child.bind(null,3),w=new B();\nvar result=Object.getPrototypeOf(v)===Child.prototype && Object.getPrototypeOf(w)===Child.prototype && v.length===2 && v[1]===2 && w.length===3 && ArrayBuffer.isView(v) && v instanceof Int32Array;"
+    },
+    {
+      "group": "families",
+      "name": "Uint32Array constructor metadata and intrinsic hierarchy",
+      "modern": false,
+      "source": "var C=Uint32Array, T=Object.getPrototypeOf(C), P=Object.getPrototypeOf(C.prototype), c=Object.getOwnPropertyDescriptor(C,'BYTES_PER_ELEMENT'),p=Object.getOwnPropertyDescriptor(C.prototype,'BYTES_PER_ELEMENT'),v=new C(3);\nvar result=C.name==='Uint32Array' && C.length===3 && T.name==='TypedArray' && T.prototype===P && Object.getPrototypeOf(T)===Function.prototype && Object.getPrototypeOf(P)===Object.prototype && C.prototype.constructor===C && C.BYTES_PER_ELEMENT===4 && c.value===4 && !c.writable && !c.enumerable && !c.configurable && p.value===4 && !p.writable && !p.enumerable && !p.configurable && v.length===3 && v.byteLength===3*4 && v.byteOffset===0 && v[0]===0 && v[2]===0 && !Array.isArray(v) && ArrayBuffer.isView(v) && Object.prototype.toString.call(v)==='[object Uint32Array]';"
+    },
+    {
+      "group": "families",
+      "name": "Uint32Array Number conversion uses real shared storage",
+      "modern": false,
+      "source": "var v=new Uint32Array([-1.75,257]),w=new Uint32Array(v.buffer),x=new Uint32Array(v);w[0]=42;\nvar result=x[0]===4294967295 && v[1]===257 && x[1]===257 && v[0]===42 && x.buffer!==v.buffer && w.buffer===v.buffer && x.byteOffset===0;"
+    },
+    {
+      "group": "families",
+      "name": "Uint32Array call rejects before inspecting arguments",
+      "modern": false,
+      "source": "var n=0,o={get [Symbol.iterator](){n++;throw 'iterator';},valueOf:function(){n++;throw 'value';}},caught=false;\ntry{Uint32Array(o);}catch(e){caught=e instanceof TypeError;}\nvar result=caught && n===0;"
+    },
+    {
+      "group": "families",
+      "name": "Uint32Array numeric descriptors cannot become ordinary slots",
+      "modern": false,
+      "source": "var v=new Uint32Array(2),x=Object.getOwnPropertyDescriptor(v,'0'),n=0,caught=0;\nObject.defineProperty(v,'0',{value:{valueOf:function(){n++;return 42;}}});\ntry{Object.defineProperty(v,'0',{configurable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{writable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{enumerable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{get:function(){return 9;}});}catch(e){if(e instanceof TypeError)caught++;}\nvar result=x.value===0 && x.writable && x.enumerable && x.configurable && v[0]===42 && n===1 && caught===4 && delete v[0]===false && delete v[2]===true && Object.keys(v).join(',')==='0,1';"
+    },
+    {
+      "group": "families",
+      "name": "Uint32Array bound and derived constructors preserve slots",
+      "modern": false,
+      "source": "class Child extends Uint32Array{}var v=new Child([1,2]),B=Child.bind(null,3),w=new B();\nvar result=Object.getPrototypeOf(v)===Child.prototype && Object.getPrototypeOf(w)===Child.prototype && v.length===2 && v[1]===2 && w.length===3 && ArrayBuffer.isView(v) && v instanceof Uint32Array;"
+    },
+    {
+      "group": "families",
+      "name": "Float16Array constructor metadata and intrinsic hierarchy",
+      "modern": true,
+      "source": "var C=Float16Array, T=Object.getPrototypeOf(C), P=Object.getPrototypeOf(C.prototype), c=Object.getOwnPropertyDescriptor(C,'BYTES_PER_ELEMENT'),p=Object.getOwnPropertyDescriptor(C.prototype,'BYTES_PER_ELEMENT'),v=new C(3);\nvar result=C.name==='Float16Array' && C.length===3 && T.name==='TypedArray' && T.prototype===P && Object.getPrototypeOf(T)===Function.prototype && Object.getPrototypeOf(P)===Object.prototype && C.prototype.constructor===C && C.BYTES_PER_ELEMENT===2 && c.value===2 && !c.writable && !c.enumerable && !c.configurable && p.value===2 && !p.writable && !p.enumerable && !p.configurable && v.length===3 && v.byteLength===3*2 && v.byteOffset===0 && v[0]===0 && v[2]===0 && !Array.isArray(v) && ArrayBuffer.isView(v) && Object.prototype.toString.call(v)==='[object Float16Array]';"
+    },
+    {
+      "group": "families",
+      "name": "Float16Array Number conversion uses real shared storage",
+      "modern": true,
+      "source": "var v=new Float16Array([-1.75,257]),w=new Float16Array(v.buffer),x=new Float16Array(v);w[0]=42;\nvar result=x[0]===-1.75 && v[1]===257 && x[1]===257 && v[0]===42 && x.buffer!==v.buffer && w.buffer===v.buffer && x.byteOffset===0;"
+    },
+    {
+      "group": "families",
+      "name": "Float16Array call rejects before inspecting arguments",
+      "modern": true,
+      "source": "var n=0,o={get [Symbol.iterator](){n++;throw 'iterator';},valueOf:function(){n++;throw 'value';}},caught=false;\ntry{Float16Array(o);}catch(e){caught=e instanceof TypeError;}\nvar result=caught && n===0;"
+    },
+    {
+      "group": "families",
+      "name": "Float16Array numeric descriptors cannot become ordinary slots",
+      "modern": true,
+      "source": "var v=new Float16Array(2),x=Object.getOwnPropertyDescriptor(v,'0'),n=0,caught=0;\nObject.defineProperty(v,'0',{value:{valueOf:function(){n++;return 42;}}});\ntry{Object.defineProperty(v,'0',{configurable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{writable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{enumerable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{get:function(){return 9;}});}catch(e){if(e instanceof TypeError)caught++;}\nvar result=x.value===0 && x.writable && x.enumerable && x.configurable && v[0]===42 && n===1 && caught===4 && delete v[0]===false && delete v[2]===true && Object.keys(v).join(',')==='0,1';"
+    },
+    {
+      "group": "families",
+      "name": "Float16Array bound and derived constructors preserve slots",
+      "modern": true,
+      "source": "class Child extends Float16Array{}var v=new Child([1,2]),B=Child.bind(null,3),w=new B();\nvar result=Object.getPrototypeOf(v)===Child.prototype && Object.getPrototypeOf(w)===Child.prototype && v.length===2 && v[1]===2 && w.length===3 && ArrayBuffer.isView(v) && v instanceof Float16Array;"
+    },
+    {
+      "group": "families",
+      "name": "Float32Array constructor metadata and intrinsic hierarchy",
+      "modern": false,
+      "source": "var C=Float32Array, T=Object.getPrototypeOf(C), P=Object.getPrototypeOf(C.prototype), c=Object.getOwnPropertyDescriptor(C,'BYTES_PER_ELEMENT'),p=Object.getOwnPropertyDescriptor(C.prototype,'BYTES_PER_ELEMENT'),v=new C(3);\nvar result=C.name==='Float32Array' && C.length===3 && T.name==='TypedArray' && T.prototype===P && Object.getPrototypeOf(T)===Function.prototype && Object.getPrototypeOf(P)===Object.prototype && C.prototype.constructor===C && C.BYTES_PER_ELEMENT===4 && c.value===4 && !c.writable && !c.enumerable && !c.configurable && p.value===4 && !p.writable && !p.enumerable && !p.configurable && v.length===3 && v.byteLength===3*4 && v.byteOffset===0 && v[0]===0 && v[2]===0 && !Array.isArray(v) && ArrayBuffer.isView(v) && Object.prototype.toString.call(v)==='[object Float32Array]';"
+    },
+    {
+      "group": "families",
+      "name": "Float32Array Number conversion uses real shared storage",
+      "modern": false,
+      "source": "var v=new Float32Array([-1.75,257]),w=new Float32Array(v.buffer),x=new Float32Array(v);w[0]=42;\nvar result=x[0]===-1.75 && v[1]===257 && x[1]===257 && v[0]===42 && x.buffer!==v.buffer && w.buffer===v.buffer && x.byteOffset===0;"
+    },
+    {
+      "group": "families",
+      "name": "Float32Array call rejects before inspecting arguments",
+      "modern": false,
+      "source": "var n=0,o={get [Symbol.iterator](){n++;throw 'iterator';},valueOf:function(){n++;throw 'value';}},caught=false;\ntry{Float32Array(o);}catch(e){caught=e instanceof TypeError;}\nvar result=caught && n===0;"
+    },
+    {
+      "group": "families",
+      "name": "Float32Array numeric descriptors cannot become ordinary slots",
+      "modern": false,
+      "source": "var v=new Float32Array(2),x=Object.getOwnPropertyDescriptor(v,'0'),n=0,caught=0;\nObject.defineProperty(v,'0',{value:{valueOf:function(){n++;return 42;}}});\ntry{Object.defineProperty(v,'0',{configurable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{writable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{enumerable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{get:function(){return 9;}});}catch(e){if(e instanceof TypeError)caught++;}\nvar result=x.value===0 && x.writable && x.enumerable && x.configurable && v[0]===42 && n===1 && caught===4 && delete v[0]===false && delete v[2]===true && Object.keys(v).join(',')==='0,1';"
+    },
+    {
+      "group": "families",
+      "name": "Float32Array bound and derived constructors preserve slots",
+      "modern": false,
+      "source": "class Child extends Float32Array{}var v=new Child([1,2]),B=Child.bind(null,3),w=new B();\nvar result=Object.getPrototypeOf(v)===Child.prototype && Object.getPrototypeOf(w)===Child.prototype && v.length===2 && v[1]===2 && w.length===3 && ArrayBuffer.isView(v) && v instanceof Float32Array;"
+    },
+    {
+      "group": "families",
+      "name": "Float64Array constructor metadata and intrinsic hierarchy",
+      "modern": false,
+      "source": "var C=Float64Array, T=Object.getPrototypeOf(C), P=Object.getPrototypeOf(C.prototype), c=Object.getOwnPropertyDescriptor(C,'BYTES_PER_ELEMENT'),p=Object.getOwnPropertyDescriptor(C.prototype,'BYTES_PER_ELEMENT'),v=new C(3);\nvar result=C.name==='Float64Array' && C.length===3 && T.name==='TypedArray' && T.prototype===P && Object.getPrototypeOf(T)===Function.prototype && Object.getPrototypeOf(P)===Object.prototype && C.prototype.constructor===C && C.BYTES_PER_ELEMENT===8 && c.value===8 && !c.writable && !c.enumerable && !c.configurable && p.value===8 && !p.writable && !p.enumerable && !p.configurable && v.length===3 && v.byteLength===3*8 && v.byteOffset===0 && v[0]===0 && v[2]===0 && !Array.isArray(v) && ArrayBuffer.isView(v) && Object.prototype.toString.call(v)==='[object Float64Array]';"
+    },
+    {
+      "group": "families",
+      "name": "Float64Array Number conversion uses real shared storage",
+      "modern": false,
+      "source": "var v=new Float64Array([-1.75,257]),w=new Float64Array(v.buffer),x=new Float64Array(v);w[0]=42;\nvar result=x[0]===-1.75 && v[1]===257 && x[1]===257 && v[0]===42 && x.buffer!==v.buffer && w.buffer===v.buffer && x.byteOffset===0;"
+    },
+    {
+      "group": "families",
+      "name": "Float64Array call rejects before inspecting arguments",
+      "modern": false,
+      "source": "var n=0,o={get [Symbol.iterator](){n++;throw 'iterator';},valueOf:function(){n++;throw 'value';}},caught=false;\ntry{Float64Array(o);}catch(e){caught=e instanceof TypeError;}\nvar result=caught && n===0;"
+    },
+    {
+      "group": "families",
+      "name": "Float64Array numeric descriptors cannot become ordinary slots",
+      "modern": false,
+      "source": "var v=new Float64Array(2),x=Object.getOwnPropertyDescriptor(v,'0'),n=0,caught=0;\nObject.defineProperty(v,'0',{value:{valueOf:function(){n++;return 42;}}});\ntry{Object.defineProperty(v,'0',{configurable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{writable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{enumerable:false});}catch(e){if(e instanceof TypeError)caught++;}\ntry{Object.defineProperty(v,'0',{get:function(){return 9;}});}catch(e){if(e instanceof TypeError)caught++;}\nvar result=x.value===0 && x.writable && x.enumerable && x.configurable && v[0]===42 && n===1 && caught===4 && delete v[0]===false && delete v[2]===true && Object.keys(v).join(',')==='0,1';"
+    },
+    {
+      "group": "families",
+      "name": "Float64Array bound and derived constructors preserve slots",
+      "modern": false,
+      "source": "class Child extends Float64Array{}var v=new Child([1,2]),B=Child.bind(null,3),w=new B();\nvar result=Object.getPrototypeOf(v)===Child.prototype && Object.getPrototypeOf(w)===Child.prototype && v.length===2 && v[1]===2 && w.length===3 && ArrayBuffer.isView(v) && v instanceof Float64Array;"
+    },
+    {
+      "group": "constructors",
+      "name": "primitive length differs from boxed iterable and array-like objects",
+      "modern": false,
+      "source": "var a=new Uint8Array('3'),b=new Uint8Array(new Number(3)),c=new Uint8Array(new String('12')),d=new Uint8Array(null),e=new Uint8Array(-0.5),f=new Uint8Array(2.9),caught=0;\ntry{new Uint8Array(-1);}catch(x){if(x instanceof RangeError)caught++;}try{new Uint8Array(Symbol());}catch(x){if(x instanceof TypeError)caught++;}\nvar result=a.length===3 && a[0]===0 && b.length===0 && c.length===2 && c[0]===1 && c[1]===2 && d.length===0 && e.length===0 && f.length===2 && caught===2;"
+    },
+    {
+      "group": "constructors",
+      "name": "array-like length gets once then elements get and convert in order",
+      "modern": false,
+      "source": "var log='',source={get length(){log+='L';return {valueOf:function(){log+='N';return 2;}};},get 0(){log+='A';return {valueOf:function(){log+='a';return 17;}};},get 1(){log+='B';return {valueOf:function(){log+='b';return 29;}};}},v=new Uint8Array(source);\nvar result=log==='LNAaBb' && v.length===2 && v[0]===17 && v[1]===29;"
+    },
+    {
+      "group": "constructors",
+      "name": "iterator list is consumed before any element conversion",
+      "modern": false,
+      "source": "var log='',count=0,source={get length(){throw 'length';},[Symbol.iterator]:function(){log+='I';return {next:function(){log+='N';if(count++===2)return {done:true};var n=count;return {done:false,value:{valueOf:function(){log+='V'+n;return n+40;}}};},return:function(){log+='R';return {};}};}},v=new Uint8Array(source);\nvar result=log==='INNNV1V2' && v[0]===41 && v[1]===42;"
+    },
+    {
+      "group": "constructors",
+      "name": "iterator next is captured once and value conversion errors follow exhaustion",
+      "modern": false,
+      "source": "var log='',n=0,source={[Symbol.iterator]:function(){return {get next(){log+='G';return function(){log+='N';return ++n===1?{done:false,value:{valueOf:function(){log+='V';throw 'convert';}}}:{done:true};};},return:function(){log+='R';return {};}};}},caught=false;\ntry{new Uint8Array(source);}catch(e){caught=e==='convert';}var result=caught && log==='GNNV';"
+    },
+    {
+      "group": "constructors",
+      "name": "array-like failure preserves exception and stops subsequent getters",
+      "modern": false,
+      "source": "var marker={},log='',source={length:3,get 0(){log+='A';return 1;},get 1(){log+='B';throw marker;},get 2(){log+='wrong';return 3;}},caught=false;\ntry{new Uint8Array(source);}catch(e){caught=e===marker;}var result=caught && log==='AB';"
+    },
+    {
+      "group": "constructors",
+      "name": "typed source ignores public length iterator constructor and species",
+      "modern": false,
+      "source": "var source=new Uint8Array([1,2,255]);Object.defineProperty(source,'length',{get:function(){throw 'length';}});Object.defineProperty(source,Symbol.iterator,{get:function(){throw 'iterator';}});Object.defineProperty(source,'constructor',{get:function(){throw 'constructor';}});\nvar a=new Uint8Array(source),b=new Int16Array(source);var result=a.length===3 && a[2]===255 && b.length===3 && b[2]===255 && a.buffer!==source.buffer && b.buffer!==source.buffer;"
+    },
+    {
+      "group": "constructors",
+      "name": "buffer offsets align and fixed omitted length must divide element size",
+      "modern": false,
+      "source": "var b=new ArrayBuffer(7),caught=0,log='',x={valueOf:function(){log+='L';return 1;}};\ntry{new Uint16Array(b,1,x);}catch(e){if(e instanceof RangeError)caught++;}\ntry{new Uint16Array(b,2);}catch(e){if(e instanceof RangeError)caught++;}\nvar a=new Uint16Array(b,2,2);a[0]=0x1234;var d=new DataView(b),isLittle=new Uint8Array(new Uint16Array([1]).buffer)[0]===1;\nvar result=caught===2 && log==='' && a.buffer===b && a.byteOffset===2 && a.byteLength===4 && a.length===2 && d.getUint16(2,isLittle)===0x1234;"
+    },
+    {
+      "group": "constructors",
+      "name": "abstract TypedArray constructor rejects calls and construction",
+      "modern": false,
+      "source": "var T=Object.getPrototypeOf(Uint8Array),count=0;try{T();}catch(e){if(e instanceof TypeError)count++;}try{new T();}catch(e){if(e instanceof TypeError)count++;}\nvar result=count===2 && T.length===0 && T.name==='TypedArray' && Object.getOwnPropertyDescriptor(T,'prototype').value===T.prototype;"
+    },
+    {
+      "group": "constructors",
+      "name": "TypedArray species getter returns its receiver",
+      "modern": false,
+      "source": "var T=Object.getPrototypeOf(Uint8Array),d=Object.getOwnPropertyDescriptor(T,Symbol.species),x={},g=d.get;\nvar result=g.call(x)===x && g.call(null)===null && d.set===undefined && !d.enumerable && d.configurable && g.name==='get [Symbol.species]' && g.length===0 && Uint8Array[Symbol.species]===Uint8Array;"
+    },
+    {
+      "group": "numeric",
+      "name": "Uint8ClampedArray saturates and rounds halfway ties to even",
+      "modern": false,
+      "source": "var v=new Uint8ClampedArray([-1,NaN,0.5,1.5,2.5,3.5,254.5,255.5,Infinity,-Infinity]);\nvar result=Array.prototype.join.call(v,',')==='0,0,0,2,2,4,254,255,255,0';"
+    },
+    {
+      "group": "numeric",
+      "name": "Float16Array rounds directly from binary64 without double rounding",
+      "modern": true,
+      "source": "var v=new Float16Array([1+Math.pow(2,-11),1+Math.pow(2,-11)+Math.pow(2,-30),1+3*Math.pow(2,-11),Math.pow(2,-25),3*Math.pow(2,-25),-0,Infinity,NaN]);\nvar result=v[0]===1 && v[1]===1+Math.pow(2,-10) && v[2]===1+Math.pow(2,-9) && v[3]===0 && v[4]===Math.pow(2,-23) && Object.is(v[5],-0) && v[6]===Infinity && Number.isNaN(v[7]);"
+    },
+    {
+      "group": "numeric",
+      "name": "same-type float copy preserves NaN payload bytes",
+      "modern": false,
+      "source": "var b=new ArrayBuffer(8),u=new Uint8Array(b);for(var i=0;i<8;i++)u[i]=255;var a=new Float64Array(b),c=new Float64Array(a),v=new Uint8Array(c.buffer),ok=true;for(var i=0;i<8;i++)ok=ok && v[i]===255;\nvar result=ok && Number.isNaN(c[0]) && c.buffer!==b;"
+    },
+    {
+      "group": "numeric",
+      "name": "cross-type copy converts values instead of copying bytes",
+      "modern": false,
+      "source": "var a=new Float64Array([-1.75,257,NaN,-0]),b=new Int16Array(a),c=new Float32Array(a);\nvar result=b[0]===-1 && b[1]===257 && b[2]===0 && b[3]===0 && c[0]===-1.75 && c[1]===257 && Number.isNaN(c[2]) && Object.is(c[3],-0);"
+    },
+    {
+      "group": "properties",
+      "name": "invalid canonical numeric names never search the prototype",
+      "modern": false,
+      "source": "var t=new Uint8Array(1),p=Object.create(Uint8Array.prototype),names=['-0','-1','1.5','NaN','Infinity','-Infinity','1','9007199254740992'],hits=0;for(var i=0;i<names.length;i++)Object.defineProperty(p,names[i],{get:function(){hits++;return 99;},configurable:true});Object.setPrototypeOf(t,p);var ok=true;for(var j=0;j<names.length;j++)ok=ok && t[names[j]]===undefined && !(names[j] in t) && Object.getOwnPropertyDescriptor(t,names[j])===undefined;\nvar result=ok && hits===0;"
+    },
+    {
+      "group": "properties",
+      "name": "noncanonical names remain ordinary properties with normal order",
+      "modern": false,
+      "source": "var t=new Uint8Array(1),names=['01','1.0','1e0','+0',' 0','9007199254740993'],ok=true;for(var i=0;i<names.length;i++)t[names[i]]=i+10;for(var j=0;j<names.length;j++)ok=ok && t[names[j]]===j+10 && names[j] in t;\nvar result=ok && Object.keys(t).join('|')==='0|01|1.0|1e0|+0| 0|9007199254740993';"
+    },
+    {
+      "group": "properties",
+      "name": "same-receiver invalid indexed writes still convert without creating properties",
+      "modern": false,
+      "source": "var t=new Uint8Array(1),names=['-0','-1','1.5','NaN','Infinity','99'],log='';for(var i=0;i<names.length;i++)t[names[i]]={valueOf:function(){log+='V';return 42;}};t[-0]=7;\nvar result=log==='VVVVVV' && t[0]===7 && Object.keys(t).join(',')==='0';"
+    },
+    {
+      "group": "properties",
+      "name": "strict invalid indexed write succeeds but symbol value conversion throws",
+      "modern": false,
+      "source": "'use strict';var t=new Uint8Array(1),caught=false;t[2]=42;try{t[2]=Symbol();}catch(e){caught=e instanceof TypeError;}var result=caught && t[2]===undefined && Object.keys(t).length===1;"
+    },
+    {
+      "group": "properties",
+      "name": "different receiver uses ordinary own property without numeric coercion",
+      "modern": false,
+      "source": "var t=new Uint8Array([4]),o=Object.create(t),hits=0,v={valueOf:function(){hits++;return 9;}};o[0]=v;o[1]=v;o['-0']=v;\nvar d=Object.getOwnPropertyDescriptor(o,'0');var result=o[0]===v && t[0]===4 && hits===0 && d.writable && d.enumerable && d.configurable && !Object.prototype.hasOwnProperty.call(o,'1') && !Object.prototype.hasOwnProperty.call(o,'-0');",
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "10.4.5.6 steps1bii and2; 10.1.9.2 receiver branch",
+      "knownReferenceObservation": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    {
+      "group": "properties",
+      "name": "super indexed writes preserve a distinct receiver",
+      "modern": false,
+      "source": "var t=new Uint8Array([7]),o={m:function(){}};class C{setValue(v){super[0]=v;super[1]=v;}}Object.setPrototypeOf(C.prototype,t);var c=new C(),value={valueOf:function(){throw 'coerce';}};c.setValue(value);\nvar result=Object.prototype.hasOwnProperty.call(c,'0') && c[0]===value && !Object.prototype.hasOwnProperty.call(c,'1') && t[0]===7;",
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "10.4.5.6 steps1bii and2; super supplies distinct Receiver",
+      "knownReferenceObservation": {
+        "error": {
+          "name": null,
+          "message": "coerce"
+        }
+      }
+    },
+    {
+      "group": "properties",
+      "name": "define invalid index or forbidden flags rejects before conversion",
+      "modern": false,
+      "source": "var t=new Uint8Array(1),n=0,caught=0,v={valueOf:function(){n++;return 9;}},ds=[['2',{value:v}],['-0',{value:v}],['0',{value:v,configurable:false}],['0',{value:v,enumerable:false}],['0',{value:v,writable:false}]];\nfor(var i=0;i<ds.length;i++)try{Object.defineProperty(t,ds[i][0],ds[i][1]);}catch(e){if(e instanceof TypeError)caught++;}var result=n===0 && caught===5 && t[0]===0;"
+    },
+    {
+      "group": "properties",
+      "name": "own keys list live elements before ordinary strings and symbols",
+      "modern": false,
+      "source": "var t=new Uint8Array([4,5]),s=Symbol('x');t.z=1;t.a=2;t[s]=3;var ks=Reflect.ownKeys(t);var result=ks.length===5 && ks[0]==='0' && ks[1]==='1' && ks[2]==='z' && ks[3]==='a' && ks[4]===s && Object.getOwnPropertyNames(t).join(',')==='0,1,z,a' && Object.getOwnPropertySymbols(t)[0]===s;"
+    },
+    {
+      "group": "properties",
+      "name": "public buffer and length shadowing cannot affect indexed access",
+      "modern": false,
+      "source": "var t=new Uint8Array([41,42]),P=Object.getPrototypeOf(Uint8Array.prototype),b=t.buffer;Object.defineProperty(t,'length',{value:99});Object.defineProperty(t,'buffer',{value:null});Object.defineProperty(t,'byteOffset',{value:99});t[1]=7;\nvar result=t[0]===41 && new Uint8Array(b)[1]===7 && Object.getOwnPropertyDescriptor(P,'length').get.call(t)===2 && Object.getOwnPropertyDescriptor(P,'buffer').get.call(t)===b;"
+    },
+    {
+      "group": "properties",
+      "name": "Object.assign and spread use exotic reads and writes",
+      "modern": false,
+      "source": "var t=new Uint8Array(2),log='';Object.assign(t,{0:{valueOf:function(){log+='A';return 257;}},1:{valueOf:function(){log+='B';return 258;}},2:{valueOf:function(){log+='C';return 259;}}});var copy={...t};\nvar result=log==='ABC' && t[0]===1 && t[1]===2 && t[2]===undefined && copy[0]===1 && copy[1]===2 && Object.keys(copy).join(',')==='0,1';"
+    },
+    {
+      "group": "integrity",
+      "name": "fixed nonempty views can prevent extensions but cannot seal or freeze",
+      "modern": false,
+      "source": "var a=new Uint8Array(1),b=new Uint8Array(1),c=new Uint8Array(1),caught=0;Object.preventExtensions(a);a[0]=9;try{Object.seal(b);}catch(e){if(e instanceof TypeError)caught++;}try{Object.freeze(c);}catch(e){if(e instanceof TypeError)caught++;}\nvar result=a[0]===9 && !Object.isExtensible(a) && !Object.isSealed(a) && !Object.isFrozen(a) && !Object.isExtensible(b) && !Object.isExtensible(c) && caught===2 && Object.getOwnPropertyDescriptor(b,'0').configurable;",
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "7.3.16 TestIntegrityLevel examines configurable:true virtual descriptors from10.4.5.2",
+      "knownReferenceObservation": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    {
+      "group": "integrity",
+      "name": "zero-length fixed views seal and freeze with ordinary properties",
+      "modern": false,
+      "source": "var a=new Uint8Array(0),b=new Uint8Array(0);a.x=1;Object.seal(a);Object.freeze(b);var result=Object.isSealed(a) && !Object.isFrozen(a) && Object.isFrozen(b) && !Object.isExtensible(a) && !Object.getOwnPropertyDescriptor(a,'x').configurable;"
+    },
+    {
+      "group": "accessors",
+      "name": "typed accessors require a real brand and tag getter is generic",
+      "modern": false,
+      "source": "var P=Object.getPrototypeOf(Uint8Array.prototype),names=['length','byteLength','byteOffset','buffer'],bad=[{},P,Uint8Array.prototype,Object.create(Uint8Array.prototype)],caught=0,ok=true;for(var i=0;i<names.length;i++){var d=Object.getOwnPropertyDescriptor(P,names[i]);ok=ok && d.set===undefined && !d.enumerable && d.configurable && d.get.name==='get '+names[i] && d.get.length===0;for(var j=0;j<bad.length;j++)try{d.get.call(bad[j]);}catch(e){if(e instanceof TypeError)caught++;}}\nvar g=Object.getOwnPropertyDescriptor(P,Symbol.toStringTag).get;var result=ok && caught===16 && g.call({})===undefined && g.call(null)===undefined && g.call(new Uint8Array(0))==='Uint8Array' && !ArrayBuffer.isView(Object.create(Uint8Array.prototype));"
+    },
+    {
+      "group": "resizable",
+      "name": "fixed and tracking lengths recover after shrink and grow",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(8,{maxByteLength:16}),fixed=new Uint16Array(b,2,2),tracking=new Uint16Array(b,2),whole=new Uint16Array(b);fixed[0]=42;b.resize(3);var ok=fixed.length===0 && fixed.byteLength===0 && fixed.byteOffset===0 && tracking.length===0 && tracking.byteOffset===2 && whole.length===1 && fixed[0]===undefined;b.resize(8);\nvar result=ok && fixed.length===2 && fixed.byteOffset===2 && tracking.length===3 && whole.length===4 && Object.keys(fixed).join(',')==='0,1';"
+    },
+    {
+      "group": "resizable",
+      "name": "resizable remainder is floored while fixed-buffer remainder rejects",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(7,{maxByteLength:12}),v=new Uint16Array(b,2),caught=false;try{new Uint16Array(new ArrayBuffer(7),2);}catch(e){caught=e instanceof RangeError;}b.resize(9);var result=caught && v.length===3 && v.byteLength===6 && v.byteOffset===2;"
+    },
+    {
+      "group": "resizable",
+      "name": "buffer length coercion can resize and uses final buffer length",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(2,{maxByteLength:8}),log='',v=new Uint16Array(b,{valueOf:function(){log+='O';return 2;}},{valueOf:function(){log+='L';b.resize(6);return 2;}});\nvar result=log==='OL' && v.length===2 && v.byteOffset===2 && v.byteLength===4;"
+    },
+    {
+      "group": "resizable",
+      "name": "detached buffer converts aligned offset and explicit length before rejection",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(8);b.transfer();var log='',caught=false;try{new Uint16Array(b,{valueOf:function(){log+='O';return 0;}},{valueOf:function(){log+='L';return 1;}});}catch(e){caught=e instanceof TypeError;}var result=caught && log==='OL';"
+    },
+    {
+      "group": "resizable",
+      "name": "detachment during offset still converts explicit length but misalignment wins",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(8),log='',caught=0;try{new Uint16Array(b,{valueOf:function(){log+='O';b.transfer();return 0;}},{valueOf:function(){log+='L';return 1;}});}catch(e){if(e instanceof TypeError)caught++;}try{new Uint16Array(b,1,{valueOf:function(){log+='wrong';return 1;}});}catch(e){if(e instanceof RangeError)caught++;}var result=caught===2 && log==='OL';"
+    },
+    {
+      "group": "resizable",
+      "name": "invalid index can become valid during same-receiver conversion",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(1,{maxByteLength:8}),t=new Uint8Array(b);t[3]={valueOf:function(){b.resize(4);return 42;}};var result=t.length===4 && t[3]===42;"
+    },
+    {
+      "group": "resizable",
+      "name": "shrink and detach during set conversion prevent writes without throwing",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(4,{maxByteLength:8}),t=new Uint8Array(b),log='';t[3]={valueOf:function(){log+='S';b.resize(2);return 42;}};t[0]={valueOf:function(){log+='D';b.transfer();return 9;}};t[0]={valueOf:function(){log+='A';return 7;}};\nvar result=log==='SDA' && t.length===0 && t.byteOffset===0 && t.byteLength===0 && t.buffer===b && ArrayBuffer.isView(t) && t[0]===undefined && !('0' in t);"
+    },
+    {
+      "group": "resizable",
+      "name": "valid define can detach during conversion and still succeeds",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(1),t=new Uint8Array(b),n=0;var r=Object.defineProperty(t,'0',{value:{valueOf:function(){n++;b.transfer();return 42;}}});var result=r===t && n===1 && t.length===0 && Object.getOwnPropertyDescriptor(t,'0')===undefined;"
+    },
+    {
+      "group": "resizable",
+      "name": "invalid define rejects before a value can grow the buffer",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(1,{maxByteLength:8}),t=new Uint8Array(b),n=0,caught=false;try{Object.defineProperty(t,'3',{value:{valueOf:function(){n++;b.resize(4);return 42;}}});}catch(e){caught=e instanceof TypeError;}var result=caught && n===0 && b.byteLength===1;"
+    },
+    {
+      "group": "resizable",
+      "name": "typed source copy rejects detached and out-of-bounds before iterator lookups",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(4,{maxByteLength:8}),t=new Uint8Array(b,2,2),log='',caught=0;Object.defineProperty(t,Symbol.iterator,{get:function(){log+='wrong';throw 'iterator';}});b.resize(1);try{new Uint16Array(t);}catch(e){if(e instanceof TypeError)caught++;}b.resize(4);var ok=new Uint8Array(t).length===2;b.transfer();try{new Uint8Array(t);}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2 && ok && log==='';"
+    },
+    {
+      "group": "resizable",
+      "name": "preventExtensions rejects both fixed and auto resizable views without mutation",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(4,{maxByteLength:8}),a=new Uint8Array(b,0,2),t=new Uint8Array(b),caught=0;try{Object.preventExtensions(a);}catch(e){if(e instanceof TypeError)caught++;}try{Object.seal(t);}catch(e){if(e instanceof TypeError)caught++;}try{Object.freeze(a);}catch(e){if(e instanceof TypeError)caught++;}var result=caught===3 && Object.isExtensible(a) && Object.isExtensible(t);"
+    },
+    {
+      "group": "resizable",
+      "name": "detached indices disappear but expandos and tag remain",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(2),t=new Uint8Array(b),s=Symbol();t.x=1;t[s]=2;b.transfer();var k=Reflect.ownKeys(t);var result=k.length===2 && k[0]==='x' && k[1]===s && delete t[0] && Object.prototype.toString.call(t)==='[object Uint8Array]' && Object.getOwnPropertyDescriptor(t,'0')===undefined;"
+    },
+    {
+      "group": "yielding",
+      "name": "array-like conversion yields and reenters shared storage",
+      "modern": false,
+      "source": "var b=new ArrayBuffer(2),t=new Uint8Array(b),log='',source={length:2,get 0(){for(var i=0;i<1200;i++){}t[0]=7;log+='G';return {valueOf:function(){for(var j=0;j<1200;j++){}log+='V';return t[0]+35;}};},get 1(){log+='H';return new DataView(b).getUint8(0);}};var v=new Uint8Array(source);var result=log==='GVH' && v[0]===42 && v[1]===7;"
+    },
+    {
+      "group": "properties",
+      "name": "Object.hasOwn and full descriptors include virtual elements",
+      "modern": false,
+      "source": "var t=new Uint8Array([42,7]),d=Object.getOwnPropertyDescriptors(t);var result=Object.hasOwn(t,'0') && !Object.hasOwn(t,'2') && !Object.hasOwn(t,'-0') && Object.keys(d).join(',')==='0,1' && d[0].value===42 && d[0].writable && d[0].enumerable && d[0].configurable;"
+    },
+    {
+      "group": "properties",
+      "name": "custom Array map species stores through integer-indexed DefineOwnProperty",
+      "modern": false,
+      "source": "var out=new Uint8Array(2),a=[1,2],log='';a.constructor={[Symbol.species]:function(n){log+='N'+n;return out;}};var b=a.map(function(x){log+='C'+x;return {valueOf:function(){log+='V'+x;return 256+x;}};});var result=b===out && out[0]===1 && out[1]===2 && log==='N2C1V1C2V2';"
+    },
+    {
+      "group": "properties",
+      "name": "custom Array filter species stores through integer-indexed DefineOwnProperty",
+      "modern": false,
+      "source": "var out=new Uint8Array(2),x={valueOf:function(){return 42;}},a=[x,x],called=0;a.constructor={[Symbol.species]:function(n){called=n+1;return out;}};var b=a.filter(function(){return true;});var result=b===out && out[0]===42 && out[1]===42 && called===1;"
+    },
+    {
+      "group": "properties",
+      "name": "defineProperties converts collected descriptors before indexed values",
+      "modern": false,
+      "source": "var t=new Uint8Array(2),log='',props={get 0(){log+='A';return {value:{valueOf:function(){log+='a';return 257;}}};},get 1(){log+='B';return {value:{valueOf:function(){log+='b';return 258;}}};}};Object.defineProperties(t,props);var result=log==='ABab' && t[0]===1 && t[1]===2;"
+    },
+    {
+      "group": "properties",
+      "name": "strict indexed deletion rejects only existing valid elements",
+      "modern": false,
+      "source": "'use strict';var t=new Uint8Array(1),caught=false;try{delete t[0];}catch(e){caught=e instanceof TypeError;}var result=caught && delete t[1] && delete t['-0'] && t[0]===0;"
+    },
+    {
+      "group": "resizable",
+      "name": "descriptor getter detachment invalidates index before value conversion",
+      "modern": true,
+      "source": "var b=new ArrayBuffer(1),t=new Uint8Array(b),log='',caught=false;try{Object.defineProperty(t,'0',{get value(){log+='D';b.transfer();return {valueOf:function(){log+='wrong';return 42;}};}});}catch(e){caught=e instanceof TypeError;}var result=caught && log==='D' && t.length===0;"
+    }
+  ]
+}

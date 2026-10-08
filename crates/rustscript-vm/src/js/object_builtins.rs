@@ -1,6 +1,6 @@
 //! Edition-16 Object utilities. Guest conversions and iterator operations use
 //! trusted continuation frames; own descriptors never invoke value getters.
-use super::object_spread::DataKey;
+use super::object_spread::{DataKey, KeyRef};
 use super::*;
 use JsConstant as C;
 use JsInstruction as I;
@@ -87,10 +87,21 @@ impl JsRuntime {
                 self.charge(name.scan_work(self.get_object(target)?))?;
                 let name = self.data_key(&property)?;
                 let object = self.get_object(target)?;
-                let present = object
-                    .properties
-                    .iter()
-                    .any(|property| name.matches(&property.key))
+                let typed_present = if let (ObjectKind::TypedArray(view), KeyRef::String(text)) =
+                    (&object.kind, name)
+                {
+                    typed_arrays::canonical_units(text)
+                        .map(|index| self.typed_valid(*view, index))
+                        .transpose()?
+                        .unwrap_or(false)
+                } else {
+                    false
+                };
+                let present = typed_present
+                    || object
+                        .properties
+                        .iter()
+                        .any(|property| name.matches(&property.key))
                     || matches!(&object.kind, ObjectKind::Boxed(JsValue::String(text))
                         if name.index().is_some_and(|index| (index as usize) < text.len()));
                 JsValue::Boolean(present)
@@ -311,6 +322,23 @@ impl JsRuntime {
                 writable: property.writable,
                 enumerable: property.enumerable,
                 configurable: property.configurable,
+            }
+        } else if let (ObjectKind::TypedArray(view), KeyRef::String(text)) = (&object.kind, lookup)
+        {
+            let Some(index) = typed_arrays::canonical_units(text) else {
+                return Ok(JsValue::Undefined);
+            };
+            if !self.typed_valid(*view, index)? {
+                return Ok(JsValue::Undefined);
+            }
+            DescriptorValues {
+                value: JsValue::Number(self.typed_read(*view, index as u64)?),
+                getter: JsValue::Undefined,
+                setter: JsValue::Undefined,
+                accessor: false,
+                writable: true,
+                enumerable: true,
+                configurable: true,
             }
         } else if let ObjectKind::Boxed(JsValue::String(text)) = &object.kind {
             let Some(unit) = lookup

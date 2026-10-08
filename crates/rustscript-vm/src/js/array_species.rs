@@ -130,7 +130,13 @@ impl JsRuntime {
                 if !(0.0..=array_like::MAX_LENGTH as f64).contains(&index) || index.fract() != 0.0 {
                     return Err(JsError::Verification("species index is invalid".into()).into());
                 }
-                self.array_from_define(arg(1), pkey(&number_string(index)), arg(3))?;
+                let name = pkey(&number_string(index));
+                if let Some(result) =
+                    self.typed_create_data(arg(1), &name, arg(3), destination, host)?
+                {
+                    return Ok(result);
+                }
+                self.array_from_define(arg(1), name, arg(3))?;
                 JsValue::Undefined
             }
             "prototype" => {

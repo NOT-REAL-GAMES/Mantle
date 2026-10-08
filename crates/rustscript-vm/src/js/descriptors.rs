@@ -152,6 +152,11 @@ impl JsRuntime {
             }
             "[[descriptor.apply]]" => {
                 let property = self.coerce_property_key(&arg(1))?;
+                if let Some(result) =
+                    self.typed_define_descriptor(arg(0), &property, arg(2), destination, host)?
+                {
+                    return Ok(result);
+                }
                 self.define_descriptor(arg(0), property, arg(2), host)?;
                 arg(0)
             }

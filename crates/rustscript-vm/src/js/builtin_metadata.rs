@@ -7,7 +7,17 @@
 use super::*;
 
 fn builtin_length(name: &str) -> Option<u8> {
+    if typed_arrays::Element::from_name(name).is_some() {
+        return Some(3);
+    }
     Some(match name {
+        "TypedArray"
+        | "TypedArray.get [Symbol.species]"
+        | "TypedArray.prototype.get buffer"
+        | "TypedArray.prototype.get byteLength"
+        | "TypedArray.prototype.get byteOffset"
+        | "TypedArray.prototype.get length"
+        | "TypedArray.prototype.get [Symbol.toStringTag]" => 0,
         "ArrayBuffer.prototype.transfer"
         | "ArrayBuffer.prototype.transferToFixedLength"
         | "ArrayBuffer.get [Symbol.species]"
@@ -280,6 +290,9 @@ fn builtin_length(name: &str) -> Option<u8> {
 }
 
 pub(super) fn is_constructor(name: &str) -> bool {
+    if name == "TypedArray" || typed_arrays::Element::from_name(name).is_some() {
+        return true;
+    }
     matches!(
         name,
         "ArrayBuffer"
@@ -315,9 +328,10 @@ impl JsRuntime {
         let name = match builtin {
             "Function.prototype.empty" | "ThrowTypeError" => "",
             "Symbol.prototype.description" => "get description",
-            "Array.get [Symbol.species]" | "ArrayBuffer.get [Symbol.species]" => {
-                "get [Symbol.species]"
-            }
+            "TypedArray.prototype.get [Symbol.toStringTag]" => "get [Symbol.toStringTag]",
+            "Array.get [Symbol.species]"
+            | "ArrayBuffer.get [Symbol.species]"
+            | "TypedArray.get [Symbol.species]" => "get [Symbol.species]",
             "Iterator.prototype.[Symbol.iterator]" | "String.prototype.[Symbol.iterator]" => {
                 "[Symbol.iterator]"
             }

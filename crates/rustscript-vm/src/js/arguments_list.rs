@@ -286,6 +286,16 @@ impl JsRuntime {
         state.payload_bytes = new_payload;
         Ok(())
     }
+    pub(super) fn arguments_length(&self, list: &JsValue) -> Result<usize, JsError> {
+        Ok(self.argument_list(list)?.values.len())
+    }
+    pub(super) fn arguments_value(&self, list: &JsValue, index: usize) -> Result<JsValue, JsError> {
+        self.argument_list(list)?
+            .values
+            .get(index)
+            .cloned()
+            .ok_or_else(invalid)
+    }
     pub(super) fn arguments_take(&mut self, list: &JsValue) -> Result<Vec<JsValue>, JsError> {
         let state = self.argument_list_mut(list)?;
         state.consumed = true;

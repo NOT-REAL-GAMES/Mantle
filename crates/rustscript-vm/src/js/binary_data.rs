@@ -5,7 +5,7 @@ use super::*;
 mod binary_numeric;
 #[path = "binary_helpers.rs"]
 mod helpers;
-use binary_numeric::ViewElement;
+pub(super) use binary_numeric::ViewElement;
 
 #[derive(Clone, Debug)]
 pub(super) struct Buffer {
@@ -136,7 +136,12 @@ impl JsRuntime {
         }
         Ok(())
     }
-    fn binary_accessor(&mut self, target: u64, key: Key, getter: JsValue) -> Result<(), JsError> {
+    pub(super) fn binary_accessor(
+        &mut self,
+        target: u64,
+        key: Key,
+        getter: JsValue,
+    ) -> Result<(), JsError> {
         self.define_accessor(target, key.clone(), Some(getter), None)?;
         let property = self
             .get_object_mut(target)?
@@ -153,13 +158,13 @@ impl JsRuntime {
     pub fn create_array_buffer_detacher(&mut self) -> Result<JsValue, JsError> {
         self.builtin("test262.detachArrayBuffer")
     }
-    fn buffer(&self, id: u64) -> Result<&Buffer, Fault> {
+    pub(super) fn buffer(&self, id: u64) -> Result<&Buffer, Fault> {
         match &self.get_object(id)?.kind {
             ObjectKind::ArrayBuffer(buffer) => Ok(buffer),
             _ => Err(JsException::type_error("receiver is not an ArrayBuffer").into()),
         }
     }
-    fn buffer_mut(&mut self, id: u64) -> Result<&mut Buffer, JsError> {
+    pub(super) fn buffer_mut(&mut self, id: u64) -> Result<&mut Buffer, JsError> {
         match &mut self.get_object_mut(id)?.kind {
             ObjectKind::ArrayBuffer(buffer) => Ok(buffer),
             _ => Err(invalid()),
@@ -172,7 +177,7 @@ impl JsRuntime {
             _ => Err(JsException::type_error("receiver is not a DataView").into()),
         }
     }
-    fn attached_length(&self, id: u64) -> Result<u64, Fault> {
+    pub(super) fn attached_length(&self, id: u64) -> Result<u64, Fault> {
         let buffer = self.buffer(id)?;
         if buffer.data.is_none() {
             return Err(JsException::type_error("ArrayBuffer is detached").into());
@@ -194,7 +199,12 @@ impl JsRuntime {
             .ok_or_else(|| JsError::Internal("buffer capacity accounting underflow".into()))?;
         Ok(())
     }
-    fn new_buffer(&mut self, length: u64, max: Option<u64>, proto: u64) -> Result<JsValue, Fault> {
+    pub(super) fn new_buffer(
+        &mut self,
+        length: u64,
+        max: Option<u64>,
+        proto: u64,
+    ) -> Result<JsValue, Fault> {
         if max.is_some_and(|n| length > n) {
             return Err(range("byteLength exceeds maxByteLength"));
         }
@@ -236,7 +246,7 @@ impl JsRuntime {
         self.buffer_mut(object_id(&value)?)?.data = Some(data);
         Ok(value)
     }
-    fn fill_buffer_chunk(&mut self, id: u64) -> Result<bool, Fault> {
+    pub(super) fn fill_buffer_chunk(&mut self, id: u64) -> Result<bool, Fault> {
         let buffer = self.buffer(id)?;
         let Some(pending) = buffer.pending else {
             return Ok(true);
@@ -276,7 +286,7 @@ impl JsRuntime {
         }
         Ok(())
     }
-    fn claim_binary_scratch(&mut self, value: JsValue) -> ResultValue {
+    pub(super) fn claim_binary_scratch(&mut self, value: JsValue) -> ResultValue {
         let id = object_id(&value)?;
         let frame = self.frames.last_mut().ok_or_else(invalid)?;
         if frame.binary_scratch.is_some() {
@@ -285,7 +295,7 @@ impl JsRuntime {
         frame.binary_scratch = Some(id);
         Ok(value)
     }
-    fn publish_binary_scratch(&mut self, id: u64) -> Result<(), JsError> {
+    pub(super) fn publish_binary_scratch(&mut self, id: u64) -> Result<(), JsError> {
         let frame = self.frames.last_mut().ok_or_else(invalid)?;
         if frame.binary_scratch != Some(id) {
             return Err(invalid());
@@ -303,7 +313,7 @@ impl JsRuntime {
             });
         }
     }
-    fn binary_prototype(&self, value: JsValue, fallback: u64) -> Result<u64, Fault> {
+    pub(super) fn binary_prototype(&self, value: JsValue, fallback: u64) -> Result<u64, Fault> {
         match value {
             JsValue::Object(id) => {
                 self.get_object(id)?;
@@ -316,7 +326,7 @@ impl JsRuntime {
             _ => Ok(fallback),
         }
     }
-    fn copy_buffer_chunk(
+    pub(super) fn copy_buffer_chunk(
         &mut self,
         source: u64,
         target: u64,
@@ -374,7 +384,7 @@ impl JsRuntime {
             return Ok(InvocationResult::Value(this));
         }
         if name == "ArrayBuffer.isView" {
-            let value = matches!(arg(0), JsValue::Object(id) if self.get_object(id).is_ok_and(|o|matches!(o.kind,ObjectKind::DataView(_))));
+            let value = matches!(arg(0), JsValue::Object(id) if self.get_object(id).is_ok_and(|o|matches!(o.kind,ObjectKind::DataView(_) | ObjectKind::TypedArray(_))));
             return Ok(InvocationResult::Value(JsValue::Boolean(value)));
         }
         if name == "test262.detachArrayBuffer" {

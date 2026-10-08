@@ -4,7 +4,7 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
-pub(super) enum ViewElement {
+pub(crate) enum ViewElement {
     Int8,
     Uint8,
     Int16,
@@ -17,7 +17,7 @@ pub(super) enum ViewElement {
 }
 
 impl ViewElement {
-    pub(super) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 9] = [
         Self::Int8,
         Self::Uint8,
         Self::Int16,
@@ -29,7 +29,7 @@ impl ViewElement {
         Self::Float64,
     ];
 
-    pub(super) const fn width(self) -> usize {
+    pub(crate) const fn width(self) -> usize {
         match self {
             Self::Int8 | Self::Uint8 => 1,
             Self::Int16 | Self::Uint16 | Self::Float16 => 2,
@@ -38,7 +38,7 @@ impl ViewElement {
         }
     }
 
-    pub(super) fn read(self, bytes: &[u8], little_endian: bool) -> f64 {
+    pub(crate) fn read(self, bytes: &[u8], little_endian: bool) -> f64 {
         let mut bits = 0u64;
         let bytes = &bytes[..self.width()];
         if little_endian {
@@ -63,7 +63,7 @@ impl ViewElement {
         }
     }
 
-    pub(super) fn write(self, value: f64, little_endian: bool) -> ([u8; 8], usize) {
+    pub(crate) fn write(self, value: f64, little_endian: bool) -> ([u8; 8], usize) {
         let bits = match self {
             Self::Int8 | Self::Uint8 | Self::Int16 | Self::Uint16 | Self::Int32 | Self::Uint32 => {
                 u64::from(to_uint32(value))

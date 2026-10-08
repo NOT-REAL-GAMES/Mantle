@@ -1101,9 +1101,8 @@ mod tests {
     #[test]
     fn helper_admission_covers_optional_family_branches_without_silent_omission() {
         for (name, missing) in [
-            ("resizableArrayBufferUtils.js", "Uint8Array"),
-            ("testTypedArray.js", "Float64Array"),
-            ("testBigIntTypedArray.js", "Int8Array"),
+            ("resizableArrayBufferUtils.js", "BigInt64Array"),
+            ("testBigIntTypedArray.js", "BigInt64Array"),
             ("typeCoercion.js", "BigInt"),
             ("wellKnownIntrinsicObjects.js", "AggregateError"),
         ] {
@@ -1128,6 +1127,7 @@ mod tests {
     #[test]
     fn available_core_helper_and_dependency_free_helpers_still_execute() {
         for name in [
+            "testTypedArray.js",
             "propertyHelper.js",
             "promiseHelper.js",
             "proxyTrapsHelper.js",

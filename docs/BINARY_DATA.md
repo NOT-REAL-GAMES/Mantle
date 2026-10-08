@@ -54,6 +54,53 @@ rounds directly from binary64 using ties to even; it must not round through
 binary32. Signed zero and infinities are preserved, and NaN representations stay
 within the specification's permitted choices.
 
+## Number typed-array foundation
+
+The ten Number families share the same nonshared buffers: Int8Array, Uint8Array,
+Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float16Array,
+Float32Array and Float64Array. Their elements are binary storage, not ordinary
+per-element properties. A view traces its buffer identity and retains an offset,
+element kind and fixed or tracking length. Native byte order is consistent
+across views; DataView still takes an explicit endianness argument.
+
+Construction distinguishes primitive lengths, existing buffers, typed views,
+iterables and array-like objects. Typed-view input bypasses overridden public
+length/iterator/constructor properties. Same-kind copies preserve raw bits;
+cross-kind copies convert numeric values. Iterable input is exhausted into a
+bounded private list before value conversion. Array-like input obtains its
+length once, then reads and converts each element in order. Storage initialization
+and copies yield in bounded chunks; unpublished storage and private lists are
+released on abrupt completion or cancellation.
+
+Canonical numeric property names use the integer-indexed internal methods.
+Invalid numeric names suppress prototype lookup and cannot create expandos;
+noncanonical names remain ordinary properties. Valid virtual descriptors report
+writable/enumerable/configurable true, but deletion and attempts to make them
+nonconfigurable fail. Same-receiver writes convert their value before checking
+current bounds; different-receiver invalid writes succeed without conversion or
+property creation. Definition checks validity and descriptor flags before value
+conversion, then rechecks bounds after callbacks.
+
+Object reflection, integrity levels, spread, and generic Array species writes
+must use these same virtual properties. A nonempty fixed view can prevent
+extensions but cannot seal or freeze its indexed properties. Both fixed and
+tracking views over a resizable nonshared buffer reject PreventExtensions.
+Public length and buffer shadows never replace internal slots.
+
+The local frontend and Node cases share
+`tests/fixtures/js-typed-array-foundation.json`. Three normative controls preserve
+known Node 18.16.1/24.19.0 disagreements: invalid different-receiver writes invoke
+conversion in those engines, and their `Object.isSealed` shortcut ignores the
+virtual descriptors' configurable flag. The fixture retains edition-16
+§§10.4.5.6 and 7.3.16 expectations, with separately recorded reference outcomes.
+All other available reference cases are ordinary differentials. Node18's absent
+Float16/resizable APIs are observed explicitly; Mantle still must meet each
+specification assertion. The upstream corpus and its helper lists are unchanged.
+
+This foundation does not imply that the separate typed-array iteration, static
+`from`/`of`, species and prototype algorithms are implemented. Their absence and
+BigInt/shared-memory dependencies remain visible in the complete test selection.
+
 ## Connected implementation sequence
 
 1. Nonshared ArrayBuffer construction, metadata, species-aware slicing,

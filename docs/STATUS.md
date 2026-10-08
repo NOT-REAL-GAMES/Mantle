@@ -3,6 +3,132 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Compact interpreter: Number typed-array foundation
+
+The ten Number typed-array families now use the existing ArrayBuffer backing
+store, including Float16Array and ties-to-even Uint8ClampedArray conversion.
+Views retain buffer identity, offset, element format and fixed or tracking
+length; they do not allocate an ordinary property per element. Constructor
+branches handle primitive lengths, buffers, typed views, iterables and array-like
+objects with their specified conversion and observable lookup order. Same-kind
+copies retain raw bits. Integer-indexed reads, writes, descriptors, deletion,
+prototype barriers and ordinary-property fallback share one implementation
+across reflection, Object.assign, spread and generic Array species writes.
+Construction and conversions use bounded VM continuations and add no dependency
+or separate execution engine. Production quotas remain unchanged.
+
+Private iterable lists and unpublished buffers are frame-owned, including fatal
+quota and cancellation exits. The first verification attempt exposed retained
+iterator-list storage when fatal termination bypassed guest finally blocks;
+explicit frame ownership now releases that storage on every exit. Two VM tests
+inspect the actual allocation before collection, not only the accounting total.
+That failed attempt and the exact source/binaries remain preserved. A second
+attempt reached all focused upstream cases but stopped at a stale unit test that
+still expected Number typed-array constructors to be absent. Only its cfg(test)
+expectations were updated; the production harness policy and helper lists were
+not changed. The test-only correction produced byte-identical Release executables;
+all 1,222 Rust tests then passed, before Clippy found two mechanical style issues.
+Those issues were corrected without suppressing the lints. The prior failures,
+source patches, binaries and reports remain in the three attempt directories;
+the corrected source passed the complete portable and Apple build sequence.
+
+The local fixture contains **95 cases**, all passing in Mantle under the Node
+18.16.1 and 24.19.0 reference runs. Node 24 agrees on **92**. Three controls retain
+pinned edition-16 behavior where both references disagree: two invalid numeric
+writes through a different receiver and Object.isSealed after preventing
+extensions on a nonempty typed array. Node 18 lacks APIs used by another **19**
+cases; those reference observations remain explicit while Mantle must still pass
+every expected result. See [BINARY_DATA.md](BINARY_DATA.md).
+
+Final portable checks pass **1,222 Rust tests and 2,404 Node checks**, formatting,
+workspace/all-target Clippy, the WASM build and standalone native probe. Two
+existing Rust ignores remain; Node has zero skips. The new coverage includes
+13 frontend and 11 VM tests. These probes do not establish the separate
+page-WASM native-import gate.
+
+All five serial Apple builds pass. Both macOS configurations pass **199 fixture
+assertions plus native button dispatch**. Release HTML5test passes all **15
+checks**, with **17/588** rather than 15/588 and **300,420 microseconds** maximum
+active job time. Debug passes its first 14 checks, including the initial score,
+but reload exceeds the unchanged two-second active budget at `base.js:773:18`
+(**2,006,962 microseconds** maximum job time). Its 241 collections account for
+**1,239,756 of 2,289,614 active microseconds** across jobs. This failed gate is
+retained separately while independent Release checks complete.
+
+The frozen focused selection contains **11 complete groups, 6,738 sources and
+13,410 variants**. The final CLI run reports **8,963 pass / 2,262 fail /
+2,184 unsupported / 1 parent timeout**, compared with **7,910 / 1,108 / 4,392**.
+The **1,054 new raw passes** include **634** foundation/interoperability checks
+and **52** checks of existing buffer/DataView behavior newly reached with real
+typed arrays. **368 are incidental noncoverage:** 312 absent-target TypeErrors,
+54 missing-property/undefined-equality assertions and two swallowed toSorted
+errors accepting zero callbacks. The earlier 24 incidental BigInt DataView
+passes remain qualified; six additional ones are included in the new 368.
+These are source qualifications alongside unchanged verdicts, not an adjusted
+conformance score.
+
+The final CLI timeout is
+`DataView/prototype/setFloat32/index-is-out-of-range.js#strict`, a prior pass,
+with no VM evidence. The earlier two CLI timeouts remain recorded separately:
+`Object/assign/strings-and-symbol-order.js#sloppy` was a prior pass, and
+`TypedArray/prototype/filter/callbackfn-set-value-during-iteration.js#strict`
+was previously unsupported. They complete as pass and fail respectively in the
+final CLI and native runs. The current DataView timeout passes independently in
+the native run with 935 microseconds of VM active work. The other **13,409** final
+focused categories/reasons agree with native results. The native result does not
+replace the CLI timeout or establish its cause; no native timeout occurred.
+
+The full **macOS Release, offscreen GPU** run completes **80,410/80,410**:
+**36,740 pass / 8,312 fail / 35,221 unsupported / 72 harness / 65 resource**.
+All **35,628** prior passes remain. The **1,112 additional raw passes** comprise
+322 fail-to-pass and 790 unsupported-to-pass transitions. Source review qualifies
+**692** foundation/interoperability checks, **52** existing buffer/DataView checks
+newly reached, and the **368** incidental noncoverage cases described above.
+The 58 gains outside the focused selection cover 42 subclass variants, 14 generic
+Array callback/resize interactions and two small-concat variants. The resize
+cases do not establish which caught resize branch executed.
+
+Another **1,534** previously unsupported cases now reach visible failures.
+The two new resource outcomes are the strict/sloppy large typed-array concat
+case: they previously stopped at missing Uint8Array and now exhaust the unchanged
+10-million-unit fuel budget during that workload. These remain nonpasses;
+no quota was raised. Timeout, internal, verification and protocol counts are zero.
+Ten native assertions pass, including progress, filtering, pagination, GPU
+readback and balanced activity ownership; the completed GPU image was inspected.
+
+The native run takes **112.368 seconds wall / 98.729 seconds active test work**.
+Peak accounted VM heap is **4,586,112 bytes**, peak source buffers **2,771,357
+bytes**, retained UI diagnostics **11,570,660 bytes**, and the full report
+**89,002,058 bytes**. Source buffers return to zero. End-of-run process footprint
+is **138,888,224 bytes**, separate from VM heap and blank/demo targets. The run
+executes more cases than its predecessor; it is not an equal-work speed benchmark.
+
+Logical installed sizes including Test262 are **18.5335 MiB CLI / 21.2777 MiB
+macOS Xcode / 21.1298 MiB iOS**, below **64 MiB**. The Apple bundles grow by about
+**91 KiB**. The unchanged corpus and license occupy **7,897,161 bytes (7.5313 MiB)**:
+**35.40% of macOS / 35.64% of iOS**. All eight offscreen performance targets pass.
+Ten fresh starts record **216.027 ms median launch to first GPU submission**
+(217.437 ms to ready), ranging **187.766–1,465.896 ms**; the first outlier remains.
+Blank/demo footprint before idle is **45.2509 / 49.5634 MiB**, falling to
+**35.7040 / 40.3134 MiB** afterward. Valid 30-second idle CPU is **0.06185% /
+0.06089%** of one core. VM frame calls remain **1 / 3**, GPU submissions **2 / 3**,
+owned texture bytes **12,443,201 / 13,491,777**, and buffer bytes **832 / 66,112**,
+excluding swapchain storage. OS caches were retained. These observations do not
+verify physical presentation or iPhone performance.
+
+Typed-array iterators, static from/of and separate prototype algorithms remain
+absent. BigInt, shared memory, Proxy, foreign realms and other missing dependencies
+remain explicit blockers. Raw passes do not establish complete typed-array or
+ES2025 compatibility. Current evidence is in
+`artifacts/test262-es2025/typed-array-foundation/`. Aggregate verification remains
+**exit 1** for the Debug HTML5test reload failure; the independent Release gates
+complete. Physical iPhone readiness, installation, runtime and touch checks remain
+**pending while AFK**; none was attempted and no simulator was started. A replayable
+source patch is preserved against `56b914f`; the three pre-existing Xcode-generated
+project/scheme edits remain excluded and unchanged. Apple builds, browser runtime,
+physical devices, page-WASM native imports and worldwide iOS distribution remain
+separate gates. Full ES2025 parity remains incomplete.
+
 ## Compact interpreter: shared UTF-16 constants
 
 String constants now retain immutable `Arc<[u16]>` backing from admitted

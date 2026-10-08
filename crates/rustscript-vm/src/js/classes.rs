@@ -365,6 +365,15 @@ impl JsRuntime {
         let JsValue::Object(base) = base else {
             return Err(JsException::type_error("super prototype is null").into());
         };
+        if let Some((_, index)) = self.typed_numeric(&JsValue::Object(base), &name)?
+            && receiver == JsValue::Object(base)
+        {
+            self.typed_set_call(base, index, value, None, host)?;
+            return Ok(());
+        }
+        if self.typed_set_ignored(base, &name)? {
+            return Ok(());
+        }
         if let Some(property) = self.descriptor(base, &name)? {
             if property.accessor {
                 let Some(setter) = property.setter else {
@@ -379,6 +388,12 @@ impl JsRuntime {
         }
         match receiver {
             JsValue::Object(id) => {
+                if let Some(result) =
+                    self.typed_create_data(JsValue::Object(id), &name, value.clone(), None, host)?
+                {
+                    let _ = result;
+                    return Ok(());
+                }
                 if let Some(property) = self
                     .get_object(id)?
                     .properties
@@ -511,8 +526,8 @@ impl JsRuntime {
                 ObjectKind::Builtin(name)
                     if matches!(
                         name.as_str(),
-                        "Function" | "Symbol" | "Array" | "ArrayBuffer" | "DataView"
-                    ) =>
+                        "Function" | "Symbol" | "Array" | "ArrayBuffer" | "DataView" | "TypedArray"
+                    ) || typed_arrays::Element::from_name(name).is_some() =>
                 {
                     return Ok(());
                 }

@@ -68,6 +68,8 @@ mod symbol_coercion;
 mod symbol_protocol_guards;
 #[path = "symbols.rs"]
 mod symbols;
+#[path = "typed_arrays.rs"]
+mod typed_arrays;
 pub use inspection::JsExceptionInfo;
 
 const MAX_HEAP: usize = 32 * 1024 * 1024;
@@ -298,6 +300,7 @@ enum ObjectKind {
     RegExp(Regex),
     ArrayBuffer(Box<binary_data::Buffer>),
     DataView(binary_data::View),
+    TypedArray(typed_arrays::TypedView),
 }
 #[derive(Clone, Debug)]
 struct Object {
@@ -414,6 +417,8 @@ struct Frame {
     spread_state: Option<u64>,
     /// Unpublished binary backing, released on every abrupt frame exit.
     binary_scratch: Option<u64>,
+    /// Constructor-owned iterator List, released even when fatal cleanup skips finally.
+    typed_list: Option<u64>,
 }
 #[derive(Clone, Debug)]
 struct Invocation {
@@ -494,6 +499,7 @@ pub struct JsRuntime {
     array_constructor: u64,
     buffer_prototype: u64,
     view_prototype: u64,
+    typed_intrinsics: [u64; 23],
     buffer_constructor: u64,
     view_constructor: u64,
     binary_intrinsic: u64,
@@ -570,6 +576,7 @@ impl JsRuntime {
             array_constructor: 0,
             buffer_prototype: 0,
             view_prototype: 0,
+            typed_intrinsics: [0; 23],
             buffer_constructor: 0,
             view_constructor: 0,
             binary_intrinsic: 0,
@@ -799,6 +806,9 @@ impl JsRuntime {
             }
             if let Some(buffer) = frame.binary_scratch {
                 self.release_binary_scratch(buffer);
+            }
+            if let Some(list) = frame.typed_list {
+                self.release_typed_list(list);
             }
         }
         self.jobs.clear();
@@ -1104,6 +1114,13 @@ impl JsRuntime {
         let name = name.into();
         self.charge_bytes(name.owned_bytes() + value_bytes(&value) + 96)?;
         let object = self.get_object_mut(id)?;
+        if matches!(object.kind, ObjectKind::TypedArray(_))
+            && typed_arrays::canonical_index(&name).is_some()
+        {
+            return Err(JsError::Verification(
+                "typed-array elements require integer-indexed definition".into(),
+            ));
+        }
         if let Some(property) = object
             .properties
             .iter_mut()
@@ -1554,7 +1571,7 @@ impl JsRuntime {
         self.charge_bytes(
             registers * std::mem::size_of::<JsValue>()
                 + std::mem::size_of::<Option<(String, JsLocation)>>()
-                + 2 * std::mem::size_of::<Option<u64>>()
+                + 3 * std::mem::size_of::<Option<u64>>()
                 + std::mem::size_of::<Option<Vec<JsValue>>>(),
         )?;
         let context = self.allocate(HeapEntry::FunctionContext {
@@ -1588,6 +1605,7 @@ impl JsRuntime {
             caught_origin: None,
             spread_state: None,
             binary_scratch: None,
+            typed_list: None,
         });
         Ok(())
     }
@@ -2003,7 +2021,12 @@ impl JsRuntime {
                 };
                 let name = self.coerce_property_key(&self.reg(key))?;
                 let value = self.reg(value);
-                self.literal_data(id, name, value, true)?;
+                if self
+                    .typed_create_data(JsValue::Object(id), &name, value.clone(), None, host)?
+                    .is_none()
+                {
+                    self.literal_data(id, name, value, true)?;
+                }
             }
             JsInstruction::CopyDataProperties { target, source } => {
                 self.copy_data_properties(self.reg(target), self.reg(source), host)?;
@@ -2012,7 +2035,9 @@ impl JsRuntime {
                 let object = self.reg(object);
                 let key = self.coerce_property_key(&self.reg(key))?;
                 let value = self.reg(value);
-                if let Some(setter) = self.property_accessor(&object, &key, false, host)? {
+                if let Some((id, index)) = self.typed_numeric(&object, &key)? {
+                    self.typed_set_call(id, index, value, None, host)?;
+                } else if let Some(setter) = self.property_accessor(&object, &key, false, host)? {
                     self.invoke(setter, object, vec![value], None, false, host)?;
                 } else {
                     self.set(&object, key, value, host)?;
@@ -2466,6 +2491,9 @@ impl JsRuntime {
             if let Some(buffer) = frame.binary_scratch {
                 self.release_binary_scratch(buffer);
             }
+            if let Some(list) = frame.typed_list {
+                self.release_typed_list(list);
+            }
             if let Some(derived) = frame.class_derived {
                 if derived && !is_object(&value) && value != JsValue::Undefined {
                     return self.handle_fault(
@@ -2643,6 +2671,9 @@ impl JsRuntime {
                         if let Some(buffer) = frame.binary_scratch {
                             self.release_binary_scratch(buffer);
                         }
+                        if let Some(list) = frame.typed_list {
+                            self.release_typed_list(list);
+                        }
                     }
                 }
                 Completion::Jump {
@@ -2786,6 +2817,9 @@ impl JsRuntime {
                     && *target != JsValue::Object(self.array_constructor)
                 {
                     return self.construct_array_target(target.clone(), args, destination, host);
+                }
+                if construct && let Some(kind) = typed_arrays::Element::from_name(&name) {
+                    return self.construct_typed_array(kind, args, new_target, destination, host);
                 }
                 if matches!(name.as_str(), "ArrayBuffer" | "DataView") {
                     return self.call_binary_constructor(
@@ -3128,6 +3162,11 @@ impl JsRuntime {
     fn descriptor(&self, mut id: u64, name: &Key) -> Result<Option<Property>, JsError> {
         for _ in 0..128 {
             let object = self.get_object(id)?;
+            if let ObjectKind::TypedArray(view) = object.kind
+                && let Some(index) = typed_arrays::canonical_index(name)
+            {
+                return self.typed_descriptor(view, name, index);
+            }
             if let Some(property) = Self::object_own_descriptor(object, name) {
                 return Ok(Some(property));
             }
@@ -3180,6 +3219,13 @@ impl JsRuntime {
         let name = name.into();
         self.charge_bytes(name.owned_bytes() + 128)?;
         let object = self.get_object_mut(object)?;
+        if matches!(object.kind, ObjectKind::TypedArray(_))
+            && typed_arrays::canonical_index(&name).is_some()
+        {
+            return Err(JsError::Verification(
+                "typed-array elements cannot contain literal accessors".into(),
+            ));
+        }
         if let Some(property) = object
             .properties
             .iter_mut()
@@ -3342,6 +3388,14 @@ impl JsRuntime {
         self.charge(1)?;
         match value {
             JsValue::Object(id) => {
+                if let Some((id, index)) = self.typed_numeric(value, &name)? {
+                    let number = self.number_value(&new_value)?;
+                    self.typed_write_number(id, index, number)?;
+                    return Ok(());
+                }
+                if self.typed_set_ignored(*id, &name)? {
+                    return Ok(());
+                }
                 if let Some(property) = self.descriptor(*id, &name)?
                     && (!property.writable || property.accessor)
                 {
@@ -3423,6 +3477,12 @@ impl JsRuntime {
     ) -> Result<bool, Fault> {
         match value {
             JsValue::Object(id) => {
+                if let Some((_, index)) = self.typed_numeric(value, name)? {
+                    let view = self
+                        .typed_view(*id)?
+                        .ok_or_else(|| JsError::Verification("missing typed-array view".into()))?;
+                    return Ok(!self.typed_valid(view, index)?);
+                }
                 if self
                     .own_descriptor(*id, name)?
                     .is_some_and(|p| !p.configurable)
@@ -3560,6 +3620,7 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.array_constructor))?;
         self.charge_bytes(std::mem::size_of_val(&self.buffer_prototype))?;
         self.charge_bytes(std::mem::size_of_val(&self.view_prototype))?;
+        self.charge_bytes(std::mem::size_of_val(&self.typed_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.buffer_constructor))?;
         self.charge_bytes(std::mem::size_of_val(&self.view_constructor))?;
         self.charge_bytes(std::mem::size_of_val(&self.binary_intrinsic))?;
@@ -3881,6 +3942,7 @@ impl JsRuntime {
         self.initialize_regexp_properties()?;
         self.initialize_number_parsers()?;
         self.initialize_binary_data()?;
+        self.initialize_typed_arrays()?;
         self.finish_intrinsic_metadata()?;
         self.initialize_symbols()?;
         self.initialize_symbol_protocols()?;
@@ -3986,6 +4048,20 @@ impl JsRuntime {
             );
         }
         let value = match name {
+            "Int8Array" | "Uint8Array" | "Uint8ClampedArray" | "Int16Array" | "Uint16Array"
+            | "Int32Array" | "Uint32Array" | "Float16Array" | "Float32Array" | "Float64Array" => {
+                return Err(JsException::type_error("typed-array constructor requires new").into());
+            }
+            "TypedArray"
+            | "TypedArray.get [Symbol.species]"
+            | "TypedArray.prototype.get buffer"
+            | "TypedArray.prototype.get byteLength"
+            | "TypedArray.prototype.get byteOffset"
+            | "TypedArray.prototype.get length"
+            | "TypedArray.prototype.get [Symbol.toStringTag]"
+            | "[[typedArray]]" => {
+                return self.call_typed_builtin(name, this, args, destination, host);
+            }
             "[[binaryData]]"
             | "test262.detachArrayBuffer"
             | "ArrayBuffer.get [Symbol.species]"
@@ -4489,6 +4565,7 @@ impl JsRuntime {
             }
             "Object.preventExtensions" | "Object.freeze" | "Object.seal" => {
                 if let JsValue::Object(id) = arg(0) {
+                    self.typed_integrity(id, name)?;
                     if name == "Object.freeze"
                         && let ObjectKind::Arguments {
                             environment,
@@ -4524,6 +4601,9 @@ impl JsRuntime {
             }
             "Object.isExtensible" | "Object.isFrozen" | "Object.isSealed" => {
                 JsValue::Boolean(if let JsValue::Object(id) = arg(0) {
+                    if let Some(result) = self.typed_integrity(id, name)? {
+                        return Ok(InvocationResult::Value(JsValue::Boolean(result)));
+                    }
                     let object = self.get_object(id)?;
                     match name {
                         "Object.isExtensible" => object.extensible,
@@ -5492,6 +5572,7 @@ impl JsRuntime {
         if self.view_prototype != 0 {
             pending.push(self.view_prototype);
         }
+        pending.extend(self.typed_intrinsics.iter().copied().filter(|id| *id != 0));
         if self.buffer_constructor != 0 {
             pending.push(self.buffer_constructor);
         }
@@ -5529,6 +5610,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.array_constructor)
             + std::mem::size_of_val(&self.buffer_prototype)
             + std::mem::size_of_val(&self.view_prototype)
+            + std::mem::size_of_val(&self.typed_intrinsics)
             + std::mem::size_of_val(&self.buffer_constructor)
             + std::mem::size_of_val(&self.view_constructor)
             + std::mem::size_of_val(&self.binary_intrinsic)
@@ -5554,6 +5636,8 @@ impl JsRuntime {
             pending.extend(frame.spread_state);
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.binary_scratch));
             pending.extend(frame.binary_scratch);
+            bytes = bytes.saturating_add(std::mem::size_of_val(&frame.typed_list));
+            pending.extend(frame.typed_list);
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.caught_origin));
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.incoming_arguments));
             if let Some(values) = &frame.incoming_arguments {
@@ -5666,6 +5750,11 @@ impl JsRuntime {
                         }
                         ObjectKind::Arguments { environment, .. } => pending.push(*environment),
                         ObjectKind::DataView(view) => pending.push(view.buffer),
+                        ObjectKind::TypedArray(view) => {
+                            if view.buffer != 0 {
+                                pending.push(view.buffer);
+                            }
+                        }
                         ObjectKind::Bound { target, this, args } => {
                             for value in std::iter::once(target)
                                 .chain(std::iter::once(this))
@@ -5916,6 +6005,14 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         }
                         ObjectKind::DataView(_) => {
                             std::mem::size_of::<binary_data::View>()
+                                + (object.properties.capacity() * std::mem::size_of::<Property>())
+                                    .saturating_sub(
+                                        object.properties.len()
+                                            * (96 + std::mem::size_of::<JsValue>()),
+                                    )
+                        }
+                        ObjectKind::TypedArray(_) => {
+                            std::mem::size_of::<typed_arrays::TypedView>()
                                 + (object.properties.capacity() * std::mem::size_of::<Property>())
                                     .saturating_sub(
                                         object.properties.len()

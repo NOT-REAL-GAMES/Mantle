@@ -10,7 +10,13 @@ impl JsRuntime {
     }
 
     pub(super) fn own_descriptor(&self, id: u64, name: &Key) -> Result<Option<Property>, JsError> {
-        Ok(Self::object_own_descriptor(self.get_object(id)?, name))
+        let object = self.get_object(id)?;
+        if let ObjectKind::TypedArray(view) = object.kind
+            && let Some(index) = typed_arrays::canonical_index(name)
+        {
+            return self.typed_descriptor(view, name, index);
+        }
+        Ok(Self::object_own_descriptor(object, name))
     }
 
     // The prototype walker already holds the object. Reuse that borrow rather
@@ -43,6 +49,7 @@ impl JsRuntime {
         let object = self.get_object(id)?;
         let length = match &object.kind {
             ObjectKind::Boxed(JsValue::String(text)) => text.len(),
+            ObjectKind::TypedArray(view) => self.typed_length(*view)?.unwrap_or(0) as usize,
             _ => 0,
         };
         let count = length.saturating_add(object.properties.len());
