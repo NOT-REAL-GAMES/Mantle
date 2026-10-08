@@ -3,7 +3,130 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Compact interpreter: Number typed-array algorithms
+
+Number typed arrays now implement iteration, static `from`/`of`, species
+construction and 27 prototype algorithms in the existing VM and buffer storage.
+Sorting uses a stable numeric merge. Alias-sensitive copying retains the
+separate rules for `set`, `slice` and `copyWithin`; iterators read internal view
+bounds and stay completed after an abrupt end. Frame-owned, GC-traced scratch is
+released on return, exception, cancellation and fatal resource termination.
+`TypedArray.of` transfers admitted argument storage without a second copy;
+retained storage and allocation debt have separate ownership, including bound,
+spread, apply and queued-call paths. The shared integer conversion normalizes
+truncated zero, and null/undefined loose equality no longer coerces other values.
+No dependency, execution engine or quota was added. See [BINARY_DATA.md](BINARY_DATA.md).
+
+Portable checks pass **1,271 Rust tests and 2,549 Node checks**, formatting,
+workspace/all-target Clippy, the WASM build and WASM Clippy, and the standalone
+native probe. Two existing Rust ignores remain; Node has zero skips. Eleven
+ownership regressions execute in the workspace run. The selected frontend run
+passes 68 tests. All **145 local algorithm cases** pass Mantle's expectations
+under both Node reference wrappers. Node 24 agrees on 141; four retain independently
+audited edition-16 behavior for iterator completion, shrinking copyWithin and
+subarray species argument count. Node 18 records 30 reference differences,
+including APIs it lacks; none skips Mantle's assertions.
+
+The frozen focused selection covers **22 groups, 7,731 sources and 15,327
+variants**, with unchanged upstream sources and helpers. The final CLI run is
+**10,879 pass / 1,098 fail / 3,347 unsupported / 3 parent timeouts**. All **9,578**
+baseline passes remain, with **1,301 fail-to-pass** transitions. The three parent
+timeouts were one prior failure and two prior unsupported cases; they have no VM
+result. They independently finish as pass/unsupported/unsupported in the native
+run. All 10,879 focused passes remain native passes, and all other categories and
+reasons agree. Native evidence does not replace the CLI timeouts or establish
+their cause.
+
+The complete **macOS Release, offscreen GPU** run finishes **80,410/80,410**:
+**38,058 pass / 6,994 fail / 35,221 unsupported / 72 harness / 65 resource**.
+All **36,740** prior native passes remain. All **1,318** transitions are
+fail-to-pass; there are no new resource failures. Timeout, internal, verification
+and protocol counts are zero. This is **47.33% raw passes**, not a conformance or
+project-completion percentage. The new gains include 920 algorithm checks, 200
+metadata/alias checks, 128 implemented negative paths, 56 iterator consumers,
+six reflection checks newly reached and eight nullish equality checks.
+
+The previous 368 incidental-pass watchlist was re-audited: 302 now exercise
+implemented negative paths; 54 remain metadata-only assertions; two toSorted
+checks permit zero callbacks and remain weak evidence. Ten remain incidental:
+two upstream `findlast` spelling cases, two absent Reflect.construct cases and
+six absent BigInt DataView cases. Earlier BigInt qualifications remain explicit.
+No raw verdict was rewritten, and no adjusted conformance score is claimed.
+
+Ten macOS native assertions pass, including live progress, filtering, pagination,
+GPU readback and balanced activity ownership. The completed GPU image was
+inspected. The full run takes **138.662 seconds wall / 122.363 seconds active test
+work**. Peak accounted VM heap is **4,606,887 bytes**; peak source buffers are
+**2,771,357 bytes**, retained UI diagnostics **11,488,063 bytes**, and the report
+**88,458,194 bytes**. Source buffers return to zero. End-of-run process footprint
+is **133,727,264 bytes**, separate from VM heap and blank/demo targets. More
+algorithms now execute; this is not an equal-work speed comparison.
+
+All five serial Apple builds pass: CLI macOS, Xcode macOS Debug/Release and iOS
+Debug/Release. Both macOS configurations pass **199 fixture assertions plus
+native button dispatch**. Release HTML5test passes all **15 checks** and scores
+**17/588**, with **293,815 microseconds** maximum active job time. The initial
+Debug HTML5test run is blocked by a rejected required response for
+`https://html5test.co/assets/modules.js`: **“Resource response rejected (status,
+origin, or byte limit)”**. Its exact status/origin/byte cause was not captured.
+This run stopped before the score. A separately recorded Debug recheck loads
+the dependency and passes all **15 checks**, including reload, with **1,947,630
+microseconds** maximum active job time. That leaves little headroom beneath the
+unchanged two-second budget and does not establish a fix for the earlier timeout
+or a cause for the rejected response. The original response and all 13 failed or
+blocked assertions remain preserved; the original aggregate pipeline exits 1.
+
+The user returned during verification. On the connected physical iPhone 15 Pro
+Max, **Debug and Release each pass 113 fixture checks and all 15 HTML5test checks**,
+including score 17/588, expansion, filtering, navigation and reload. Maximum active
+HTML5test job time is **1,710,868 microseconds Debug / 233,426 microseconds Release**.
+Fresh run IDs and GPU captures prove these are current-build device results.
+The physical Release run completes all **80,410 cases**, with **84.519 seconds
+active test work**. Every case matches macOS in identity, source hash, category,
+reason and non-timing evidence. All nine native runner/UI checks
+pass; the completed GPU capture was inspected. Peak accounted VM heap remains
+**4,606,887 bytes**. The report is **88,449,471 bytes**, with **11,488,061 bytes**
+of retained UI diagnostics and zero final source-buffer retention. These new
+checks supersede the original frozen pipeline's AFK markers; no simulator was
+started. Automated responder/control actions remain distinct from new human
+touch-quality approval and full text-input parity.
+
+Logical installed Release sizes including Test262 are **18.6469 MiB CLI /
+21.4201 MiB macOS Xcode / 21.2722 MiB iOS**, below **64 MiB**. The corpus and license
+remain **7,897,161 bytes (7.5313 MiB)**: **35.16% of macOS / 35.40% of iOS**.
+All eight offscreen performance targets pass. Ten fresh starts record
+**204.600 ms median launch to first GPU submission** (208.749 ms to ready),
+ranging **192.662–1,421.110 ms**; the first outlier remains. Blank/demo footprint
+before idle is **35.9697 / 40.8447 MiB**, falling to **35.0790 / 40.3603 MiB**.
+Valid 30-second idle CPU is **0.20283% / 0.12511%** of one core. VM frame calls stay
+**1 / 3**, GPU submissions **2 / 3**, owned texture bytes **12,443,201 / 13,491,777**,
+and buffer bytes **832 / 66,112**, excluding swapchain storage. OS caches were
+retained. These measurements are offscreen macOS observations, not iPhone or
+physical-presentation performance results.
+
+The first attempt's eight species regressions exposed the shared nullish equality
+bug; two further failures exposed negative fractional index normalization. That
+attempt also stopped at formatting, and a second preflight stopped at Clippy's
+slice-argument lint before guest execution. Both exact source patches, binaries
+where built, reports and original timeout records remain under `attempt-1/` and
+`attempt-2/`. Corrections were made without relaxing assertions or quotas.
+Current evidence is in `artifacts/test262-es2025/typed-array-algorithms/`.
+
+BigInt, shared memory, Proxy, foreign realms and other missing dependencies remain
+explicit blockers. The 38 remaining failures in the main TypedArray family stop
+at Reflect.set, Array.fill/toLocaleString, SharedArrayBuffer or Function source
+prerequisites. Full ES2025 parity remains incomplete. Apple builds, browser
+runtime, physical-device checks, page-WASM native imports and worldwide iOS
+distribution remain separate gates. The three pre-existing Xcode-generated
+project/scheme edits remain unchanged and excluded from this checkpoint. A binary
+source patch against `aefa6e5` is preserved and replayed to the identical Git tree
+using temporary indexes; its manifest is `source-reproduction.json` in the
+checkpoint evidence directory.
+
 ## Compact interpreter: Number typed-array foundation
+
+This and the sections below preserve earlier checkpoint evidence. Superseded
+limitations and AFK markers describe those earlier runs.
 
 The ten Number typed-array families now use the existing ArrayBuffer backing
 store, including Float16Array and ties-to-even Uint8ClampedArray conversion.

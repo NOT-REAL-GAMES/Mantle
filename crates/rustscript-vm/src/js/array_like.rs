@@ -5,6 +5,7 @@ use super::*;
 use JsBinaryOp as B;
 use JsConstant as C;
 use JsInstruction as I;
+use number_builtins::to_integer_or_infinity as integer;
 
 pub(super) const MAX_LENGTH: u64 = 9_007_199_254_740_991;
 pub(super) fn to_length(number: f64) -> u64 {
@@ -26,13 +27,6 @@ pub(super) fn safe_index(units: &[u16]) -> Option<u64> {
         value = value * 10 + u64::from(*unit - 48);
     }
     (value <= MAX_LENGTH).then_some(value)
-}
-fn integer(number: f64) -> f64 {
-    if number.is_nan() || number == 0.0 {
-        0.0
-    } else {
-        number.trunc()
-    }
 }
 fn relative(number: f64, length: f64) -> f64 {
     let number = integer(number);

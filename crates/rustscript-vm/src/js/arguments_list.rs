@@ -15,6 +15,11 @@ pub(super) struct ArgumentList {
 pub(super) struct ScratchAdmission {
     buffer: usize,
     bytes: usize,
+    // Transferred heap/job storage may predate the last collection. Its existing
+    // ownership is movable, but no current-epoch allocation debt is invented.
+    debt: usize,
+    payload_bytes: Option<usize>,
+    payload_debt: usize,
 }
 
 impl ArgumentList {
@@ -51,17 +56,7 @@ fn payload(value: &JsValue) -> usize {
 }
 
 impl JsRuntime {
-    fn begin_argument_scratch(&mut self, bytes: usize) -> Result<Option<usize>, JsError> {
-        if bytes == 0 {
-            return Ok(None);
-        }
-        self.stats
-            .owned_heap_bytes
-            .checked_add(bytes)
-            .ok_or_else(overflow)?;
-        self.bytes_since_collection
-            .checked_add(bytes)
-            .ok_or_else(overflow)?;
+    fn reserve_argument_receipt(&mut self) -> Result<usize, JsError> {
         let length = self.argument_scratch.len();
         let capacity = self.argument_scratch.capacity();
         if length == capacity {
@@ -98,8 +93,12 @@ impl JsRuntime {
                 })?;
             extra?;
         }
-        // Record before admission: even a failed charge is part of the amount
-        // charge_bytes added, and must be released on the fatal unwind path.
+        Ok(length)
+    }
+    fn begin_argument_scratch(&mut self, bytes: usize) -> Result<Option<usize>, JsError> {
+        if bytes == 0 {
+            return Ok(None);
+        }
         self.stats
             .owned_heap_bytes
             .checked_add(bytes)
@@ -107,10 +106,46 @@ impl JsRuntime {
         self.bytes_since_collection
             .checked_add(bytes)
             .ok_or_else(overflow)?;
-        self.argument_scratch
-            .push(ScratchAdmission { buffer: 0, bytes });
+        let length = self.reserve_argument_receipt()?;
+        // Install before admission so even failed charges are released once.
+        self.argument_scratch.push(ScratchAdmission {
+            buffer: 0,
+            bytes,
+            debt: bytes,
+            payload_bytes: None,
+            payload_debt: 0,
+        });
         self.charge_bytes(bytes)?;
         Ok(Some(length))
+    }
+    pub(super) fn register_owned_arguments(
+        &mut self,
+        values: &Vec<JsValue>,
+        payload_bytes: usize,
+    ) -> Result<(), JsError> {
+        let bytes = values
+            .capacity()
+            .checked_mul(std::mem::size_of::<JsValue>())
+            .and_then(|n| n.checked_add(payload_bytes))
+            .ok_or_else(overflow)?;
+        if bytes == 0 {
+            return Ok(());
+        }
+        self.reserve_argument_receipt()?;
+        self.argument_scratch.push(ScratchAdmission {
+            buffer: values.as_ptr() as usize,
+            bytes,
+            debt: 0,
+            payload_bytes: Some(payload_bytes),
+            payload_debt: 0,
+        });
+        Ok(())
+    }
+    fn argument_receipt(&self, values: &[JsValue]) -> Option<usize> {
+        let pointer = values.as_ptr() as usize;
+        self.argument_scratch.iter().rposition(|entry| {
+            entry.bytes != 0 && entry.buffer == pointer && entry.payload_bytes.is_some()
+        })
     }
     fn extend_argument_scratch(
         &mut self,
@@ -131,11 +166,17 @@ impl JsRuntime {
             .and_then(|token| self.argument_scratch.get_mut(token))
             .ok_or_else(|| JsError::Internal("missing argument scratch admission".into()))?;
         entry.bytes = entry.bytes.checked_add(bytes).ok_or_else(overflow)?;
+        entry.debt = entry.debt.checked_add(bytes).ok_or_else(overflow)?;
         self.charge_bytes(bytes)
     }
-    fn attach_argument_scratch(&mut self, token: Option<usize>, values: &[JsValue]) {
+    fn attach_argument_scratch(&mut self, token: Option<usize>, values: &Vec<JsValue>) {
         if let Some(token) = token {
-            self.argument_scratch[token].buffer = values.as_ptr() as usize;
+            let entry = &mut self.argument_scratch[token];
+            entry.buffer = values.as_ptr() as usize;
+            // Fixed/copy producers have admitted both capacity and all payload.
+            let payload = entry.bytes - values.capacity() * std::mem::size_of::<JsValue>();
+            entry.payload_bytes = Some(payload);
+            entry.payload_debt = payload;
         }
     }
     pub(super) fn promote_argument_scratch(
@@ -169,7 +210,10 @@ impl JsRuntime {
             self.release_argument_scratch_bytes(previous - retained)?;
         }
         self.argument_scratch[token].bytes = 0;
+        self.argument_scratch[token].debt = 0;
         self.argument_scratch[token].buffer = 0;
+        self.argument_scratch[token].payload_bytes = None;
+        self.argument_scratch[token].payload_debt = 0;
         Ok(())
     }
     fn release_argument_scratch_bytes(&mut self, bytes: usize) -> Result<(), JsError> {
@@ -194,13 +238,26 @@ impl JsRuntime {
         if self.argument_scratch.is_empty() {
             return Ok(());
         }
-        let bytes = self
-            .argument_scratch
-            .iter()
-            .try_fold(0usize, |bytes, entry| {
-                bytes.checked_add(entry.bytes).ok_or_else(overflow)
-            })?;
-        self.release_argument_scratch_bytes(bytes)?;
+        let (bytes, debt) =
+            self.argument_scratch
+                .iter()
+                .try_fold((0usize, 0usize), |(bytes, debt), entry| {
+                    Ok::<_, JsError>((
+                        bytes.checked_add(entry.bytes).ok_or_else(overflow)?,
+                        debt.checked_add(entry.debt).ok_or_else(overflow)?,
+                    ))
+                })?;
+        let owned = self
+            .stats
+            .owned_heap_bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| JsError::Internal("argument receipt ownership underflow".into()))?;
+        let remaining_debt = self
+            .bytes_since_collection
+            .checked_sub(debt)
+            .ok_or_else(|| JsError::Internal("argument receipt debt underflow".into()))?;
+        self.stats.owned_heap_bytes = owned;
+        self.bytes_since_collection = remaining_debt;
         self.argument_scratch.clear();
         Ok(())
     }
@@ -303,6 +360,83 @@ impl JsRuntime {
         // Do not subtract the transferred allocation here: it remains live in
         // invocation startup until installed into a callee's accounted roots.
         Ok(std::mem::take(&mut state.values))
+    }
+    pub(super) fn arguments_take_for_call(
+        &mut self,
+        list: &JsValue,
+    ) -> Result<Vec<JsValue>, JsError> {
+        let state = self.argument_list(list)?;
+        let payload_bytes = state.payload_bytes;
+        let bytes = state
+            .values
+            .capacity()
+            .checked_mul(std::mem::size_of::<JsValue>())
+            .and_then(|n| n.checked_add(payload_bytes))
+            .ok_or_else(overflow)?;
+        // Reserve all ledger metadata before consuming the old owner.
+        if bytes != 0 {
+            self.reserve_argument_receipt()?;
+        }
+        let values = self.arguments_take(list)?;
+        if bytes != 0 {
+            self.argument_scratch.push(ScratchAdmission {
+                buffer: values.as_ptr() as usize,
+                bytes,
+                debt: 0,
+                payload_bytes: Some(payload_bytes),
+                payload_debt: 0,
+            });
+        }
+        Ok(values)
+    }
+    pub(super) fn arguments_adopt(&mut self, values: Vec<JsValue>) -> Result<JsValue, JsError> {
+        let token = self.argument_receipt(&values);
+        let capacity_bytes = values
+            .capacity()
+            .checked_mul(std::mem::size_of::<JsValue>())
+            .ok_or_else(overflow)?;
+        let payload_bytes = match token {
+            Some(token) => {
+                let receipt = &self.argument_scratch[token];
+                let payload = receipt.payload_bytes.expect("exact receipt");
+                if receipt.bytes != capacity_bytes.checked_add(payload).ok_or_else(overflow)? {
+                    return Err(JsError::Internal(
+                        "argument adoption receipt mismatch".into(),
+                    ));
+                }
+                payload
+            }
+            None if values.capacity() == 0 && values.is_empty() => 0,
+            None => {
+                return Err(JsError::Verification(
+                    "argument adoption requires an exact ownership receipt".into(),
+                ));
+            }
+        };
+        let list = self.arguments_new()?;
+        // Empty-object allocation is the last fallible step. No callbacks or GC
+        // occur between moving the Vec and disarming its instruction receipt.
+        let JsValue::Object(id) = list else {
+            unreachable!()
+        };
+        let Some(HeapEntry::Object(Object {
+            kind: ObjectKind::ArgumentList(state),
+            ..
+        })) = self.heap.get_mut(&id)
+        else {
+            unreachable!()
+        };
+        state.values = values;
+        state.payload_bytes = payload_bytes;
+        if let Some(token) = token {
+            let receipt = &mut self.argument_scratch[token];
+            receipt.buffer = 0;
+            receipt.bytes = 0;
+            receipt.debt = 0;
+            receipt.payload_bytes = None;
+            receipt.payload_debt = 0;
+        }
+        Ok(list)
     }
     pub(super) fn arguments_drop(&mut self, list: &JsValue) -> Result<(), JsError> {
         let state = self.argument_list(list)?;
@@ -605,6 +739,19 @@ impl JsRuntime {
         if count == 0 {
             return Ok((callee, this, args, new_target));
         }
+        let source_receipt = self.argument_receipt(&args);
+        let source_payload = if args.capacity() == 0 && args.is_empty() {
+            Some((0, 0))
+        } else {
+            source_receipt.map(|token| {
+                (
+                    self.argument_scratch[token]
+                        .payload_bytes
+                        .expect("exact source receipt"),
+                    self.argument_scratch[token].payload_debt,
+                )
+            })
+        };
         let bytes = length
             .checked_mul(std::mem::size_of::<JsValue>())
             .and_then(|bytes| bytes.checked_add(copied_payload))
@@ -626,7 +773,37 @@ impl JsRuntime {
             combined.extend_from_slice(args);
         }
         combined.extend(args);
-        self.attach_argument_scratch(scratch, &combined);
+        if let Some(token) = scratch {
+            let entry = &mut self.argument_scratch[token];
+            entry.buffer = combined.as_ptr() as usize;
+            // Incoming values moved rather than cloned. Transfer their existing
+            // payload charge, leaving only the dead old buffer for release.
+            if let Some((payload, payload_debt)) = source_payload {
+                entry.bytes = entry.bytes.checked_add(payload).ok_or_else(overflow)?;
+                entry.debt = entry.debt.checked_add(payload_debt).ok_or_else(overflow)?;
+                entry.payload_bytes =
+                    Some(copied_payload.checked_add(payload).ok_or_else(overflow)?);
+                entry.payload_debt = copied_payload
+                    .checked_add(payload_debt)
+                    .ok_or_else(overflow)?;
+                if let Some(source) = source_receipt {
+                    let previous = &mut self.argument_scratch[source];
+                    previous.bytes = previous.bytes.checked_sub(payload).ok_or_else(invalid)?;
+                    previous.debt = previous
+                        .debt
+                        .checked_sub(payload_debt)
+                        .ok_or_else(invalid)?;
+                    previous.buffer = 0;
+                    previous.payload_bytes = None;
+                    previous.payload_debt = 0;
+                }
+            } else {
+                // ForwardSuper and internal calls retain their pre-existing
+                // owner. Existing frame promotion can account that rare path;
+                // it cannot reach the nonconstructible TypedArray.of builtin.
+                entry.payload_bytes = None;
+            }
+        }
         Ok((callee, this, combined, new_target))
     }
 }
@@ -634,3 +811,7 @@ impl JsRuntime {
 #[cfg(test)]
 #[path = "arguments_list_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "arguments_adoption_tests.rs"]
+mod adoption_tests;

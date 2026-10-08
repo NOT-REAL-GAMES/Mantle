@@ -75,6 +75,9 @@ impl Element {
             Self::Float64 => ViewElement::Float64,
         }
     }
+    pub(super) fn read(self, bytes: &[u8]) -> f64 {
+        self.codec().read(bytes, cfg!(target_endian = "little"))
+    }
     pub fn width(self) -> usize {
         self.codec().width()
     }
@@ -217,7 +220,7 @@ impl JsRuntime {
             }
             self.define_global(element.name(), function);
         }
-        Ok(())
+        self.initialize_typed_algorithms()
     }
     fn typed_immutable(&mut self, target: u64, name: &Key) -> Result<(), JsError> {
         let p = self

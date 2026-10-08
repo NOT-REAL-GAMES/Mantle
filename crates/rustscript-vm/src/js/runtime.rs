@@ -68,6 +68,10 @@ mod symbol_coercion;
 mod symbol_protocol_guards;
 #[path = "symbols.rs"]
 mod symbols;
+#[path = "typed_array_algorithms.rs"]
+mod typed_array_algorithms;
+#[path = "typed_array_methods.rs"]
+mod typed_array_methods;
 #[path = "typed_arrays.rs"]
 mod typed_arrays;
 pub use inspection::JsExceptionInfo;
@@ -301,6 +305,7 @@ enum ObjectKind {
     ArrayBuffer(Box<binary_data::Buffer>),
     DataView(binary_data::View),
     TypedArray(typed_arrays::TypedView),
+    TypedMethodScratch(Box<typed_array_methods::TypedMethodScratch>),
 }
 #[derive(Clone, Debug)]
 struct Object {
@@ -419,12 +424,14 @@ struct Frame {
     binary_scratch: Option<u64>,
     /// Constructor-owned iterator List, released even when fatal cleanup skips finally.
     typed_list: Option<u64>,
+    typed_method_scratch: Option<u64>,
 }
 #[derive(Clone, Debug)]
 struct Invocation {
     callee: JsValue,
     this: JsValue,
     args: Vec<JsValue>,
+    args_payload_bytes: usize,
     program: Option<u32>,
     module: bool,
 }
@@ -499,7 +506,7 @@ pub struct JsRuntime {
     array_constructor: u64,
     buffer_prototype: u64,
     view_prototype: u64,
-    typed_intrinsics: [u64; 23],
+    typed_intrinsics: [u64; 25],
     buffer_constructor: u64,
     view_constructor: u64,
     binary_intrinsic: u64,
@@ -576,7 +583,7 @@ impl JsRuntime {
             array_constructor: 0,
             buffer_prototype: 0,
             view_prototype: 0,
-            typed_intrinsics: [0; 23],
+            typed_intrinsics: [0; 25],
             buffer_constructor: 0,
             view_constructor: 0,
             binary_intrinsic: 0,
@@ -729,6 +736,7 @@ impl JsRuntime {
                 callee: JsValue::Undefined,
                 this: JsValue::Object(self.global_object),
                 args: Vec::new(),
+                args_payload_bytes: 0,
                 program: Some(id),
                 module,
             },
@@ -764,6 +772,7 @@ impl JsRuntime {
                 callee,
                 this,
                 args,
+                args_payload_bytes: 0,
                 program: None,
                 module: false,
             },
@@ -781,17 +790,31 @@ impl JsRuntime {
                 callee,
                 this,
                 args,
+                args_payload_bytes: 0,
                 program: None,
                 module: false,
             },
             true,
         )
     }
-    fn queue(&mut self, invocation: Invocation, microtask: bool) -> Result<(), JsError> {
+    fn queue(&mut self, mut invocation: Invocation, microtask: bool) -> Result<(), JsError> {
         if self.jobs.len() + self.microtasks.len() >= self.limits.pending_jobs {
             return Err(JsError::Resource("pending job limit exceeded".into()));
         }
-        self.charge_bytes(128 + invocation.args.iter().map(value_bytes).sum::<usize>())?;
+        invocation.args_payload_bytes =
+            invocation.args.iter().try_fold(0usize, |bytes, value| {
+                bytes
+                    .checked_add(value_bytes(value).saturating_sub(std::mem::size_of::<JsValue>()))
+                    .ok_or_else(|| JsError::Resource("queued argument storage exhausted".into()))
+            })?;
+        let bytes = invocation
+            .args
+            .capacity()
+            .checked_mul(std::mem::size_of::<JsValue>())
+            .and_then(|n| n.checked_add(invocation.args_payload_bytes))
+            .and_then(|n| n.checked_add(128 + std::mem::size_of::<usize>()))
+            .ok_or_else(|| JsError::Resource("queued argument storage exhausted".into()))?;
+        self.charge_bytes(bytes)?;
         if microtask {
             self.microtasks.push_back(invocation);
         } else {
@@ -809,6 +832,9 @@ impl JsRuntime {
             }
             if let Some(list) = frame.typed_list {
                 self.release_typed_list(list);
+            }
+            if let Some(state) = frame.typed_method_scratch {
+                self.release_typed_method_scratch(state);
             }
         }
         self.jobs.clear();
@@ -963,6 +989,16 @@ impl JsRuntime {
                     self.job_fuel = 0;
                     self.job_time = Duration::ZERO;
                 }
+                // Queue admission already owns this exact Vec and payload,
+                // possibly across a GC. Transfer without a per-value rescan.
+                if let Err(error) =
+                    self.register_owned_arguments(&invocation.args, invocation.args_payload_bytes)
+                {
+                    let bytes = invocation.args.capacity() * std::mem::size_of::<JsValue>()
+                        + invocation.args_payload_bytes;
+                    self.stats.owned_heap_bytes = self.stats.owned_heap_bytes.saturating_sub(bytes);
+                    return Err(error);
+                }
                 let result = if let Some(program) = invocation.program {
                     let function = self.programs[program as usize].entry;
                     self.push_frame(
@@ -994,9 +1030,20 @@ impl JsRuntime {
                         host,
                     )
                 };
+                // Release dead transient storage before admitting the result's
+                // retained payload. No GC occurs inside this handoff, and a
+                // failed result admission leaves no argument receipt behind.
                 self.release_argument_scratch()?;
                 match result {
-                    Ok(InvocationResult::Value(value)) => self.last_result = value,
+                    Ok(InvocationResult::Value(value)) => {
+                        // Like put(), publishing a result establishes its own
+                        // payload ownership, including an early native return
+                        // that aliases one of the now-released arguments.
+                        self.charge_bytes(
+                            value_bytes(&value).saturating_sub(std::mem::size_of::<JsValue>()),
+                        )?;
+                        self.last_result = value;
+                    }
                     Ok(InvocationResult::Frame) => {}
                     Err(fault) => self.handle_fault(fault)?,
                 }
@@ -1571,7 +1618,7 @@ impl JsRuntime {
         self.charge_bytes(
             registers * std::mem::size_of::<JsValue>()
                 + std::mem::size_of::<Option<(String, JsLocation)>>()
-                + 3 * std::mem::size_of::<Option<u64>>()
+                + 4 * std::mem::size_of::<Option<u64>>()
                 + std::mem::size_of::<Option<Vec<JsValue>>>(),
         )?;
         let context = self.allocate(HeapEntry::FunctionContext {
@@ -1606,6 +1653,7 @@ impl JsRuntime {
             spread_state: None,
             binary_scratch: None,
             typed_list: None,
+            typed_method_scratch: None,
         });
         Ok(())
     }
@@ -2194,7 +2242,7 @@ impl JsRuntime {
                 this,
                 list,
             } => {
-                let args = self.arguments_take(&self.reg(list))?;
+                let args = self.arguments_take_for_call(&self.reg(list))?;
                 match self.invoke(
                     self.reg(callee),
                     self.reg(this),
@@ -2208,7 +2256,7 @@ impl JsRuntime {
                 }
             }
             JsInstruction::ConstructArguments { dst, callee, list } => {
-                let args = self.arguments_take(&self.reg(list))?;
+                let args = self.arguments_take_for_call(&self.reg(list))?;
                 match self.invoke(
                     self.reg(callee),
                     JsValue::Undefined,
@@ -2222,11 +2270,11 @@ impl JsRuntime {
                 }
             }
             JsInstruction::DirectEvalArguments { dst, callee, list } => {
-                let args = self.arguments_take(&self.reg(list))?;
+                let args = self.arguments_take_for_call(&self.reg(list))?;
                 self.direct_eval_arguments(self.reg(callee), args, dst, host)?;
             }
             JsInstruction::SuperCallArguments { dst, callee, list } => {
-                let args = self.arguments_take(&self.reg(list))?;
+                let args = self.arguments_take_for_call(&self.reg(list))?;
                 // The caller's function context keeps immutable newTarget while
                 // arguments run; SuperConstructor already captured the base.
                 self.super_call(dst, self.reg(callee), args, host)?;
@@ -2494,6 +2542,9 @@ impl JsRuntime {
             if let Some(list) = frame.typed_list {
                 self.release_typed_list(list);
             }
+            if let Some(state) = frame.typed_method_scratch {
+                self.release_typed_method_scratch(state);
+            }
             if let Some(derived) = frame.class_derived {
                 if derived && !is_object(&value) && value != JsValue::Undefined {
                     return self.handle_fault(
@@ -2673,6 +2724,9 @@ impl JsRuntime {
                         }
                         if let Some(list) = frame.typed_list {
                             self.release_typed_list(list);
+                        }
+                        if let Some(state) = frame.typed_method_scratch {
+                            self.release_typed_method_scratch(state);
                         }
                     }
                 }
@@ -3140,6 +3194,13 @@ impl JsRuntime {
         }
         if std::mem::discriminant(left) == std::mem::discriminant(right) {
             return Ok(strict_equal(left, right));
+        }
+        // IsLooselyEqual only pairs null with undefined. Boolean conversion
+        // must not also coerce the other operand's null into numeric zero.
+        if matches!(left, JsValue::Null | JsValue::Undefined)
+            || matches!(right, JsValue::Null | JsValue::Undefined)
+        {
+            return Ok(false);
         }
         match (left, right) {
             (JsValue::Symbol(_), JsValue::Boolean(_))
@@ -3815,7 +3876,7 @@ impl JsRuntime {
             ),
             (
                 self.number_prototype,
-                &["toString", "valueOf", "toFixed"][..],
+                &["toString", "valueOf", "toFixed", "toLocaleString"][..],
                 "Number.prototype",
             ),
             (
@@ -3969,6 +4030,47 @@ impl JsRuntime {
         }
         if Self::is_iterator_builtin(name) {
             return self.call_iterator_builtin(name, this, args, destination, host);
+        }
+        if name == "[[typedAlgorithms]]" {
+            return self.call_typed_algorithm_intrinsic(args, host);
+        }
+        if name == "[[typedMethods]]" {
+            return self.call_typed_method_intrinsic(args, destination, host);
+        }
+        if matches!(name, "TypedArray.from" | "TypedArray.of") {
+            return self.call_typed_static(name, this, args, destination, host);
+        }
+        if matches!(
+            name,
+            "TypedArray.prototype.at"
+                | "TypedArray.prototype.copyWithin"
+                | "TypedArray.prototype.every"
+                | "TypedArray.prototype.fill"
+                | "TypedArray.prototype.filter"
+                | "TypedArray.prototype.find"
+                | "TypedArray.prototype.findIndex"
+                | "TypedArray.prototype.findLast"
+                | "TypedArray.prototype.findLastIndex"
+                | "TypedArray.prototype.forEach"
+                | "TypedArray.prototype.includes"
+                | "TypedArray.prototype.indexOf"
+                | "TypedArray.prototype.join"
+                | "TypedArray.prototype.lastIndexOf"
+                | "TypedArray.prototype.map"
+                | "TypedArray.prototype.reduce"
+                | "TypedArray.prototype.reduceRight"
+                | "TypedArray.prototype.reverse"
+                | "TypedArray.prototype.set"
+                | "TypedArray.prototype.slice"
+                | "TypedArray.prototype.some"
+                | "TypedArray.prototype.sort"
+                | "TypedArray.prototype.subarray"
+                | "TypedArray.prototype.toLocaleString"
+                | "TypedArray.prototype.toReversed"
+                | "TypedArray.prototype.toSorted"
+                | "TypedArray.prototype.with"
+        ) {
+            return self.call_typed_method(name, this, args, destination, host);
         }
         if Self::is_math_builtin(name) {
             return self.call_math_builtin(name, args, destination, host);
@@ -4683,6 +4785,16 @@ impl JsRuntime {
                         JsException::type_error("incompatible primitive wrapper receiver").into(),
                     );
                 }
+            }
+            "Number.prototype.toLocaleString" => {
+                // Edition 16 §21.1.3.4 permits the decimal toString result in a
+                // non-ECMA-402 implementation. Reserved locale/options arguments
+                // are ignored; no locale or Intl support is claimed.
+                let value = self
+                    .branded_primitive(&this, "number")?
+                    .as_number()
+                    .expect("Number brand");
+                JsValue::string(number_string(value))
             }
             "Number.prototype.toString" => {
                 let value = self
@@ -5638,6 +5750,8 @@ impl JsRuntime {
             pending.extend(frame.binary_scratch);
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.typed_list));
             pending.extend(frame.typed_list);
+            bytes = bytes.saturating_add(std::mem::size_of_val(&frame.typed_method_scratch));
+            pending.extend(frame.typed_method_scratch);
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.caught_origin));
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.incoming_arguments));
             if let Some(values) = &frame.incoming_arguments {
@@ -5685,6 +5799,10 @@ impl JsRuntime {
             }
         }
         for job in self.jobs.iter().chain(self.microtasks.iter()) {
+            bytes = bytes.saturating_add(std::mem::size_of_val(&job.args_payload_bytes));
+            bytes = bytes.saturating_add(
+                (job.args.capacity() - job.args.len()) * std::mem::size_of::<JsValue>(),
+            );
             visit(&job.callee, &mut pending, &mut bytes);
             visit(&job.this, &mut pending, &mut bytes);
             for value in &job.args {
@@ -5750,6 +5868,7 @@ impl JsRuntime {
                         }
                         ObjectKind::Arguments { environment, .. } => pending.push(*environment),
                         ObjectKind::DataView(view) => pending.push(view.buffer),
+                        ObjectKind::TypedMethodScratch(state) => state.trace(&mut pending),
                         ObjectKind::TypedArray(view) => {
                             if view.buffer != 0 {
                                 pending.push(view.buffer);
@@ -6011,6 +6130,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                                             * (96 + std::mem::size_of::<JsValue>()),
                                     )
                         }
+                        ObjectKind::TypedMethodScratch(state) => state.heap_bytes(),
                         ObjectKind::TypedArray(_) => {
                             std::mem::size_of::<typed_arrays::TypedView>()
                                 + (object.properties.capacity() * std::mem::size_of::<Property>())

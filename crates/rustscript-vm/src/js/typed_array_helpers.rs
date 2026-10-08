@@ -296,11 +296,7 @@ impl JsRuntime {
             "number" => JsValue::Number(self.number_value(&arg(1))?),
             "index" => {
                 let n = self.number_value(&arg(1))?;
-                let n = if n.is_nan() || n == 0.0 {
-                    0.0
-                } else {
-                    n.trunc()
-                };
+                let n = number_builtins::to_integer_or_infinity(n);
                 if !(0.0..=array_like::MAX_LENGTH as f64).contains(&n) {
                     return Err(range("invalid typed-array index"));
                 }

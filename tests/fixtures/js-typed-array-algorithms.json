@@ -1,0 +1,1447 @@
+{
+  "format": "mantle-js-typed-array-algorithms-v1",
+  "authority": "ECMA-262 edition 16; Node observations are independently retained",
+  "cases": [
+    {
+      "group": "metadata",
+      "name": "at is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'at'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='at' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.at===Int16Array.prototype.at;",
+      "guards": [
+        "Uint8Array.prototype.at"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "copyWithin is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'copyWithin'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='copyWithin' && f.length===2 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.copyWithin===Int16Array.prototype.copyWithin;",
+      "guards": [
+        "Uint8Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "entries is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'entries'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='entries' && f.length===0 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.entries===Int16Array.prototype.entries;",
+      "guards": [
+        "Uint8Array.prototype.entries"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "every is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'every'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='every' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.every===Int16Array.prototype.every;",
+      "guards": [
+        "Uint8Array.prototype.every"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "fill is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'fill'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='fill' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.fill===Int16Array.prototype.fill;",
+      "guards": [
+        "Uint8Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "filter is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'filter'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='filter' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.filter===Int16Array.prototype.filter;",
+      "guards": [
+        "Uint8Array.prototype.filter"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "find is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'find'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='find' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.find===Int16Array.prototype.find;",
+      "guards": [
+        "Uint8Array.prototype.find"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "findIndex is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'findIndex'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='findIndex' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.findIndex===Int16Array.prototype.findIndex;",
+      "guards": [
+        "Uint8Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "findLast is a distinct inherited nonconstructor",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'findLast'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='findLast' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.findLast===Int16Array.prototype.findLast;",
+      "guards": [
+        "Uint8Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "findLastIndex is a distinct inherited nonconstructor",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'findLastIndex'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='findLastIndex' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.findLastIndex===Int16Array.prototype.findLastIndex;",
+      "guards": [
+        "Uint8Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "forEach is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'forEach'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='forEach' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.forEach===Int16Array.prototype.forEach;",
+      "guards": [
+        "Uint8Array.prototype.forEach"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "includes is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'includes'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='includes' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.includes===Int16Array.prototype.includes;",
+      "guards": [
+        "Uint8Array.prototype.includes"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "indexOf is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'indexOf'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='indexOf' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.indexOf===Int16Array.prototype.indexOf;",
+      "guards": [
+        "Uint8Array.prototype.indexOf"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "join is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'join'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='join' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.join===Int16Array.prototype.join;",
+      "guards": [
+        "Uint8Array.prototype.join"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "keys is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'keys'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='keys' && f.length===0 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.keys===Int16Array.prototype.keys;",
+      "guards": [
+        "Uint8Array.prototype.keys"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "lastIndexOf is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'lastIndexOf'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='lastIndexOf' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.lastIndexOf===Int16Array.prototype.lastIndexOf;",
+      "guards": [
+        "Uint8Array.prototype.lastIndexOf"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "map is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'map'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='map' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.map===Int16Array.prototype.map;",
+      "guards": [
+        "Uint8Array.prototype.map"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "reduce is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'reduce'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='reduce' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.reduce===Int16Array.prototype.reduce;",
+      "guards": [
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "reduceRight is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'reduceRight'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='reduceRight' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.reduceRight===Int16Array.prototype.reduceRight;",
+      "guards": [
+        "Uint8Array.prototype.reduceRight"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "reverse is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'reverse'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='reverse' && f.length===0 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.reverse===Int16Array.prototype.reverse;",
+      "guards": [
+        "Uint8Array.prototype.reverse"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "set is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'set'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='set' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.set===Int16Array.prototype.set;",
+      "guards": [
+        "Uint8Array.prototype.set"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "slice is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'slice'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='slice' && f.length===2 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.slice===Int16Array.prototype.slice;",
+      "guards": [
+        "Uint8Array.prototype.slice"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "some is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'some'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='some' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.some===Int16Array.prototype.some;",
+      "guards": [
+        "Uint8Array.prototype.some"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "sort is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'sort'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='sort' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.sort===Int16Array.prototype.sort;",
+      "guards": [
+        "Uint8Array.prototype.sort"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "subarray is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'subarray'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='subarray' && f.length===2 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.subarray===Int16Array.prototype.subarray;",
+      "guards": [
+        "Uint8Array.prototype.subarray"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "toLocaleString is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'toLocaleString'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='toLocaleString' && f.length===0 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.toLocaleString===Int16Array.prototype.toLocaleString;",
+      "guards": [
+        "Uint8Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "toReversed is a distinct inherited nonconstructor",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'toReversed'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='toReversed' && f.length===0 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.toReversed===Int16Array.prototype.toReversed;",
+      "guards": [
+        "Uint8Array.prototype.toReversed"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "toSorted is a distinct inherited nonconstructor",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'toSorted'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='toSorted' && f.length===1 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.toSorted===Int16Array.prototype.toSorted;",
+      "guards": [
+        "Uint8Array.prototype.toSorted"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "values is a distinct inherited nonconstructor",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'values'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='values' && f.length===0 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.values===Int16Array.prototype.values;",
+      "guards": [
+        "Uint8Array.prototype.values"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "with is a distinct inherited nonconstructor",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,'with'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='with' && f.length===2 && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw && Uint8Array.prototype.with===Int16Array.prototype.with;",
+      "guards": [
+        "Uint8Array.prototype.with"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "values alias and toString exact Array identity",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar P=Object.getPrototypeOf(Uint8Array.prototype),d=Object.getOwnPropertyDescriptor(P,Symbol.iterator);var result=d.value===P.values && d.writable && !d.enumerable && d.configurable && P.toString===Array.prototype.toString;",
+      "guards": [
+        "Uint8Array.prototype.values"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "static from metadata",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar T=Object.getPrototypeOf(Uint8Array),d=Object.getOwnPropertyDescriptor(T,'from'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=f.name==='from' && f.length===1 && d.writable && !d.enumerable && d.configurable && threw && !Object.hasOwn(f,'prototype') && Uint8Array.from===Int16Array.from;",
+      "guards": [
+        "Uint8Array.from"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "static of metadata",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar T=Object.getPrototypeOf(Uint8Array),d=Object.getOwnPropertyDescriptor(T,'of'),f=d.value,threw=false;try{new f();}catch(e){threw=e instanceof TypeError;}var result=f.name==='of' && f.length===0 && d.writable && !d.enumerable && d.configurable && threw && !Object.hasOwn(f,'prototype') && Uint8Array.of===Int16Array.of;",
+      "guards": [
+        "Uint8Array.of"
+      ]
+    },
+    {
+      "group": "families",
+      "name": "Int8Array algorithms use actual typed storage",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar C=Int8Array,a=C.of(3,1,2),mapped=a.map(function(x){return x+1;}),filtered=a.filter(function(x){return x>1;}),copy=a.slice(),sub=a.subarray(1),from=C.from(a,function(x,i){return x+i;});copy.sort();sub[0]=4;var result=eq(mapped,[4,2,3]) && mapped instanceof C && eq(filtered,[3,2]) && eq(copy,[1,2,3]) && copy.buffer!==a.buffer && sub.buffer===a.buffer && a[1]===4 && eq(from,[3,2,4]) && eq(Array.from(a),[3,4,2]) && a.reduce(function(x,y){return x+y;},0)===9;",
+      "guards": [
+        "Uint8Array.of",
+        "Uint8Array.from",
+        "Uint8Array.prototype.map",
+        "Uint8Array.prototype.filter",
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.sort",
+        "Uint8Array.prototype.subarray",
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "families",
+      "name": "Uint8Array algorithms use actual typed storage",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar C=Uint8Array,a=C.of(3,1,2),mapped=a.map(function(x){return x+1;}),filtered=a.filter(function(x){return x>1;}),copy=a.slice(),sub=a.subarray(1),from=C.from(a,function(x,i){return x+i;});copy.sort();sub[0]=4;var result=eq(mapped,[4,2,3]) && mapped instanceof C && eq(filtered,[3,2]) && eq(copy,[1,2,3]) && copy.buffer!==a.buffer && sub.buffer===a.buffer && a[1]===4 && eq(from,[3,2,4]) && eq(Array.from(a),[3,4,2]) && a.reduce(function(x,y){return x+y;},0)===9;",
+      "guards": [
+        "Uint8Array.of",
+        "Uint8Array.from",
+        "Uint8Array.prototype.map",
+        "Uint8Array.prototype.filter",
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.sort",
+        "Uint8Array.prototype.subarray",
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "families",
+      "name": "Uint8ClampedArray algorithms use actual typed storage",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar C=Uint8ClampedArray,a=C.of(3,1,2),mapped=a.map(function(x){return x+1;}),filtered=a.filter(function(x){return x>1;}),copy=a.slice(),sub=a.subarray(1),from=C.from(a,function(x,i){return x+i;});copy.sort();sub[0]=4;var result=eq(mapped,[4,2,3]) && mapped instanceof C && eq(filtered,[3,2]) && eq(copy,[1,2,3]) && copy.buffer!==a.buffer && sub.buffer===a.buffer && a[1]===4 && eq(from,[3,2,4]) && eq(Array.from(a),[3,4,2]) && a.reduce(function(x,y){return x+y;},0)===9;",
+      "guards": [
+        "Uint8Array.of",
+        "Uint8Array.from",
+        "Uint8Array.prototype.map",
+        "Uint8Array.prototype.filter",
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.sort",
+        "Uint8Array.prototype.subarray",
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "families",
+      "name": "Int16Array algorithms use actual typed storage",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar C=Int16Array,a=C.of(3,1,2),mapped=a.map(function(x){return x+1;}),filtered=a.filter(function(x){return x>1;}),copy=a.slice(),sub=a.subarray(1),from=C.from(a,function(x,i){return x+i;});copy.sort();sub[0]=4;var result=eq(mapped,[4,2,3]) && mapped instanceof C && eq(filtered,[3,2]) && eq(copy,[1,2,3]) && copy.buffer!==a.buffer && sub.buffer===a.buffer && a[1]===4 && eq(from,[3,2,4]) && eq(Array.from(a),[3,4,2]) && a.reduce(function(x,y){return x+y;},0)===9;",
+      "guards": [
+        "Uint8Array.of",
+        "Uint8Array.from",
+        "Uint8Array.prototype.map",
+        "Uint8Array.prototype.filter",
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.sort",
+        "Uint8Array.prototype.subarray",
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "families",
+      "name": "Uint16Array algorithms use actual typed storage",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar C=Uint16Array,a=C.of(3,1,2),mapped=a.map(function(x){return x+1;}),filtered=a.filter(function(x){return x>1;}),copy=a.slice(),sub=a.subarray(1),from=C.from(a,function(x,i){return x+i;});copy.sort();sub[0]=4;var result=eq(mapped,[4,2,3]) && mapped instanceof C && eq(filtered,[3,2]) && eq(copy,[1,2,3]) && copy.buffer!==a.buffer && sub.buffer===a.buffer && a[1]===4 && eq(from,[3,2,4]) && eq(Array.from(a),[3,4,2]) && a.reduce(function(x,y){return x+y;},0)===9;",
+      "guards": [
+        "Uint8Array.of",
+        "Uint8Array.from",
+        "Uint8Array.prototype.map",
+        "Uint8Array.prototype.filter",
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.sort",
+        "Uint8Array.prototype.subarray",
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "families",
+      "name": "Int32Array algorithms use actual typed storage",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar C=Int32Array,a=C.of(3,1,2),mapped=a.map(function(x){return x+1;}),filtered=a.filter(function(x){return x>1;}),copy=a.slice(),sub=a.subarray(1),from=C.from(a,function(x,i){return x+i;});copy.sort();sub[0]=4;var result=eq(mapped,[4,2,3]) && mapped instanceof C && eq(filtered,[3,2]) && eq(copy,[1,2,3]) && copy.buffer!==a.buffer && sub.buffer===a.buffer && a[1]===4 && eq(from,[3,2,4]) && eq(Array.from(a),[3,4,2]) && a.reduce(function(x,y){return x+y;},0)===9;",
+      "guards": [
+        "Uint8Array.of",
+        "Uint8Array.from",
+        "Uint8Array.prototype.map",
+        "Uint8Array.prototype.filter",
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.sort",
+        "Uint8Array.prototype.subarray",
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "families",
+      "name": "Uint32Array algorithms use actual typed storage",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar C=Uint32Array,a=C.of(3,1,2),mapped=a.map(function(x){return x+1;}),filtered=a.filter(function(x){return x>1;}),copy=a.slice(),sub=a.subarray(1),from=C.from(a,function(x,i){return x+i;});copy.sort();sub[0]=4;var result=eq(mapped,[4,2,3]) && mapped instanceof C && eq(filtered,[3,2]) && eq(copy,[1,2,3]) && copy.buffer!==a.buffer && sub.buffer===a.buffer && a[1]===4 && eq(from,[3,2,4]) && eq(Array.from(a),[3,4,2]) && a.reduce(function(x,y){return x+y;},0)===9;",
+      "guards": [
+        "Uint8Array.of",
+        "Uint8Array.from",
+        "Uint8Array.prototype.map",
+        "Uint8Array.prototype.filter",
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.sort",
+        "Uint8Array.prototype.subarray",
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "families",
+      "name": "Float16Array algorithms use actual typed storage",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar C=Float16Array,a=C.of(3,1,2),mapped=a.map(function(x){return x+1;}),filtered=a.filter(function(x){return x>1;}),copy=a.slice(),sub=a.subarray(1),from=C.from(a,function(x,i){return x+i;});copy.sort();sub[0]=4;var result=eq(mapped,[4,2,3]) && mapped instanceof C && eq(filtered,[3,2]) && eq(copy,[1,2,3]) && copy.buffer!==a.buffer && sub.buffer===a.buffer && a[1]===4 && eq(from,[3,2,4]) && eq(Array.from(a),[3,4,2]) && a.reduce(function(x,y){return x+y;},0)===9;",
+      "guards": [
+        "Uint8Array.of",
+        "Uint8Array.from",
+        "Uint8Array.prototype.map",
+        "Uint8Array.prototype.filter",
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.sort",
+        "Uint8Array.prototype.subarray",
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "families",
+      "name": "Float32Array algorithms use actual typed storage",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar C=Float32Array,a=C.of(3,1,2),mapped=a.map(function(x){return x+1;}),filtered=a.filter(function(x){return x>1;}),copy=a.slice(),sub=a.subarray(1),from=C.from(a,function(x,i){return x+i;});copy.sort();sub[0]=4;var result=eq(mapped,[4,2,3]) && mapped instanceof C && eq(filtered,[3,2]) && eq(copy,[1,2,3]) && copy.buffer!==a.buffer && sub.buffer===a.buffer && a[1]===4 && eq(from,[3,2,4]) && eq(Array.from(a),[3,4,2]) && a.reduce(function(x,y){return x+y;},0)===9;",
+      "guards": [
+        "Uint8Array.of",
+        "Uint8Array.from",
+        "Uint8Array.prototype.map",
+        "Uint8Array.prototype.filter",
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.sort",
+        "Uint8Array.prototype.subarray",
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "families",
+      "name": "Float64Array algorithms use actual typed storage",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar C=Float64Array,a=C.of(3,1,2),mapped=a.map(function(x){return x+1;}),filtered=a.filter(function(x){return x>1;}),copy=a.slice(),sub=a.subarray(1),from=C.from(a,function(x,i){return x+i;});copy.sort();sub[0]=4;var result=eq(mapped,[4,2,3]) && mapped instanceof C && eq(filtered,[3,2]) && eq(copy,[1,2,3]) && copy.buffer!==a.buffer && sub.buffer===a.buffer && a[1]===4 && eq(from,[3,2,4]) && eq(Array.from(a),[3,4,2]) && a.reduce(function(x,y){return x+y;},0)===9;",
+      "guards": [
+        "Uint8Array.of",
+        "Uint8Array.from",
+        "Uint8Array.prototype.map",
+        "Uint8Array.prototype.filter",
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.sort",
+        "Uint8Array.prototype.subarray",
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "iterators",
+      "name": "keys values entries and sticky completion",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([4,5]),k=a.keys(),v=a.values(),e=a.entries(),x=e.next();var result=k.next().value===0 && k.next().value===1 && k.next().done && k.next().done && v.next().value===4 && v.next().value===5 && v.next().done && eq(x.value,[0,4]) && eq(e.next().value,[1,5]) && e.next().done;",
+      "guards": [
+        "Uint8Array.prototype.keys",
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.entries"
+      ]
+    },
+    {
+      "group": "iterators",
+      "name": "iterator prototype identity and live element reads",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2]),i=a.values(),j=[].values(),first=i.next().value;a[1]=7;var result=Object.getPrototypeOf(i)===Object.getPrototypeOf(j) && i[Symbol.iterator]()===i && Object.prototype.toString.call(i)==='[object Array Iterator]' && first===1 && i.next().value===7;",
+      "guards": [
+        "Uint8Array.prototype.values"
+      ]
+    },
+    {
+      "group": "iterators",
+      "name": "borrowed Array values ignores typed length shadow",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([3,4]);Object.defineProperty(a,'length',{get:function(){throw 'public length';}});var i=Array.prototype.values.call(a);var result=i.next().value===3 && i.next().value===4 && i.next().done;",
+      "guards": [
+        "Uint8Array.prototype.values"
+      ]
+    },
+    {
+      "group": "iterators",
+      "name": "keys rejects unbranded objects before length lookup",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar n=0,o={get length(){n++;throw 'length';}},ok=false;try{Uint8Array.prototype.keys.call(o);}catch(e){ok=e instanceof TypeError;}var result=ok && n===0;",
+      "guards": [
+        "Uint8Array.prototype.keys"
+      ]
+    },
+    {
+      "group": "iterators",
+      "name": "values rejects unbranded objects before length lookup",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar n=0,o={get length(){n++;throw 'length';}},ok=false;try{Uint8Array.prototype.values.call(o);}catch(e){ok=e instanceof TypeError;}var result=ok && n===0;",
+      "guards": [
+        "Uint8Array.prototype.values"
+      ]
+    },
+    {
+      "group": "iterators",
+      "name": "entries rejects unbranded objects before length lookup",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar n=0,o={get length(){n++;throw 'length';}},ok=false;try{Uint8Array.prototype.entries.call(o);}catch(e){ok=e instanceof TypeError;}var result=ok && n===0;",
+      "guards": [
+        "Uint8Array.prototype.entries"
+      ]
+    },
+    {
+      "group": "iterators",
+      "name": "tracking iterator observes growth until completion",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(2,{maxByteLength:4}),a=new Uint8Array(b);a.set([1,2]);var i=a.values(),x=i.next().value;b.resize(4);a[2]=3;a[3]=4;var r=[i.next().value,i.next().value,i.next().value],done=i.next().done;b.resize(1);b.resize(4);var result=x===1 && eq(r,[2,3,4]) && done && i.next().done;",
+      "guards": [
+        "Uint8Array.prototype.values",
+        "Uint8Array.prototype.set"
+      ]
+    },
+    {
+      "group": "iterators",
+      "name": "borrowed typed iterator throws on detach then stays done",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1]),i=Array.prototype.values.call(a);a.buffer.transfer();var caught=false;try{i.next();}catch(e){caught=e instanceof TypeError;}var result=caught && i.next().done;",
+      "guards": [
+        "Uint8Array.prototype.values"
+      ],
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "23.1.5.1 step 1.b.i.2; 27.5.3.1 step 4.g and 27.5.3.3 step 2 complete the iterator after abrupt termination.",
+      "knownReferenceObservation": {
+        "error": {
+          "name": "TypeError",
+          "message": "Cannot perform Array Iterator.prototype.next on a detached ArrayBuffer"
+        }
+      }
+    },
+    {
+      "group": "iterators",
+      "name": "fixed iterator OOB throws even at exhausted cursor",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(2,{maxByteLength:4}),a=new Uint8Array(b,0,2),i=a.values();i.next();i.next();b.resize(1);var caught=false;try{i.next();}catch(e){caught=e instanceof TypeError;}b.resize(2);var result=caught && i.next().done;",
+      "guards": [
+        "Uint8Array.prototype.values"
+      ]
+    },
+    {
+      "group": "statics",
+      "name": "from exhausts iterable before constructor map and numeric conversion",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar log='',n=0,source={[Symbol.iterator]:function(){log+='I';return {next:function(){log+='N';return n++<2?{value:n,done:false}:{done:true};},return:function(){log+='R';return {};}};}},ctx={x:10};function C(len){log+='C'+len;return new Uint16Array(len);}var t=Uint8Array.from.call(C,source,function(v,i){log+='M'+i;return {valueOf:function(){log+='V'+i;return v+this.x;}.bind(this)};},ctx);var result=log==='INNNC2M0V0M1V1' && eq(t,[11,12]) && t instanceof Uint16Array;",
+      "guards": [
+        "Uint8Array.from"
+      ]
+    },
+    {
+      "group": "statics",
+      "name": "from arraylike observes length once then get map convert",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar log='',s={get length(){log+='L';return 2;},get 0(){log+='G0';return 1;},get 1(){log+='G1';return 2;}};function C(n){log+='C';return new Uint8Array(n);}var t=Uint8Array.from.call(C,s,function(v,i){log+='M'+i;return {valueOf:function(){log+='V'+i;return v;}};});var result=log==='LCG0M0V0G1M1V1' && eq(t,[1,2]);",
+      "guards": [
+        "Uint8Array.from"
+      ]
+    },
+    {
+      "group": "statics",
+      "name": "from checks constructor and mapper before reading iterator",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar reads=0,s={get [Symbol.iterator](){reads++;throw 'read';}},caught=0;try{Uint8Array.from.call({},s);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.from(s,{});}catch(e){if(e instanceof TypeError)caught++;}var result=reads===0 && caught===2;",
+      "guards": [
+        "Uint8Array.from"
+      ]
+    },
+    {
+      "group": "statics",
+      "name": "from iterator-value exception does not close iterator",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar closed=0,token={},s={[Symbol.iterator]:function(){return {next:function(){return {done:false,get value(){throw token;}};},return:function(){closed++;return {};}};}},caught=false;try{Uint8Array.from(s);}catch(e){caught=e===token;}var result=caught && closed===0;",
+      "guards": [
+        "Uint8Array.from"
+      ]
+    },
+    {
+      "group": "statics",
+      "name": "from mapper throw after exhaustion does not close iterator",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar n=0,closed=0,token={},s={[Symbol.iterator]:function(){return {next:function(){return n++?{done:true}:{done:false,value:2};},return:function(){closed++;return {};}};}},caught=false;try{Uint8Array.from(s,function(){throw token;});}catch(e){caught=e===token;}var result=caught && n===2 && closed===0;",
+      "guards": [
+        "Uint8Array.from"
+      ]
+    },
+    {
+      "group": "statics",
+      "name": "of creates before conversions and accepts Number-family result",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar log='';function C(n){log+='C'+n;return new Float32Array(n);}var a={valueOf:function(){log+='A';return 1.5;}},b={valueOf:function(){log+='B';return 2.5;}},t=Uint8Array.of.call(C,a,b);var result=log==='C2AB' && t instanceof Float32Array && eq(t,[1.5,2.5]);",
+      "guards": [
+        "Uint8Array.of"
+      ]
+    },
+    {
+      "group": "statics",
+      "name": "from validates returned typed view minimum length before writes",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0,n=0;function Small(){return new Uint8Array(1);}function Plain(){return {};}try{Uint8Array.from.call(Small,[1,2]);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.from.call(Plain,[1,2]);}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.from"
+      ]
+    },
+    {
+      "group": "statics",
+      "name": "of validates returned typed view minimum length before writes",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0,n=0;function Small(){return new Uint8Array(1);}function Plain(){return {};}try{Uint8Array.of.call(Small,1,2);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.of.call(Plain,1,2);}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.of"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "callback order thisArg snapshot and early exits",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2,3]),ctx={},log='',count=0,r=a.forEach(function(v,i,o){log+=v+':'+i+';';if(this!==ctx||o!==a)throw 'callback';if(i===0)a[1]=7;},ctx),every=a.every(function(v){count++;return v<7;}),some=a.some(function(v){return v===7;});var result=r===undefined && log==='1:0;7:1;3:2;' && !every && count===2 && some;",
+      "guards": [
+        "Uint8Array.prototype.forEach",
+        "Uint8Array.prototype.every",
+        "Uint8Array.prototype.some"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "find directions indices and callback receiver",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2,3,2]),log='',ctx={},x=a.find(function(v,i,o){if(this!==ctx||o!==a)throw 'callback';log+=i;return v===2;},ctx),i=a.findIndex(function(v){return v===9;}),y=a.findLast(function(v,k){log+=k;return v===2;}),j=a.findLastIndex(function(v){return v===3;});var result=x===2 && i===-1 && y===2 && j===2 && log==='013';",
+      "guards": [
+        "Uint8Array.prototype.find",
+        "Uint8Array.prototype.findIndex",
+        "Uint8Array.prototype.findLast",
+        "Uint8Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "reductions distinguish omitted and explicit undefined seed",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2,3]),log='',x=a.reduce(function(acc,v,i,o){log+=i;if(o!==a)throw 'source';return acc*10+v;}),y=a.reduceRight(function(acc,v,i){return acc*10+v;}),empty=new Uint8Array(0),caught=false;try{empty.reduce(function(){});}catch(e){caught=e instanceof TypeError;}var result=x===123 && y===321 && log==='12' && caught && empty.reduce(function(){throw 'called';},undefined)===undefined;",
+      "guards": [
+        "Uint8Array.prototype.reduce",
+        "Uint8Array.prototype.reduceRight"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "forEach checks callback even for empty source",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0;try{new Uint8Array(0).forEach(null);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.prototype.forEach.call({length:0},function(){});}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.prototype.forEach"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "every checks callback even for empty source",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0;try{new Uint8Array(0).every(null);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.prototype.every.call({length:0},function(){});}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.prototype.every"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "some checks callback even for empty source",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0;try{new Uint8Array(0).some(null);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.prototype.some.call({length:0},function(){});}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.prototype.some"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "map checks callback even for empty source",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0;try{new Uint8Array(0).map(null);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.prototype.map.call({length:0},function(){});}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.prototype.map"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "filter checks callback even for empty source",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0;try{new Uint8Array(0).filter(null);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.prototype.filter.call({length:0},function(){});}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.prototype.filter"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "find checks callback even for empty source",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0;try{new Uint8Array(0).find(null);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.prototype.find.call({length:0},function(){});}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.prototype.find"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "findIndex checks callback even for empty source",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0;try{new Uint8Array(0).findIndex(null);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.prototype.findIndex.call({length:0},function(){});}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.prototype.findIndex"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "findLast checks callback even for empty source",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0;try{new Uint8Array(0).findLast(null);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.prototype.findLast.call({length:0},function(){});}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.prototype.findLast"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "findLastIndex checks callback even for empty source",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0;try{new Uint8Array(0).findLastIndex(null);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.prototype.findLastIndex.call({length:0},function(){});}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.prototype.findLastIndex"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "reduce checks callback even for empty source",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0;try{new Uint8Array(0).reduce(null);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.prototype.reduce.call({length:0},function(){});}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.prototype.reduce"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "reduceRight checks callback even for empty source",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar caught=0;try{new Uint8Array(0).reduceRight(null);}catch(e){if(e instanceof TypeError)caught++;}try{Uint8Array.prototype.reduceRight.call({length:0},function(){});}catch(e){if(e instanceof TypeError)caught++;}var result=caught===2;",
+      "guards": [
+        "Uint8Array.prototype.reduceRight"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "callbacks still visit original indices after detach",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2,3]),seen=[];a.forEach(function(v,i){seen.push(v);if(i===0)a.buffer.transfer();});var b=new Float64Array([4,5]),out=b.map(function(v,i){if(i===0)b.buffer.transfer();return v;});var result=seen.length===3 && seen[0]===1 && seen[1]===undefined && seen[2]===undefined && out[0]===4 && Number.isNaN(out[1]);",
+      "guards": [
+        "Uint8Array.prototype.forEach",
+        "Uint8Array.prototype.map"
+      ]
+    },
+    {
+      "group": "callbacks",
+      "name": "filter captures pre-callback values and constructs after callbacks",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2,3]),log='';function C(n){log+='C'+n;return new Uint16Array(n);}Object.defineProperty(a,'constructor',{get:function(){log+='K';return {[Symbol.species]:C};}});var out=a.filter(function(v,i){log+='F'+i;a[i]=9;return i!==1;});var result=eq(out,[1,3]) && out instanceof Uint16Array && log==='F0F1F2KC2';",
+      "guards": [
+        "Uint8Array.prototype.filter"
+      ]
+    },
+    {
+      "group": "species",
+      "name": "map creates result before first callback and converts values",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Float64Array([1.5,2.5]),log='';function C(n){log+='C'+n;return new Uint8Array(n);}a.constructor={[Symbol.species]:C};var out=a.map(function(v,i){log+='M'+i;return v;});var result=log==='C2M0M1' && out instanceof Uint8Array && eq(out,[1,2]);",
+      "guards": [
+        "Uint8Array.prototype.map"
+      ]
+    },
+    {
+      "group": "species",
+      "name": "species null defaults and invalid species throws before callback",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1]);a.constructor={[Symbol.species]:null};var b=a.map(function(x){return x;});a.constructor={[Symbol.species]:{}};var calls=0,caught=false;try{a.map(function(){calls++;});}catch(e){caught=e instanceof TypeError;}var result=b instanceof Uint8Array && b.buffer!==a.buffer && caught && calls===0;",
+      "guards": [
+        "Uint8Array.prototype.map"
+      ]
+    },
+    {
+      "group": "species",
+      "name": "same-type copy methods ignore constructor and species poison",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nclass C extends Uint8Array{}var a=new C([3,1,2]);Object.defineProperty(a,'constructor',{get:function(){throw 'constructor';}});var r=a.toReversed(),s=a.toSorted(),w=a.with(1,9);var result=Object.getPrototypeOf(r)===Uint8Array.prototype && Object.getPrototypeOf(s)===Uint8Array.prototype && Object.getPrototypeOf(w)===Uint8Array.prototype && eq(r,[2,1,3]) && eq(s,[1,2,3]) && eq(w,[3,9,2]) && eq(a,[3,1,2]);",
+      "guards": [
+        "Uint8Array.prototype.toReversed",
+        "Uint8Array.prototype.toSorted",
+        "Uint8Array.prototype.with"
+      ]
+    },
+    {
+      "group": "search",
+      "name": "at and search treat NaN signed zero and indices correctly",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Float64Array([NaN,-0,4,4]);var result=Number.isNaN(a.at(0)) && a.at(-1)===4 && a.at(Infinity)===undefined && a.at(-Infinity)===undefined && a.includes(NaN) && a.indexOf(NaN)===-1 && a.indexOf(0)===1 && a.lastIndexOf(4)===3 && a.lastIndexOf(4,undefined)===-1 && a.includes(4,-1) && !a.includes(4,Infinity);",
+      "guards": [
+        "Uint8Array.prototype.at",
+        "Uint8Array.prototype.includes",
+        "Uint8Array.prototype.indexOf",
+        "Uint8Array.prototype.lastIndexOf"
+      ]
+    },
+    {
+      "group": "search",
+      "name": "empty search skips fromIndex conversion but at converts",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar n=0,p={valueOf:function(){n++;return 0;}},a=new Uint8Array(0);var result=!a.includes(1,p) && a.indexOf(1,p)===-1 && a.lastIndexOf(1,p)===-1 && n===0 && a.at(p)===undefined && n===1;",
+      "guards": [
+        "Uint8Array.prototype.at",
+        "Uint8Array.prototype.includes",
+        "Uint8Array.prototype.indexOf",
+        "Uint8Array.prototype.lastIndexOf"
+      ]
+    },
+    {
+      "group": "search",
+      "name": "detached search has different HasProperty and Get behavior",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nfunction run(m){var a=new Uint8Array([1,2]),p={valueOf:function(){a.buffer.transfer();return 0;}};return a[m](undefined,p);}var result=run('includes')===true && run('indexOf')===-1 && run('lastIndexOf')===-1;",
+      "guards": [
+        "Uint8Array.prototype.includes",
+        "Uint8Array.prototype.indexOf",
+        "Uint8Array.prototype.lastIndexOf"
+      ]
+    },
+    {
+      "group": "strings",
+      "name": "join separator is converted once even for empty view",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar n=0,p={toString:function(){n++;return '|';}},a=new Uint8Array([1,2]);Object.defineProperty(a,'length',{get:function(){throw 'length';}});var result=a.join(p)==='1|2' && new Uint8Array(0).join(p)==='' && n===2;",
+      "guards": [
+        "Uint8Array.prototype.join"
+      ]
+    },
+    {
+      "group": "strings",
+      "name": "join after separator detaches uses snapshotted length",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2,3]),p={toString:function(){a.buffer.transfer();return ':';}};var result=a.join(p)==='::';",
+      "guards": [
+        "Uint8Array.prototype.join"
+      ]
+    },
+    {
+      "group": "strings",
+      "name": "toString is generic and dynamically invokes join",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar f=Uint8Array.prototype.toString,o={join:function(){return 'custom';}},a=new Uint8Array([1,2]);var result=f.call(o)==='custom' && a.toString()==='1,2' && f.call({join:0})==='[object Object]';",
+      "guards": [
+        "Uint8Array.prototype.toString"
+      ]
+    },
+    {
+      "group": "strings",
+      "name": "toLocaleString obtains and calls element methods in order",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar old=Number.prototype.toLocaleString,seen='';Number.prototype.toLocaleString=function(){seen+=this.valueOf();return 'x'+this.valueOf();};var value=new Uint8Array([1,2]).toLocaleString();Number.prototype.toLocaleString=old;var result=value==='x1,x2' && seen==='12';",
+      "guards": [
+        "Uint8Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "mutation",
+      "name": "fill converts once and clamps bounds before writing",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2,3,4]),log='',v={valueOf:function(){log+='V';return 258;}},s={valueOf:function(){log+='S';return -3;}},e={valueOf:function(){log+='E';return 3;}};var result=a.fill(v,s,e)===a && log==='VSE' && eq(a,[1,2,2,4]);",
+      "guards": [
+        "Uint8Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "mutation",
+      "name": "copyWithin overlapping moves and argument order",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2,3,4,5]),log='';function n(x,s){return {valueOf:function(){log+=s;return x;}};}var r=a.copyWithin(n(1,'T'),n(0,'S'),n(4,'E'));var result=r===a && eq(a,[1,1,2,3,4]) && log==='TSE' && a.copyWithin(0,3)===a && eq(a,[3,4,2,3,4]);",
+      "guards": [
+        "Uint8Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "mutation",
+      "name": "copyWithin zero count skips detach recheck unlike fill",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1]),p={valueOf:function(){a.buffer.transfer();return 1;}},r=a.copyWithin(p,0),b=new Uint8Array([1]),v={valueOf:function(){b.buffer.transfer();return 0;}},caught=false;try{b.fill(v,1,1);}catch(e){caught=e instanceof TypeError;}var result=r===a && caught;",
+      "guards": [
+        "Uint8Array.prototype.copyWithin",
+        "Uint8Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "mutation",
+      "name": "copyWithin shrinking tracking view stops at live byte limit",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(4,{maxByteLength:8}),a=new Uint8Array(b);a.set([1,2,3,4]);a.copyWithin({valueOf:function(){b.resize(3);return 1;}},0,4);var result=eq(a,[1,2,3]);",
+      "guards": [
+        "Uint8Array.prototype.copyWithin",
+        "Uint8Array.prototype.set"
+      ],
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "23.2.3.6 steps 17.l and 17.n use the original count for backward byte indices and stop at the current byte limit.",
+      "knownReferenceObservation": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    {
+      "group": "mutation",
+      "name": "fill clips shrink but rejects fixed view made OOB",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(4,{maxByteLength:8}),a=new Uint8Array(b);a.fill({valueOf:function(){b.resize(2);return 7;}});var f=new Uint8Array(b,0,2),caught=false;try{f.fill({valueOf:function(){b.resize(1);return 8;}},0,0);}catch(e){caught=e instanceof TypeError;}var result=a[0]===7 && caught;",
+      "guards": [
+        "Uint8Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "mutation",
+      "name": "reverse mutates in place and preserves signed zero value",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Float64Array([1,-0,3,4]),r=a.reverse();var result=r===a && eq(a,[4,3,-0,1]);",
+      "guards": [
+        "Uint8Array.prototype.reverse"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "set arraylike reads length once and ignores iterator",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array(4),log='',s={get length(){log+='L';return 2;},get 0(){log+='A';return {valueOf:function(){log+='V';return 257;}};},get 1(){log+='B';return 3;},get [Symbol.iterator](){throw 'iterator';}},r=a.set(s,{valueOf:function(){log+='O';return 1;}});var result=r===undefined && eq(a,[0,1,3,0]) && log==='OLAVB';",
+      "guards": [
+        "Uint8Array.prototype.set"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "same buffer set snapshots overlap including mixed element types",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2,3,4]);a.set(new Uint8Array(a.buffer,0,3),1);var b=new ArrayBuffer(8),s=new Uint16Array(b,0,3);s[0]=10;s[1]=20;s[2]=30;var t=new Uint8Array(b);t.set(s,2);var result=eq(a,[1,1,2,3]) && t[2]===10 && t[3]===20 && t[4]===30;",
+      "guards": [
+        "Uint8Array.prototype.set"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "set typed source bypasses public length and iterator",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2]),b=new Uint16Array(2);Object.defineProperty(a,'length',{get:function(){throw 'length';}});a[Symbol.iterator]=function(){throw 'iterator';};b.set(a);var result=eq(b,[1,2]);",
+      "guards": [
+        "Uint8Array.prototype.set"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "set negative offset wins but infinite offset reads arraylike length",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array(2),log='',s={get length(){log+='L';throw 'length';}},neg=false,inf=false;try{a.set(s,-1);}catch(e){neg=e instanceof RangeError;}try{a.set(s,Infinity);}catch(e){inf=e==='length';}var result=neg && inf && log==='L';",
+      "guards": [
+        "Uint8Array.prototype.set"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "set after value detaches continues observable source reads",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array(2),log='',s={length:2,get 0(){log+='A';return {valueOf:function(){a.buffer.transfer();return 4;}};},get 1(){log+='B';return {valueOf:function(){log+='V';return 5;}};}};var r=a.set(s);var result=r===undefined && log==='ABV' && a.byteLength===0;",
+      "guards": [
+        "Uint8Array.prototype.set"
+      ]
+    },
+    {
+      "group": "copy",
+      "name": "slice copies while subarray aliases and normalizes bounds",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint16Array([1,2,3,4]),s=a.slice(-3,-1),v=a.subarray(1,3);v[0]=9;var result=eq(s,[2,3]) && eq(v,[9,3]) && s.buffer!==a.buffer && v.buffer===a.buffer && v.byteOffset===2 && s.byteOffset===0;",
+      "guards": [
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.subarray"
+      ]
+    },
+    {
+      "group": "copy",
+      "name": "slice species alias obeys forward source byte reads",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2,3,4]);a.constructor={[Symbol.species]:function(n){return new Uint8Array(a.buffer,1,n);}};var s=a.slice(0,3);var result=eq(a,[1,1,1,1]) && eq(s,[1,1,1]);",
+      "guards": [
+        "Uint8Array.prototype.slice"
+      ]
+    },
+    {
+      "group": "copy",
+      "name": "slice retains original result length after species shrinks source",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(4,{maxByteLength:8}),a=new Uint8Array(b);a.set([1,2,3,4]);a.constructor={[Symbol.species]:function(n){b.resize(2);return new Uint8Array(n);}};var s=a.slice(0,4);var result=eq(s,[1,2,0,0]);",
+      "guards": [
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.set"
+      ]
+    },
+    {
+      "group": "copy",
+      "name": "zero slice may finish despite species detaching source",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1]);a.constructor={[Symbol.species]:function(n){a.buffer.transfer();return new Uint8Array(n);}};var result=a.slice(1).length===0;",
+      "guards": [
+        "Uint8Array.prototype.slice"
+      ]
+    },
+    {
+      "group": "copy",
+      "name": "subarray preserves argument count for tracking views",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(4,{maxByteLength:8}),a=new Uint8Array(b),log='',proto=Uint8Array;a.constructor={[Symbol.species]:function(){log+=arguments.length;return arguments.length===2?new proto(arguments[0],arguments[1]):new proto(arguments[0],arguments[1],arguments[2]);}};var t=a.subarray(1),f=a.subarray(1,3);b.resize(6);var result=log==='23' && t.length===5 && f.length===2;",
+      "guards": [
+        "Uint8Array.prototype.subarray"
+      ],
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "23.2.3.30 steps 15.a and 16.f use exactly two arguments for auto length with undefined end and three for explicit end.",
+      "knownReferenceObservation": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    {
+      "group": "copy",
+      "name": "subarray OOB source still runs species and may return fresh view",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(4,{maxByteLength:8}),a=new Uint8Array(b,2,2);b.resize(1);var log='';a.constructor={[Symbol.species]:function(buf,offset,length){log=offset+':'+length;return new Uint8Array(0);}};var s=a.subarray(0);var result=s.length===0 && log==='2:0';",
+      "guards": [
+        "Uint8Array.prototype.subarray"
+      ]
+    },
+    {
+      "group": "copy",
+      "name": "same-type copies use numeric values without mutating source",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Float64Array([3,-0,NaN]),r=a.toReversed(),w=a.with(-1,7);var result=Number.isNaN(r[0]) && Object.is(r[1],-0) && r[2]===3 && eq(w,[3,-0,7]) && Number.isNaN(a[2]) && r.buffer!==a.buffer && w.buffer!==a.buffer;",
+      "guards": [
+        "Uint8Array.prototype.toReversed",
+        "Uint8Array.prototype.with"
+      ]
+    },
+    {
+      "group": "copy",
+      "name": "with converts replacement before rejecting index",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1]),log='',caught=false;try{a.with({valueOf:function(){log+='I';return 10;}},{valueOf:function(){log+='V';throw 'value';}});}catch(e){caught=e==='value';}var result=caught && log==='IV';",
+      "guards": [
+        "Uint8Array.prototype.with"
+      ]
+    },
+    {
+      "group": "copy",
+      "name": "with uses live index validity but snapshot result length",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(2,{maxByteLength:4}),a=new Uint8Array(b);a.set([1,2]);var out=a.with(3,{valueOf:function(){b.resize(4);return 9;}});var result=eq(out,[1,2]) && a.length===4;",
+      "guards": [
+        "Uint8Array.prototype.with",
+        "Uint8Array.prototype.set"
+      ]
+    },
+    {
+      "group": "copy",
+      "name": "with rejects index invalidated by replacement conversion",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1]),caught=false;try{a.with(0,{valueOf:function(){a.buffer.transfer();return 9;}});}catch(e){caught=e instanceof RangeError;}var result=caught;",
+      "guards": [
+        "Uint8Array.prototype.with"
+      ]
+    },
+    {
+      "group": "sorting",
+      "name": "default sorting is numeric with NaNs last and signed zeros ordered",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Float64Array([NaN,10,2,0,-0,-3,NaN]),r=a.sort();var result=r===a && a[0]===-3 && Object.is(a[1],-0) && Object.is(a[2],0) && a[3]===2 && a[4]===10 && Number.isNaN(a[5]) && Number.isNaN(a[6]);",
+      "guards": [
+        "Uint8Array.prototype.sort"
+      ]
+    },
+    {
+      "group": "sorting",
+      "name": "stable sort compares callback results numerically",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([21,11,22,12,23,13]),r=a.sort(function(x,y){return {valueOf:function(){return Math.floor(x/10)-Math.floor(y/10);}};});var result=r===a && eq(a,[11,12,13,21,22,23]);",
+      "guards": [
+        "Uint8Array.prototype.sort"
+      ]
+    },
+    {
+      "group": "sorting",
+      "name": "sort snapshots before callbacks and overwrites their writes",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([3,1,2]),calls=0;a.sort(function(x,y){calls++;a[0]=99;return x-y;});var result=calls>0 && eq(a,[1,2,3]);",
+      "guards": [
+        "Uint8Array.prototype.sort"
+      ]
+    },
+    {
+      "group": "sorting",
+      "name": "sort comparator exceptions leave source unchanged by sort",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([3,1,2]),token={},caught=false;try{a.sort(function(){throw token;});}catch(e){caught=e===token;}var result=caught && eq(a,[3,1,2]);",
+      "guards": [
+        "Uint8Array.prototype.sort"
+      ]
+    },
+    {
+      "group": "sorting",
+      "name": "NaN comparator preserves initial stable order",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([3,1,2]);a.sort(function(){return NaN;});var result=eq(a,[3,1,2]);",
+      "guards": [
+        "Uint8Array.prototype.sort"
+      ]
+    },
+    {
+      "group": "sorting",
+      "name": "sort detach during comparator finishes without detached writes",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([3,1,2]),calls=0,r=a.sort(function(x,y){if(calls++===0)a.buffer.transfer();return x-y;});var result=r===a && a.byteLength===0 && calls>0;",
+      "guards": [
+        "Uint8Array.prototype.sort"
+      ]
+    },
+    {
+      "group": "sorting",
+      "name": "toSorted snapshot survives comparator detach",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([3,1,2]),n=0,out=a.toSorted(function(x,y){if(n++===0)a.buffer.transfer();return x-y;});var result=eq(out,[1,2,3]) && a.byteLength===0;",
+      "guards": [
+        "Uint8Array.prototype.toSorted"
+      ]
+    },
+    {
+      "group": "sorting",
+      "name": "sort comparator conversion throws Symbol without writeback",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([3,1,2]),caught=false;try{a.sort(function(){return Symbol();});}catch(e){caught=e instanceof TypeError;}var result=caught && eq(a,[3,1,2]);",
+      "guards": [
+        "Uint8Array.prototype.sort"
+      ]
+    },
+    {
+      "group": "bits",
+      "name": "copyWithin preserves identical source bit encodings",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(16),d=new DataView(b);var little=new Uint8Array(new Uint16Array([1]).buffer)[0]===1;d.setUint32(little?4:0,0x7ff80000,little);d.setUint32(little?0:4,123,little);var bytes=new Uint8Array(b),s=Array.from(bytes).slice(0,8),a=new Float64Array(b);a.copyWithin(1,0,1);var result=Number.isNaN(a[0]) && eq(Array.from(bytes).slice(8),s);",
+      "guards": [
+        "Uint8Array.prototype.copyWithin",
+        "Uint8Array.prototype.values"
+      ]
+    },
+    {
+      "group": "bits",
+      "name": "slice preserves identical source bit encodings",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(8),d=new DataView(b);var little=new Uint8Array(new Uint16Array([1]).buffer)[0]===1;d.setUint32(little?4:0,0x7ff80000,little);d.setUint32(little?0:4,123,little);var a=new Float64Array(b),s=a.slice();var result=Number.isNaN(a[0]) && Number.isNaN(s[0]) && eq(Array.from(new Uint8Array(s.buffer)),Array.from(new Uint8Array(b)));",
+      "guards": [
+        "Uint8Array.prototype.slice",
+        "Uint8Array.prototype.values"
+      ]
+    },
+    {
+      "group": "bits",
+      "name": "set preserves identical source bit encodings",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(8),d=new DataView(b);var little=new Uint8Array(new Uint16Array([1]).buffer)[0]===1;d.setUint32(little?4:0,0x7ff80000,little);d.setUint32(little?0:4,123,little);var a=new Float64Array(b),s=new Float64Array(1);s.set(a);var result=Number.isNaN(a[0]) && Number.isNaN(s[0]) && eq(Array.from(new Uint8Array(s.buffer)),Array.from(new Uint8Array(b)));",
+      "guards": [
+        "Uint8Array.prototype.set",
+        "Uint8Array.prototype.values"
+      ]
+    },
+    {
+      "group": "yielding",
+      "name": "callbacks and coercions resume across bounded slices",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([3,1,2]),calls=0,out=a.map(function(v){for(var i=0;i<1400;i++){}calls++;return {valueOf:function(){for(var j=0;j<1400;j++){}return v+1;}};});out.sort(function(x,y){for(var k=0;k<1400;k++){}return x-y;});var result=eq(out,[2,3,4]) && calls===3;",
+      "guards": [
+        "Uint8Array.prototype.map",
+        "Uint8Array.prototype.sort"
+      ]
+    },
+    {
+      "group": "iterators",
+      "name": "OOB abrupt completion cannot resume after buffer regrowth",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar b=new ArrayBuffer(2,{maxByteLength:4}),a=new Uint8Array(b,0,2);a[0]=4;a[1]=5;var i=a.values(),first=i.next().value;b.resize(1);var caught=false;try{i.next();}catch(e){caught=e instanceof TypeError;}b.resize(2);a[1]=7;var result=first===4 && caught && i.next().done;",
+      "guards": [
+        "Uint8Array.prototype.values"
+      ],
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "23.1.5.1 step 1.b.i.2; 27.5.3.1 step 4.g and 27.5.3.3 step 2 prevent resumption after abrupt completion.",
+      "knownReferenceObservation": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    {
+      "group": "strings",
+      "name": "default locale formatting calls real branded Number method",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar f=Number.prototype.toLocaleString,d=Object.getOwnPropertyDescriptor(Number.prototype,'toLocaleString'),caught=0;try{f.call('1');}catch(e){if(e instanceof TypeError)caught++;}try{new f();}catch(e){if(e instanceof TypeError)caught++;}var result=typeof f==='function' && f.name==='toLocaleString' && f.length===0 && d.writable && !d.enumerable && d.configurable && f.call(new Number(12))==='12' && caught===2 && new Uint8Array([1,2]).toLocaleString()==='1,2';",
+      "guards": [
+        "Uint8Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "strings",
+      "name": "locale method mutation is observed between element calls",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar old=Number.prototype.toLocaleString,log='';Number.prototype.toLocaleString=function(){log+='A';Number.prototype.toLocaleString=function(){log+='B';return 'second';};return 'first';};var text=new Uint8Array([1,2]).toLocaleString();Number.prototype.toLocaleString=old;var result=log==='AB' && text==='first,second';",
+      "guards": [
+        "Uint8Array.prototype.toLocaleString"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "with normalizes every zero-producing index to positive zero",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar ns=[-0.5,-0.999,-5e-324,-0,0,NaN],result=true;for(var i=0;i<ns.length;i++){var a=new Uint8Array([1,2]),b=a.with(ns[i],42);result=result&&b[0]===42&&b[1]===2&&a[0]===1;}",
+      "guards": [
+        "Uint8Array.prototype.with"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "with normalizes the index but preserves negative zero replacement",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Float64Array([1,2]),b=a.with(-0.5,-0);var result=Object.is(b[0],-0)&&b[1]===2&&a[0]===1;",
+      "guards": [
+        "Float64Array.prototype.with"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "with preserves one number-hint index coercion followed by value coercion",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar log='',ix={[Symbol.toPrimitive]:function(h){log+='i';return h==='number'?-0.5:99;}},v={valueOf:function(){log+='v';return 42;}};var a=new Uint8Array([1,2]),b=a.with(ix,v);var result=log==='iv'&&b[0]===42&&b[1]===2;",
+      "guards": [
+        "Uint8Array.prototype.with"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "with retains ordinary negative relative indexing and infinity abrupt ordering",
+      "modern": true,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2]),b=a.with(-1.5,42),calls=0,threw=false;try{a.with(-Infinity,{valueOf:function(){calls++;return 3;}});}catch(e){threw=e instanceof RangeError;}var result=b[0]===1&&b[1]===42&&calls===1&&threw;",
+      "guards": [
+        "Uint8Array.prototype.with"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "typed indexOf and lastIndexOf return positive zero for negative fractions",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar ns=[-0.5,-0.999,-5e-324,-0,0,NaN],a=new Uint8Array([42,1,2]),result=true;for(var i=0;i<ns.length;i++){result=result&&Object.is(a.indexOf(42,ns[i]),0)&&Object.is(a.lastIndexOf(42,ns[i]),0);}",
+      "guards": [
+        "Uint8Array.prototype.indexOf",
+        "Uint8Array.prototype.lastIndexOf"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "generic array indexOf and lastIndexOf return positive zero for negative fractions",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar ns=[-0.5,-0.999,-5e-324,-0,0,NaN],a={0:42,1:1,2:2,length:3},result=true;for(var i=0;i<ns.length;i++){result=result&&Object.is(Array.prototype.indexOf.call(a,42,ns[i]),0)&&Object.is(Array.prototype.lastIndexOf.call(a,42,ns[i]),0);}",
+      "guards": [
+        "Array.prototype.indexOf",
+        "Array.prototype.lastIndexOf"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "at and includes preserve index-zero reads after fraction normalization",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([42,1]),result=a.at(-0.5)===42&&a.at(-5e-324)===42&&a.includes(42,-0.5)&&a.includes(42,-5e-324);",
+      "guards": [
+        "Uint8Array.prototype.at",
+        "Uint8Array.prototype.includes"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "fill normalizes fractional start and empty fractional end",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2,3]);a.fill(9,-0.5,2.5);a.fill(7,0,-0.5);var result=a[0]===9&&a[1]===9&&a[2]===3;",
+      "guards": [
+        "Uint8Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "copyWithin uses zero target after negative-fraction conversion",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([10,20,30]);var r=a.copyWithin(-0.5,1.5,3);var result=r===a&&a[0]===20&&a[1]===30&&a[2]===30;",
+      "guards": [
+        "Uint8Array.prototype.copyWithin"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "slice species observes positive zero requested length",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2]),positive=false,calls=0;a.constructor={[Symbol.species]:function(n){calls++;positive=Object.is(n,0);return new Uint8Array(n);}};var b=a.slice(0,-0.5);var result=positive&&calls===1&&b.length===0;",
+      "guards": [
+        "Uint8Array.prototype.slice"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "subarray species observes positive zero offset and length",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2]),positive=false,calls=0;a.constructor={[Symbol.species]:function(buffer,offset,n){calls++;positive=arguments.length===3&&Object.is(offset,0)&&Object.is(n,0);return new Uint8Array(buffer,offset,n);}};var b=a.subarray(-0.5,-0.5);var result=positive&&calls===1&&b.length===0;",
+      "guards": [
+        "Uint8Array.prototype.subarray"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "set accepts zero-producing offsets for typed and array-like sources",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2]),b=new Uint8Array([3,4]),calls=0;a.set(new Uint8Array([42]),-0.5);b.set({length:1,0:{valueOf:function(){calls++;return 17;}}},-5e-324);var result=a[0]===42&&a[1]===2&&b[0]===17&&b[1]===4&&calls===1;",
+      "guards": [
+        "Uint8Array.prototype.set"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "binary ToIndex normalization retains zero lengths offsets and writes",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new ArrayBuffer(-0.5),b=new ArrayBuffer(4),v=new DataView(b,-0.5,1);v.setUint8(-0.5,42);var t=new Uint8Array(b,-0.5,1),z=new Uint8Array(-0.5);var result=Object.is(a.byteLength,0)&&Object.is(v.byteOffset,0)&&v.getUint8(-0.5)===42&&Object.is(t.byteOffset,0)&&t[0]===42&&Object.is(z.length,0);",
+      "guards": [
+        "ArrayBuffer",
+        "DataView",
+        "Uint8Array"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "generic slice and splice species receive positive zero counts",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar seen=[],a=[1,2];a.constructor={[Symbol.species]:function(n){seen.push(Object.is(n,0));return [];}};a.slice(0,-0.5);a.splice(-0.5,-0.5);var result=seen.length===2&&seen[0]&&seen[1]&&a[0]===1&&a[1]===2;",
+      "guards": [
+        "Array.prototype.slice",
+        "Array.prototype.splice"
+      ]
+    },
+    {
+      "group": "negative-fraction-to-integer",
+      "name": "ArrayBuffer slice species receives positive zero byte length",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new ArrayBuffer(2),positive=false;a.constructor={[Symbol.species]:function(n){positive=Object.is(n,0);return new ArrayBuffer(n);}};var b=a.slice(0,-0.5);var result=positive&&b.byteLength===0;",
+      "guards": [
+        "ArrayBuffer.prototype.slice"
+      ]
+    },
+    {
+      "group": "nullish-equality",
+      "name": "nullish equality does not coerce other primitive or object values",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar count=0,poison={[Symbol.toPrimitive]:function(){count++;throw 'coerced';}},values=[false,true,0,-0,NaN,'','0',Symbol(),poison,function(){}],result=null==undefined && undefined==null && null==null && undefined==undefined;for(var i=0;i<values.length;i++){var x=values[i];result=result && !(null==x) && !(x==null) && null!=x && x!=null && !(undefined==x) && !(x==undefined) && undefined!=x && x!=undefined;}result=result && count===0 && false==0 && false=='' && true==1;",
+      "guards": []
+    },
+    {
+      "group": "nullish-equality",
+      "name": "iterator noncallable return is an error on normal close",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar it={[Symbol.iterator]:function(){return this;},next:function(){return {done:false,value:1};},return:false},caught=false;try{for(var x of it){break;}}catch(e){caught=e instanceof TypeError;}var result=caught;",
+      "guards": []
+    },
+    {
+      "group": "nullish-equality",
+      "name": "original thrown completion wins over noncallable iterator return",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar token={},it={[Symbol.iterator]:function(){return this;},next:function(){return {done:false,value:1};},return:false},caught=false;try{for(var x of it){throw token;}}catch(e){caught=e===token;}var result=caught;",
+      "guards": []
+    },
+    {
+      "group": "species",
+      "name": "map rejects falsy primitive species instead of defaulting",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2]),values=[false,0,'',NaN],count=0;for(var i=0;i<values.length;i++){a.constructor={[Symbol.species]:values[i]};try{a.map(function(x){return x;});}catch(e){if(e instanceof TypeError)count++;}}var result=count===values.length;",
+      "guards": [
+        "Uint8Array.prototype.map"
+      ]
+    },
+    {
+      "group": "species",
+      "name": "filter rejects falsy primitive species instead of defaulting",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2]),values=[false,0,'',NaN],count=0;for(var i=0;i<values.length;i++){a.constructor={[Symbol.species]:values[i]};try{a.filter(function(){return true;});}catch(e){if(e instanceof TypeError)count++;}}var result=count===values.length;",
+      "guards": [
+        "Uint8Array.prototype.filter"
+      ]
+    },
+    {
+      "group": "species",
+      "name": "slice rejects falsy primitive species instead of defaulting",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2]),values=[false,0,'',NaN],count=0;for(var i=0;i<values.length;i++){a.constructor={[Symbol.species]:values[i]};try{a.slice();}catch(e){if(e instanceof TypeError)count++;}}var result=count===values.length;",
+      "guards": [
+        "Uint8Array.prototype.slice"
+      ]
+    },
+    {
+      "group": "species",
+      "name": "subarray rejects falsy primitive species instead of defaulting",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar a=new Uint8Array([1,2]),values=[false,0,'',NaN],count=0;for(var i=0;i<values.length;i++){a.constructor={[Symbol.species]:values[i]};try{a.subarray();}catch(e){if(e instanceof TypeError)count++;}}var result=count===values.length;",
+      "guards": [
+        "Uint8Array.prototype.subarray"
+      ]
+    },
+    {
+      "group": "statics",
+      "name": "of preserves call apply spread and nested bound argument order",
+      "modern": false,
+      "source": "function eq(a,b){if(a.length!==b.length)return false;for(var i=0;i<b.length;i++){if(!Object.is(a[i],b[i]))return false;}return true;}\nvar log='',x={valueOf:function(){log+='X';return 1;}},y={valueOf:function(){log+='Y';return 2;}},f=Uint8Array.of.bind(Uint8Array,x).bind(null,y),a=f(...[3]),b=Uint8Array.of.call(Uint8Array,4,5),c=Uint8Array.of.apply(Uint8Array,{0:6,1:7,length:2});var d=Uint8Array.of.bind(Uint8Array,8)(),e=Uint8Array.of();var result=eq(a,[1,2,3]) && eq(b,[4,5]) && eq(c,[6,7]) && eq(d,[8]) && e.length===0 && log==='XY';",
+      "guards": [
+        "Uint8Array.of"
+      ]
+    }
+  ]
+}

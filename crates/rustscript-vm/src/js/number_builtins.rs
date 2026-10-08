@@ -8,6 +8,19 @@ use JsConstant as C;
 use JsInstruction as I;
 
 pub(super) const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
+
+/// The Number representation of edition16 ToIntegerOrInfinity's mathematical
+/// result. Callers perform observable ToNumber first. Unlike Math.trunc, this
+/// operation never preserves -0, including when truncating a negative fraction.
+pub(super) fn to_integer_or_infinity(number: f64) -> f64 {
+    let integer = number.trunc();
+    if integer.is_nan() || integer == 0.0 {
+        0.0
+    } else {
+        integer
+    }
+}
+
 const PARSER_INTRINSICS: [&str; 2] = ["[[number.parseInt]]", "[[number.parseFloat]]"];
 
 impl JsRuntime {
@@ -499,3 +512,7 @@ impl BinaryInteger {
 #[cfg(test)]
 #[path = "number_builtins_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "integer_normalization_tests.rs"]
+mod integer_normalization_tests;

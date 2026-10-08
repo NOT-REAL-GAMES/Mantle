@@ -280,11 +280,7 @@ impl JsRuntime {
                     return Err(JsError::Internal("search length is not numeric".into()).into());
                 };
                 let number = self.number_value(&arg(1))?;
-                let from = if number.is_nan() || number == 0.0 {
-                    0.0
-                } else {
-                    number.trunc()
-                };
+                let from = number_builtins::to_integer_or_infinity(number);
                 let index = if arg(2).is_truthy() {
                     if from >= 0.0 {
                         from.min(length - 1.0)

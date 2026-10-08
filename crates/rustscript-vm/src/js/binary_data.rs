@@ -435,11 +435,7 @@ impl JsRuntime {
         let value = match operation.as_str() {
             "index" => {
                 let n = self.number_value(&arg(1))?;
-                let n = if n.is_nan() || n == 0.0 {
-                    0.0
-                } else {
-                    n.trunc()
-                };
+                let n = number_builtins::to_integer_or_infinity(n);
                 if !(0.0..=MAX_INDEX).contains(&n) {
                     return Err(range("invalid binary data index"));
                 }
@@ -448,11 +444,7 @@ impl JsRuntime {
             "number" => JsValue::Number(self.number_value(&arg(1))?),
             "integer" => {
                 let n = self.number_value(&arg(1))?;
-                JsValue::Number(if n.is_nan() || n == 0.0 {
-                    0.0
-                } else {
-                    n.trunc()
-                })
+                JsValue::Number(number_builtins::to_integer_or_infinity(n))
             }
             "isObject" => JsValue::Boolean(is_object(&arg(1))),
             "isConstructor" => JsValue::Boolean(self.array_from_is_constructor(arg(1))?),

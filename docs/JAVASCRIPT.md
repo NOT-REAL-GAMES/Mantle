@@ -36,8 +36,10 @@ contract is in [BINARY_DATA.md](BINARY_DATA.md), including storage ownership,
 portable addressability, resource limits and the remaining implementation sequence.
 The ten Number typed-array constructors share these buffers and implement
 integer-indexed properties, constructor overloads, reflection and resize/detach
-behavior. Their separate iterator, static and prototype algorithms remain further
-work; BigInt and shared memory require their own real value/storage models.
+behavior. They also implement iteration, `from`/`of`, species
+construction, callbacks, search, mutation, numeric sorting and copy-by-change;
+STATUS.md records platform-specific verification and remaining failures. BigInt
+and shared memory require their own real value/storage models.
 The compact-interpreter priority, measurement plan and optional future execution
 tiers are described in [EXECUTION_TIERS.md](EXECUTION_TIERS.md).
 
@@ -317,8 +319,9 @@ Component helpers include `Object.entries`, `Object.values`, `Object.assign`,
 replacement callbacks execute through resumable VM frames. Strings retain UTF-16
 positions and lone surrogates. The ordinary legacy `__proto__` accessor uses the
 same checked prototype mutation rules as `Object.setPrototypeOf`. Custom
-`Symbol.hasInstance`, non-Array species construction and regex
-match/matchAll/search/replace/split protocols remain deferred.
+`Symbol.hasInstance` and regex match/matchAll/search/replace/split protocols,
+including their species behavior, remain deferred. ArrayBuffer slicing and
+typed-array map/filter/slice/subarray implement their own species construction.
 Consulted custom hooks in the guarded builtin paths produce sticky unsupported
 evidence instead of silently using an ordinary fallback. Some older synchronous
 builtins likewise explicitly reject guest coercion hooks they cannot yet suspend
@@ -415,8 +418,10 @@ construction and `super()` retain the appropriate `new.target`. Implicit derived
 constructors forward their original internal argument list without acquiring an
 Array or Arguments iterator. This differs observably from an authored
 `super(...arguments)` call. Global Iterator and its helpers, destructuring, object
-rest, async iteration, typed-array iteration and the Array unscopables
-descriptor remain incomplete.
+rest, async iteration and the Array unscopables descriptor remain incomplete.
+Number typed-array iteration uses internal view length and current bounds,
+including when Array iterator methods are borrowed; abrupt completion closes
+that iterator permanently.
 
 Object literal spread (`{...source}`) evaluates each source once and finishes
 copying it before evaluating the next literal property. It snapshots own keys in

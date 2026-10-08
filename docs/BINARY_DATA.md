@@ -97,9 +97,50 @@ All other available reference cases are ordinary differentials. Node18's absent
 Float16/resizable APIs are observed explicitly; Mantle still must meet each
 specification assertion. The upstream corpus and its helper lists are unchanged.
 
-This foundation does not imply that the separate typed-array iteration, static
-`from`/`of`, species and prototype algorithms are implemented. Their absence and
-BigInt/shared-memory dependencies remain visible in the complete test selection.
+## Number typed-array algorithms
+
+Number typed arrays implement `from`/`of`, keys/values/entries, the callback and search
+methods, string conversion, mutation, species-aware copies, and copy-by-change
+methods for all ten Number families. These use the existing VM and backing
+storage. No secondary interpreter or dependency is introduced. Verification
+results and any remaining algorithm failures belong in STATUS.md; this contract
+does not assert complete typed-array conformance.
+
+Typed-array iterators share the Array iterator prototype but read internal view
+length and validate current bounds on every `next`. Borrowed Array iterators
+follow that same rule for typed targets. Abrupt completion permanently completes
+the iterator. Static `from` exhausts iterable input before construction, mapping
+and conversion, while array-like input reads length before construction and then
+reads/maps/converts one element at a time.
+
+Each method retains its own observable ordering. `map` creates its species result
+before callbacks; `filter` collects selected values before species construction.
+`subarray` passes two or three constructor arguments as specified, preserving
+automatic length. `toReversed`, `toSorted` and `with` use the actual element
+family's intrinsic constructor, bypassing public constructor/species shadows.
+
+`set` snapshots overlapping typed sources. In contrast, same-kind `slice` with
+an aliased species result copies bytes forward, and `copyWithin` uses directional
+copying with the original count and current byte limit. Same-kind byte-copy
+operations preserve NaN payload bits. Numeric sorting is stable, orders negative
+zero before positive zero and NaNs last, and snapshots values before calling a
+comparator. Comparator exceptions prevent sort writeback.
+
+Guest callbacks, coercions and constructors run in normal VM frames. Private
+method scratch holds filter values, merge-sort storage, alias snapshots and
+UTF-16 output. It is traced, admitted against the existing heap budget and
+released when its owning frame returns, throws, exhausts a quota or is cancelled.
+`toLocaleString` dynamically calls each element's Number method. Number's branded
+method uses the non-ECMA-402 decimal fallback permitted by §21.1.3.4; this does not
+establish Intl or locale-sensitive formatting support.
+
+The separate `tests/fixtures/js-typed-array-algorithms.json` contains positive
+controls alongside negative cases, so absent methods cannot pass accidentally.
+Four controls retain pinned edition-16 behavior where Node 24.19.0 differs:
+iterator completion after detach/OOB, backwards `copyWithin` after shrinking a
+tracking view, and `subarray`'s exact species argument count. Exact reference
+observations are retained; Mantle must satisfy the specification assertions.
+BigInt, shared memory, Proxy and foreign-realm dependencies remain separate work.
 
 ## Connected implementation sequence
 

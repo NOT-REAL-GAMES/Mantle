@@ -265,6 +265,9 @@ impl JsRuntime {
             "Array.prototype.keys"
                 | "Array.prototype.values"
                 | "Array.prototype.entries"
+                | "TypedArray.prototype.keys"
+                | "TypedArray.prototype.values"
+                | "TypedArray.prototype.entries"
                 | "ArrayIterator.prototype.next"
                 | "StringIterator.prototype.next"
                 | "String.prototype.[Symbol.iterator]"
@@ -432,17 +435,29 @@ impl JsRuntime {
         let arg = |index: usize| args.get(index).cloned().unwrap_or(JsValue::Undefined);
         let value = match name {
             "Iterator.prototype.[Symbol.iterator]" => this,
-            "Array.prototype.keys" | "Array.prototype.values" | "Array.prototype.entries" => {
+            "Array.prototype.keys"
+            | "Array.prototype.values"
+            | "Array.prototype.entries"
+            | "TypedArray.prototype.keys"
+            | "TypedArray.prototype.values"
+            | "TypedArray.prototype.entries" => {
                 if matches!(this, JsValue::Null | JsValue::Undefined) {
                     return Err(
                         JsException::type_error("iterator receiver is null or undefined").into(),
                     );
                 }
-                let target = self.box_value(this)?;
-                let kind = match name {
-                    "Array.prototype.keys" => ArrayKind::Keys,
-                    "Array.prototype.entries" => ArrayKind::Entries,
-                    _ => ArrayKind::Values,
+                let target = if name.starts_with("TypedArray.") {
+                    self.typed_validate(&this)?;
+                    this
+                } else {
+                    self.box_value(this)?
+                };
+                let kind = if name.ends_with(".keys") {
+                    ArrayKind::Keys
+                } else if name.ends_with(".entries") {
+                    ArrayKind::Entries
+                } else {
+                    ArrayKind::Values
                 };
                 self.object(
                     ObjectKind::NativeIterator(Box::new(NativeIterator {
@@ -629,6 +644,15 @@ impl JsRuntime {
                     JsValue::Number(0.0) => target.clone(),
                     JsValue::Number(1.0) => JsValue::Number(*index as f64),
                     JsValue::Number(2.0) => JsValue::Boolean(*kind == ArrayKind::Keys),
+                    JsValue::Number(3.0) => {
+                        if let JsValue::Object(id) = target
+                            && self.typed_view(*id)?.is_some()
+                        {
+                            JsValue::Number(self.typed_validate(target)?.2 as f64)
+                        } else {
+                            JsValue::Undefined
+                        }
+                    }
                     _ => {
                         return Err(
                             JsError::Verification("invalid native iterator slot".into()).into()
@@ -928,6 +952,20 @@ impl JsRuntime {
         c.call(7, 1, 5, &[0, 6]);
         c.constant(6, C::Number(1.0));
         c.call(8, 1, 5, &[0, 6]);
+        // CreateArrayIterator uses the internal typed-array length, including
+        // detached/OOB rejection, even when Array.prototype.values was borrowed.
+        c.constant(6, C::Number(3.0));
+        c.call(9, 1, 5, &[0, 6]);
+        c.emit(I::Binary {
+            dst: 10,
+            op: JsBinaryOp::StrictEqual,
+            left: 9,
+            right: 5,
+        });
+        let typed_length_ready = c.emit(I::JumpIfFalse {
+            condition: 10,
+            target: 0,
+        });
         c.constant(6, C::String(key("length").into()));
         c.get(9, 7, 6);
         c.emit(I::Unary {
@@ -936,6 +974,7 @@ impl JsRuntime {
             value: 9,
         });
         c.call(9, 2, 5, &[9]);
+        c.patch(typed_length_ready, c.at());
         c.emit(I::Binary {
             dst: 10,
             op: JsBinaryOp::Less,
