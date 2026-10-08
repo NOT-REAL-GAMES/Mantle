@@ -40,6 +40,8 @@ mod json;
 mod legacy_builtins;
 #[path = "math_coercion.rs"]
 mod math_coercion;
+#[path = "object_spread.rs"]
+mod object_spread;
 #[path = "regexp_compile.rs"]
 mod regexp_compile;
 #[path = "string_html.rs"]
@@ -250,6 +252,7 @@ enum ObjectKind {
     Ordinary,
     IteratorRecord(Box<iterators::IteratorRecord>),
     ArgumentList(Box<arguments_list::ArgumentList>),
+    ObjectSpread(Box<object_spread::SpreadState>),
     NativeIterator(Box<iterators::NativeIterator>),
     Json(Box<json::JsonState>),
     LegacyString(Box<legacy_builtins::StringTransform>),
@@ -391,6 +394,8 @@ struct Frame {
     kind: FrameKind,
     typeof_return: bool,
     caught_origin: Option<(String, JsLocation)>,
+    /// Native ownership cleanup, independent of catchable guest completion.
+    spread_state: Option<u64>,
 }
 #[derive(Clone, Debug)]
 struct Invocation {
@@ -454,6 +459,7 @@ pub struct JsRuntime {
     string_iterator_prototype: u64,
     array_values_function: u64,
     iterator_intrinsics: [u64; 9],
+    spread_intrinsics: [u64; 3],
     string_prototype: u64,
     number_prototype: u64,
     boolean_prototype: u64,
@@ -517,6 +523,7 @@ impl JsRuntime {
             string_iterator_prototype: 0,
             array_values_function: 0,
             iterator_intrinsics: [0; 9],
+            spread_intrinsics: [0; 3],
             string_prototype: 0,
             number_prototype: 0,
             boolean_prototype: 0,
@@ -744,7 +751,11 @@ impl JsRuntime {
         Ok(())
     }
     pub fn cancel(&mut self) {
-        self.frames.clear();
+        while let Some(frame) = self.frames.pop() {
+            if let Some(state) = frame.spread_state {
+                self.release_object_spread(state);
+            }
+        }
         self.jobs.clear();
         self.microtasks.clear();
         self.retained.clear();
@@ -1465,6 +1476,18 @@ impl JsRuntime {
             if strict {
                 let poison = self.builtin("ThrowTypeError")?;
                 self.define_accessor(id, key("callee"), Some(poison.clone()), Some(poison))?;
+                // CreateUnmappedArgumentsObject uses the realm's shared
+                // %ThrowTypeError% for a hidden, nonconfigurable callee pair.
+                // Enumeration must inspect these real attributes; ordinary
+                // callee reads and writes still invoke the throwing accessor.
+                let callee = self
+                    .get_object_mut(id)?
+                    .properties
+                    .iter_mut()
+                    .find(|property| property.key == key("callee"))
+                    .expect("strict arguments callee");
+                callee.enumerable = false;
+                callee.configurable = false;
             }
             self.declare(environment, "arguments".into(), false)?;
             self.set_name(environment, "arguments".into(), value)?;
@@ -1475,6 +1498,7 @@ impl JsRuntime {
         self.charge_bytes(
             registers * std::mem::size_of::<JsValue>()
                 + std::mem::size_of::<Option<(String, JsLocation)>>()
+                + std::mem::size_of::<Option<u64>>()
                 + std::mem::size_of::<Option<Vec<JsValue>>>(),
         )?;
         let context = self.allocate(HeapEntry::FunctionContext {
@@ -1506,6 +1530,7 @@ impl JsRuntime {
             kind,
             typeof_return: false,
             caught_origin: None,
+            spread_state: None,
         });
         Ok(())
     }
@@ -1922,6 +1947,9 @@ impl JsRuntime {
                 let name = self.coerce_property_key(&self.reg(key))?;
                 let value = self.reg(value);
                 self.literal_data(id, name, value, true)?;
+            }
+            JsInstruction::CopyDataProperties { target, source } => {
+                self.copy_data_properties(self.reg(target), self.reg(source), host)?;
             }
             JsInstruction::SetProperty { object, key, value } => {
                 let object = self.reg(object);
@@ -2352,6 +2380,9 @@ impl JsRuntime {
     }
     fn finish_return(&mut self, mut value: JsValue) -> Result<(), JsError> {
         if let Some(frame) = self.frames.pop() {
+            if let Some(state) = frame.spread_state {
+                self.release_object_spread(state);
+            }
             if let Some(derived) = frame.class_derived {
                 if derived && !is_object(&value) && value != JsValue::Undefined {
                     return self.handle_fault(
@@ -2522,7 +2553,11 @@ impl JsRuntime {
                     return Ok(());
                 }
                 Completion::Throw { .. } => {
-                    self.frames.pop();
+                    if let Some(frame) = self.frames.pop()
+                        && let Some(state) = frame.spread_state
+                    {
+                        self.release_object_spread(state);
+                    }
                 }
                 Completion::Jump {
                     target,
@@ -3417,6 +3452,7 @@ impl JsRuntime {
         Ok(object)
     }
     fn initialize(&mut self) -> Result<(), JsError> {
+        self.charge_bytes(std::mem::size_of_val(&self.spread_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.argument_scratch))?;
         self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
         let as_id = |value| {
@@ -3742,6 +3778,9 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         self.guard_symbol_builtin(name, &this, &args, host)?;
+        if name.starts_with("[[objectSpread.") {
+            return self.call_object_spread_builtin(name, args);
+        }
         if Self::is_array_from_builtin(name) {
             return self.call_array_from_builtin(name, this, args, destination, host);
         }
@@ -5527,6 +5566,7 @@ impl JsRuntime {
                 .copied()
                 .filter(|id| *id != 0),
         );
+        pending.extend(self.spread_intrinsics.iter().copied().filter(|id| *id != 0));
         pending.extend(self.restricted_thrower);
         pending.extend(self.module_environments.iter().copied());
         let mut bytes = self.symbol_agent.owned_bytes()
@@ -5534,6 +5574,7 @@ impl JsRuntime {
             + self.argument_scratch.capacity()
                 * std::mem::size_of::<arguments_list::ScratchAdmission>()
             + std::mem::size_of_val(&self.iterator_intrinsics)
+            + std::mem::size_of_val(&self.spread_intrinsics)
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();
@@ -5552,6 +5593,8 @@ impl JsRuntime {
             visit(value, &mut pending, &mut bytes)
         }
         for frame in &self.frames {
+            bytes = bytes.saturating_add(std::mem::size_of_val(&frame.spread_state));
+            pending.extend(frame.spread_state);
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.caught_origin));
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.incoming_arguments));
             if let Some(values) = &frame.incoming_arguments {
@@ -5678,6 +5721,7 @@ impl JsRuntime {
                         ObjectKind::DynamicFunction(state) => state.trace(&mut pending),
                         ObjectKind::IteratorRecord(state) => state.trace(&mut pending),
                         ObjectKind::ArgumentList(state) => state.trace(&mut pending),
+                        ObjectKind::ObjectSpread(state) => state.trace(&mut pending),
                         ObjectKind::NativeIterator(state) => state.trace(&mut pending),
                         _ => {}
                     }
@@ -5793,6 +5837,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::SetFunctionName { .. }
                 | JsInstruction::DefineAccessor { .. }
                 | JsInstruction::DefineDataProperty { .. }
+                | JsInstruction::CopyDataProperties { .. }
                 | JsInstruction::GetProperty { .. }
                 | JsInstruction::SetProperty { .. }
                 | JsInstruction::DeleteProperty { .. }
@@ -5893,11 +5938,12 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                                             * (96 + std::mem::size_of::<JsValue>()),
                                     )
                         }
-                        ObjectKind::Array(_) => (object.properties.capacity()
-                            * std::mem::size_of::<Property>())
-                        .saturating_sub(
-                            object.properties.len() * (96 + std::mem::size_of::<JsValue>()),
-                        ),
+                        ObjectKind::Array(_) | ObjectKind::Ordinary => {
+                            (object.properties.capacity() * std::mem::size_of::<Property>())
+                                .saturating_sub(
+                                    object.properties.len() * (96 + std::mem::size_of::<JsValue>()),
+                                )
+                        }
                         ObjectKind::Function { .. } => 0,
                         ObjectKind::Builtin(name) => name.len(),
                         ObjectKind::Boxed(value) => value_bytes(value),
@@ -5907,6 +5953,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         ObjectKind::DynamicFunction(state) => state.heap_bytes(),
                         ObjectKind::IteratorRecord(state) => state.heap_bytes(),
                         ObjectKind::ArgumentList(state) => state.heap_bytes(),
+                        ObjectKind::ObjectSpread(state) => state.heap_bytes(),
                         ObjectKind::NativeIterator(state) => state.heap_bytes(),
                         ObjectKind::Bound { target, this, args } => {
                             value_bytes(target)

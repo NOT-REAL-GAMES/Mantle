@@ -387,11 +387,11 @@ fn infinite_argument_spread_fuel_heap_and_cancellation_bypass_guest_cleanup() {
 }
 
 #[test]
-fn separate_optional_rest_object_and_generator_features_stay_explicitly_unsupported() {
+fn separate_optional_rest_and_generator_features_stay_explicitly_unsupported() {
     for source in [
         "function f(){}f?.(...[1]);",
         "function f(...args){}f(...[1]);",
-        "var x={...{a:1}};",
+        "var {...rest}={a:1};",
         "function* g(){yield 1;}function f(){}f(...g());",
     ] {
         let error = compile(

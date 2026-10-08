@@ -157,6 +157,9 @@ getter errors, following ES2025's generator-backed algorithms. String iteration
 combines surrogate pairs and preserves lone surrogates. Mapped and unmapped
 Arguments objects have their own nonenumerable iterator method, retaining the
 canonical Array values function even after guest replacement or deletion.
+Strict Arguments objects have a nonenumerable, nonconfigurable `callee` accessor
+whose getter and setter share the realm's `%ThrowTypeError%`. Enumeration skips
+it; ordinary reads and writes still throw.
 Private records and suspended state are traced and charged.
 
 The callback methods `map`, `forEach`, `filter`, `every` and `some` skip empty
@@ -194,8 +197,23 @@ construction and `super()` retain the appropriate `new.target`. Implicit derived
 constructors forward their original internal argument list without acquiring an
 Array or Arguments iterator. This differs observably from an authored
 `super(...arguments)` call. Global Iterator and its helpers, destructuring, object
-spread, async iteration, typed-array iteration and the Array unscopables
+rest, async iteration, typed-array iteration and the Array unscopables
 descriptor remain incomplete.
+
+Object literal spread (`{...source}`) evaluates each source once and finishes
+copying it before evaluating the next literal property. It snapshots own keys in
+integer-index, string, then Symbol order, and checks each key's current own
+descriptor before copying. Deleted or currently nonenumerable properties are
+skipped; later additions are outside that snapshot. Normal property reads use
+the original source as the getter receiver, retain live mapped Arguments values,
+and can yield or collect through ordinary VM frames. Copied properties become
+writable, enumerable, configurable own data properties without invoking inherited
+setters. Symbol keys retain their identities, and string sources expose UTF-16
+code units, including lone surrogates. Null and undefined sources are empty.
+A copied `__proto__` key is ordinary data; colon-form prototype initializers,
+object rest and destructuring remain unsupported. Native host objects and
+functions are explicitly unsupported spread sources until their own-property
+descriptor interface is implemented.
 
 JavaScript strings preserve UTF-16 code units, including lone surrogates. The
 current UTF-8 DOM boundary rejects lone-surrogate keys/text explicitly instead of
@@ -330,6 +348,15 @@ guarantee. Native startup remains instruction-atomic, so one operation may excee
 4 ms; it uses the same production resource limits. URI decoding uses four stack
 bytes per escaped UTF-8 sequence and preserves strict sequence validation.
 
+Object spread uses a private, GC-traced key snapshot and continuation state.
+Snapshot keys, target property growth and spare capacity are admitted and
+accounted; long UTF-16 key comparisons charge proportional work. Return,
+exception unwinding and cancellation release snapshot storage, including failures
+during initial preparation. Guest getters can yield, but key collection/sorting
+and individual native descriptor scans remain instruction-atomic and may exceed
+one 4 ms slice. Ordinary property lookup is linear, so copying many properties
+can still require quadratic aggregate scans. The production limits are unchanged.
+
 Native DOM/source/callback accounting is separately bounded and reported.
 DOM operations charge measured node visits and byte work. Bytecode, names and
 constants count toward retained VM memory; allocation growth triggers collection.
@@ -349,7 +376,8 @@ fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
 The supported language is incomplete: class fields/private members/static blocks,
 async/generator functions,
-for-await-of, destructuring (including for-of heads), object spread, optional chaining,
+for-await-of, destructuring (including for-of heads and object rest),
+colon-form object-literal `__proto__` initializers, optional chaining,
 and explicit resource-management declarations (`using`/`await using`)
 are explicit compilation errors. Anonymous function name inference and restricted
 function `caller`/`arguments` reflection remain incomplete. Two constructor/super

@@ -88,8 +88,14 @@ phase-aware evidence. Building the source package is separate from verifying
 that a browser actually ran all selected variants.
 
 The command-line runner has one process per variant and a six-second parent wall
-deadline. `--filter SUBSTRING`, `--offset N` and `--limit N` select explicitly
-labeled subsets; omit them for the entire primary inventory. A selected subset
+deadline. `--filter SUBSTRING`, `--feature EXACT_TAG`, `--offset N` and `--limit N`
+select explicitly labeled subsets; omit them for the entire primary inventory.
+The feature selector matches an original metadata tag exactly, intersects with
+the optional ID substring, then applies offset/limit in corpus order. For example,
+`--feature object-spread` retains every matching variant, including those requiring
+generators, async execution or unsupported host capabilities. Selection never
+depends on the engine's implementation or prior outcomes. Duplicate options are
+rejected. A selected subset
 can finish without `fullRun` becoming true. Reports retain individual metadata,
 source hashes, translation/runtime diagnostics, resource statistics and feature
 counts. Crashes, protocol errors, timeouts and unimplemented capabilities remain

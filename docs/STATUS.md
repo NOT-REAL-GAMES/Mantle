@@ -3,6 +3,112 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Object literal spread and strict Arguments descriptors
+
+The JavaScript frontend now lowers object literal spread into a verified
+`CopyDataProperties` instruction. Each source is evaluated once, then its own
+keys are captured in index/string/Symbol order. Every captured key uses its
+current own descriptor and normal property read, so getter mutation, mapped
+Arguments, original receivers and UTF-16 string indices retain their behavior.
+Copies define writable/enumerable/configurable own data without invoking
+inherited setters; copied `__proto__` keys do not change the prototype. Nullish
+sources are empty. Literal prototype initializers, object rest, destructuring
+and native host-object/function spread remain explicit unsupported paths.
+
+Private, GC-traced snapshots belong to continuation frames and release their
+storage on normal return, exception unwinding, cancellation and failed admission.
+Source/target roots and Symbol identity survive yields. Snapshot/target growth,
+actual key capacities, overlapping buffers and long UTF-16 comparisons are
+charged. Ordinary-object spare property capacity now survives collection recount.
+Three fixed helper intrinsics are cached and rooted. No execution limits or
+collection thresholds changed. Individual native scans and snapshot sorting
+remain instruction-atomic; aggregate ordinary-property scans can be quadratic.
+This does not establish universal preallocation admission or hard 4 ms preemption.
+
+Initial focused testing exposed an existing strict Arguments bug: generic
+accessor creation made `callee` enumerable/configurable. The descriptor itself
+now uses the shared realm `%ThrowTypeError%` with both flags false; ordinary
+reads/writes still throw. Existing thrower metadata was already correct. The
+original two failed Node cases and log are retained; unchanged cases pass after
+the descriptor correction. Function `caller`/`arguments` reflection remains a
+separate gap.
+
+Portable verification passes **915 Rust tests and 1,218 Node checks**, formatting,
+workspace/target Clippy, the WASM build and standalone native probe. Two existing
+ignored Rust checks are excluded; Node has zero skips. New coverage comprises
+12 VM tests, 15 frontend tests, 64 Node differential checks and two selection
+checks. The standalone probe does not establish page-WASM execution.
+
+The runner now supports an exact metadata `--feature` selector, intersected with
+an optional ID filter before offset/limit, preserving corpus order and variants.
+The unchanged six-group selection has **414 unique variants from 223 sources**;
+overlapping groups are not added together. It completes **328 pass / 14 fail /
+72 unsupported**, versus **184 pass / 230 unsupported** before the change.
+The pure `object-spread` metadata selection completes **238 variants: 168 pass /
+14 fail / 56 unsupported**, versus 24 expected-parse-error passes and 214
+unsupported previously. Eight newly reached failures require missing `Object.is`,
+six require Proxy. Unsupported prerequisites include generators/async and private
+methods. No source, metadata, harness, resource or verdict policy was changed.
+
+All **414 unique selected variants** agree with the completed native report in
+ID, original source hash, category and raw verdict reason. The report comparison
+also checks original metadata/harness ordering and preserves the six selection
+plans, including async/generator/private-method/Proxy prerequisites.
+
+The **macOS Release, offscreen GPU** run completes **80,410/80,410** variants:
+**33,653 pass / 8,640 fail / 37,922 unsupported / 72 harness / 123 resource**, with
+**zero timeout, internal, verification or protocol outcomes**. All **33,499 prior
+passes are retained**. There are **144 unsupported-to-pass, 9 fail-to-pass and
+1 resource-to-pass** transitions, adding **154 passes**; **80,242 outcomes are
+unchanged** and there are **no new resource failures**. The nine recovered
+failures concern strict Arguments descriptors/enumeration. The single decodeURI
+resource-to-pass observation does not establish a performance improvement. The
+14 newly reached failures remain explicit, and the 123 resource outcomes remain
+blockers. The generic null/undefined diagnostic still occurs in **356 other
+failing variants**; its text does not identify one universal cause. The original
+screenshot's legacy builtin families were fixed in `a644c07`.
+
+All nine native suite checks pass, including progress, filtering, pagination and
+GPU readback; the completed capture was inspected. Streaming validation confirms
+ordered source identities, original negative metadata, count conservation and
+complete EOF; matching reports do not independently prove semantics. This run
+records **179,000,470 microseconds active work**, **4,417,845 bytes peak VM heap**,
+**2,771,357 bytes peak native source buffers**, **11,950,306 bytes retained UI
+diagnostics** and a **90,092,968-byte** disk report. Source buffers return to zero.
+
+All five Apple builds pass: CLI macOS and Xcode macOS/iOS Debug and Release,
+serially with one compiler job and existing caches. Both macOS configurations
+pass **194 ordinary assertions plus native button dispatch and 15 live HTML5test
+checks**. Debug/Release HTML5test maximum job active time is **1,665,785 / 257,611
+microseconds**, with **193 collections** each. GC active time is **1,012,244 /
+111,419 microseconds**; peak accounted VM heap is **9,618,465 / 9,617,985 bytes**.
+The approximately 0.77 MiB increase in retained heap accounting follows the
+ordinary-property capacity recount, which allocates no larger vectors; process
+footprint is measured separately. Apple-build, browser-runtime, physical-device,
+page-WASM and worldwide-distribution gates remain separate.
+
+The connected iPhone requires its passcode. The final Release app installed
+successfully without launch; **current physical execution remains pending**.
+No simulator or new manual-touch acceptance is claimed. Existing Xcode project
+and scheme files retain their saved hashes.
+
+Release logical bundles, including the compressed suite and license, are
+**19,111,473 bytes CLI / 21,956,512 bytes Xcode macOS / 21,823,063 bytes iPhone**
+(**18.23 / 20.94 / 20.81 MiB**), all below 64 MiB. All eight offscreen performance
+targets pass. Median launch-to-first-submission is **204.52 ms** (previous 201.36),
+range **196.74–1,186.17 ms**, retaining the slow sample. Blank/counter post-idle
+footprint is **34.97 / 40.77 MiB** (previous 35.19 / 40.66); idle CPU is **0.051% /
+0.066%** of one core over 30 seconds (previous 0.141% / 0.086%). GPU submissions
+remain **2/3**, VM frame calls **1/3**, textures **12,443,201 / 13,491,777 bytes** and
+buffers **832 / 66,112 bytes**, excluding swapchain bytes. These measurements do
+not establish visible presentation, iPhone performance or a general speedup.
+
+Evidence is under `artifacts/test262-es2025/object-spread/`, including the initial
+failed checks, corrected checks, immutable selection, focused/native comparisons,
+full native records, captures, build logs and measurements. The source patch and
+temporary-index replay proof exclude the three preserved Xcode edits. ES2025
+parity remains incomplete. The next section records the previous checkpoint.
+
 ## Spread arguments, invocation storage and clock costs
 
 The JavaScript frontend now supports spread arguments in calls, constructors,

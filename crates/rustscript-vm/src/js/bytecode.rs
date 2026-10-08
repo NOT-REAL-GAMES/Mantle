@@ -270,6 +270,12 @@ pub enum JsInstruction {
         key: u16,
         value: u16,
     },
+    /// Object-literal spread. The target must be a VM ordinary object; each
+    /// definition still validates its current descriptor and extensibility.
+    CopyDataProperties {
+        target: u16,
+        source: u16,
+    },
     GetProperty {
         dst: u16,
         object: u16,
@@ -612,6 +618,9 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 JsInstruction::SetProperty { object, key, value }
                 | JsInstruction::DefineDataProperty { object, key, value } => {
                     registers.extend([*object, *key, *value])
+                }
+                JsInstruction::CopyDataProperties { target, source } => {
+                    registers.extend([*target, *source])
                 }
                 JsInstruction::Unary { dst, value, .. } => registers.extend([*dst, *value]),
                 JsInstruction::Binary {

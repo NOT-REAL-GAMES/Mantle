@@ -1990,8 +1990,20 @@ impl Compiler<'_> {
                 let dst = self.reg(f, span)?;
                 self.emit(f, I::Object { dst }, span)?;
                 for prop in &v.properties {
-                    let ObjectPropertyKind::ObjectProperty(p) = prop else {
-                        return Err(self.err(span, "object spread is unsupported"));
+                    let p = match prop {
+                        ObjectPropertyKind::ObjectProperty(p) => p,
+                        ObjectPropertyKind::SpreadProperty(spread) => {
+                            let source = self.expr(f, &spread.argument)?;
+                            self.emit(
+                                f,
+                                I::CopyDataProperties {
+                                    target: dst,
+                                    source,
+                                },
+                                spread.span,
+                            )?;
+                            continue;
+                        }
                     };
                     if p.kind == PropertyKind::Init
                         && !p.computed

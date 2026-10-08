@@ -8,10 +8,13 @@ export function parseArguments(args) {
   const result = { corpus: defaultCorpus, driver: join(repositoryRoot, 'target/release/examples/test262_modern'),
     output: join(repositoryRoot, 'artifacts/test262-es2025/mantle'), timeout: 6000, scope: 'es2025', offset: 0 };
   const keys = { '--corpus': 'corpus', '--driver': 'driver', '--output': 'output', '--timeout-ms': 'timeout',
-    '--limit': 'limit', '--offset': 'offset', '--filter': 'filter', '--specification': 'specification' };
+    '--limit': 'limit', '--offset': 'offset', '--filter': 'filter', '--feature': 'feature', '--specification': 'specification' };
+  const seen = new Set();
   for (let i = 0; i < args.length; i++) {
     const key = keys[args[i]];
     if (!key || !args[i + 1] || args[i + 1].startsWith('--')) throw new Error(`Unknown/incomplete option: ${args[i]}`);
+    if (seen.has(key)) throw new Error(`Duplicate option: ${args[i]}`);
+    seen.add(key);
     result[key] = args[++i];
   }
   for (const key of ['timeout', 'limit', 'offset']) if (result[key] !== undefined) {
@@ -20,6 +23,12 @@ export function parseArguments(args) {
   }
   if (result.timeout > 60000) throw new Error('Deadline must not exceed 60000 ms');
   return result;
+}
+
+export function selectCases(all, { filter, feature, offset = 0, limit }) {
+  const matched = all.filter(item => (!filter || item.id.includes(filter))
+    && (!feature || (item.entry.metadata.features ?? []).includes(feature)));
+  return matched.slice(offset, limit === undefined ? undefined : offset + limit);
 }
 
 export function execute(command, request, timeout, args = []) {
@@ -45,8 +54,7 @@ export function runSuite(options) {
   const audit = auditCorpus({ corpus: options.corpus, specification: options.specification });
   if (audit.errors.length) throw new Error(`Corpus audit has ${audit.errors.length} errors: ${JSON.stringify(audit.errors.slice(0, 3))}`);
   const all = enumerateCases(audit, 'es2025');
-  const matched = options.filter ? all.filter(c => c.id.includes(options.filter)) : all;
-  const selected = matched.slice(options.offset, options.limit === undefined ? undefined : options.offset + options.limit);
+  const selected = selectCases(all, options);
   if (!selected.length) throw new Error('No cases selected');
   const command = resolve(options.driver), driverSHA256 = sha256(readFileSync(command));
   const directory = resolve(options.output);
@@ -58,7 +66,8 @@ export function runSuite(options) {
     scopeInventory: audit.byScope, driverSHA256,
     runnerSHA256: sha256(readFileSync(fileURLToPath(import.meta.url))),
     engine: 'Mantle Rustscript VM', workers: 1, timezone: 'UTC', parentTimeoutMs: options.timeout,
-    selection: { scope: 'es2025', filter: options.filter ?? null, offset: options.offset, limit: options.limit ?? null },
+    selection: { scope: 'es2025', filter: options.filter ?? null, feature: options.feature ?? null,
+      offset: options.offset, limit: options.limit ?? null },
     expectedVariants: all.length, selectedVariants: selected.length, completedVariants: 0,
     fullRun: false, selectionCompleted: false, counts: {}, features: {}, missingCapabilities: {},
     peakAccountedHeapBytes: 0, started: new Date().toISOString(),

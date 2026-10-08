@@ -202,7 +202,7 @@ fn retained_spread_values_cannot_bypass_accounted_heap_limit() {
 #[test]
 fn unrelated_spread_consumers_remain_explicitly_unsupported() {
     for source in [
-        "var x={...{a:1}};",
+        "var {...rest}={a:1};",
         "function f(...items){}",
         "function f(){}f?.(...[1]);",
     ] {
