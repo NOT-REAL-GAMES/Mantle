@@ -468,7 +468,6 @@ impl JsRuntime {
         }
         c.constant(5, C::Undefined);
         c.constant(6, C::String(key("string")));
-        c.constant(7, C::String(key("number")));
         c.binary(8, B::StrictEqual, 0, 5);
         let left_present = c.emit(I::JumpIfFalse {
             condition: 8,
@@ -497,7 +496,13 @@ impl JsRuntime {
         c.emit(I::Return { value: 8 });
         c.patch(custom, c.at());
         c.call(8, 2, 5, &[0, 1]);
-        c.call(8, 3, 5, &[8, 7]);
+        // Intrinsic numeric conversion preserves yielding object callbacks while
+        // avoiding a separate ToPrimitive frame for ordinary numeric results.
+        c.emit(I::Unary {
+            dst: 8,
+            op: JsUnaryOp::Plus,
+            value: 8,
+        });
         c.constant(9, C::Boolean(false));
         c.call(8, 4, 5, &[8, 5, 9]);
         c.emit(I::Return { value: 8 });

@@ -136,13 +136,32 @@ replacement callbacks execute through resumable VM frames. Strings retain UTF-16
 positions and lone surrogates. The ordinary legacy `__proto__` accessor uses the
 same checked prototype mutation rules as `Object.setPrototypeOf`. Custom
 `Symbol.hasInstance`, concat spreadability, species construction and regex
-match/matchAll/search/replace/split protocols remain deferred, as do iterator protocols.
+match/matchAll/search/replace/split protocols remain deferred.
 Consulted custom hooks in the guarded builtin paths produce sticky unsupported
 evidence instead of silently using an ordinary fallback. Some older synchronous
 builtins likewise explicitly reject guest coercion hooks they cannot yet suspend
 for. Custom regex execution in `replaceAll` and native-object prototype mutation
 remain outside this subset. Exposing a well-known Symbol does not implement its
 consuming protocol, and `Reflect.ownKeys` does not imply full Reflect support.
+
+Synchronous `for...of` uses the shared iterator protocol: observable
+`Symbol.iterator` lookup, a cached `next` method, and ordered `done`/`value`
+access. Assignment targets and simple var/let/const bindings are supported;
+lexical heads preserve TDZ and fresh per-iteration bindings. Body/assignment
+exits close the iterator with the specified throw precedence; stepping errors,
+normal exhaustion and same-loop continue do not. Getters, conversions and
+cleanup may yield without resetting the job budget or losing source locations.
+Array `keys`/`values`/`entries` and its aliased default iterator read live lengths
+using ToLength. Branded state rejects reentrant next and completes after uncaught
+getter errors, following ES2025's generator-backed algorithms. String iteration
+combines surrogate pairs and preserves lone surrogates. Mapped and unmapped
+Arguments objects have their own nonenumerable iterator method, retaining the
+canonical Array values function even after guest replacement or deletion.
+Private records and
+suspended state are traced and charged. Global Iterator and its helpers,
+Array.from, destructuring, spread, async iteration, typed-array iteration and
+the Array unscopables descriptor remain incomplete.
+
 JavaScript strings preserve UTF-16 code units, including lone surrogates. The
 current UTF-8 DOM boundary rejects lone-surrogate keys/text explicitly instead of
 silently replacing them. Native expando values can retain UTF-16 strings.
@@ -259,7 +278,7 @@ fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
 The supported language is incomplete: class fields/private members/static blocks,
 async/generator functions,
-for-of iteration, destructuring, spread, optional chaining,
+for-await-of, destructuring (including for-of heads), spread, optional chaining,
 and explicit resource-management declarations (`using`/`await using`)
 are explicit compilation errors. Anonymous function name inference and restricted
 function `caller`/`arguments` reflection remain incomplete. Two constructor/super
@@ -267,7 +286,10 @@ edge regressions use normative expectations corroborated by JavaScriptCore and
 Test262 because the development Mac's Node 18.16.1 disagrees: a super-property
 reference retains its base before RHS effects, and `finally { super(); }` can
 initialize a derived constructor after `return;`. The remaining supported cases
-are compared directly against Node. Unsupported
+are compared directly against Node, except two iterator-state checks that use
+ES2025's CreateArrayIterator/GeneratorStart/GeneratorValidate requirements:
+reentrant next throws and an escaping length-getter error completes the iterator.
+Node 18.16.1 retains older behavior for those cases. Unsupported
 regular-expression syntax is also explicit. Strict eval has isolated bindings and inherits caller strictness; non-string and
 shadowed eval calls retain their normal behavior.
 Full ES2025 conformance is not claimed; historical ES5 parity is also incomplete. Invalid syntax, exhausted resources

@@ -17,8 +17,10 @@ struct Control {
     unlabeled_break: bool,
     breaks: Vec<usize>,
     continues: Vec<usize>,
-    scopes: usize,
-    handlers: usize,
+    break_scopes: usize,
+    break_handlers: usize,
+    continue_scopes: usize,
+    continue_handlers: usize,
 }
 struct FunctionBuilder {
     function: JsFunction,
@@ -519,6 +521,23 @@ impl Compiler<'_> {
                 self.hoist(f, &v.body, false)?;
                 Self::pop_annex_blocked(f, &names);
             }
+            Statement::ForOfStatement(v) => {
+                if v.r#await {
+                    return Err(self.err(v.span, "for-await-of statements are not supported yet"));
+                }
+                let mut names = Vec::new();
+                if let ForStatementLeft::VariableDeclaration(d) = &v.left {
+                    self.variable(f, d, true)?;
+                    names = self
+                        .lexical_declaration(d)?
+                        .into_iter()
+                        .map(|binding| binding.name)
+                        .collect();
+                }
+                Self::push_annex_blocked(f, &names);
+                self.hoist(f, &v.body, false)?;
+                Self::pop_annex_blocked(f, &names);
+            }
             Statement::LabeledStatement(v) => self.hoist(f, &v.body, body_level)?,
             Statement::SwitchStatement(v) => {
                 let bodies: Vec<&[Statement<'_>]> = v
@@ -548,8 +567,10 @@ impl Compiler<'_> {
             unlabeled_break,
             breaks: vec![],
             continues: vec![],
-            scopes: f.scopes,
-            handlers: f.handlers,
+            break_scopes: f.scopes,
+            break_handlers: f.handlers,
+            continue_scopes: f.scopes,
+            continue_handlers: f.handlers,
         });
     }
     fn finish_control(f: &mut FunctionBuilder, continue_at: usize) {
@@ -580,8 +601,12 @@ impl Compiler<'_> {
                 }) && label.is_none_or(|l| c.labels.iter().any(|name| name == l))
             })
             .ok_or_else(|| self.err(span, "no matching break/continue target"))?;
-        let scopes = f.controls[index].scopes;
-        let handlers = f.controls[index].handlers;
+        let control = &f.controls[index];
+        let (scopes, handlers) = if continuation {
+            (control.continue_scopes, control.continue_handlers)
+        } else {
+            (control.break_scopes, control.break_handlers)
+        };
         let pc = self.emit(
             f,
             I::AbruptJump {
@@ -621,6 +646,7 @@ impl Compiler<'_> {
                 | Statement::DoWhileStatement(_)
                 | Statement::ForStatement(_)
                 | Statement::ForInStatement(_)
+                | Statement::ForOfStatement(_)
                 | Statement::SwitchStatement(_)
                 | Statement::TryStatement(_)
         ) && let Some(dst) = f.completion
@@ -889,6 +915,103 @@ impl Compiler<'_> {
                 Self::patch(f, end, f.function.code.len());
                 Self::finish_control(f, next);
             }
+            Statement::ForOfStatement(v) => {
+                if v.r#await {
+                    return Err(self.err(span, "for-await-of statements are not supported yet"));
+                }
+                let bindings = if let ForStatementLeft::VariableDeclaration(declaration) = &v.left {
+                    self.lexical_declaration(declaration)?
+                } else {
+                    Vec::new()
+                };
+                // The lexical head is uninitialized during RHS evaluation, but
+                // iterator acquisition runs in the enclosing environment.
+                let rhs_scope = self.enter_lexicals(f, bindings.clone(), span)?;
+                let iterable = self.expr(f, &v.right)?;
+                self.leave_lexicals(f, rhs_scope, span)?;
+                let iterator = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::GetIterator {
+                        dst: iterator,
+                        value: iterable,
+                    },
+                    v.right.span(),
+                )?;
+                let start = f.function.code.len();
+                let available = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::IteratorStep {
+                        dst: available,
+                        iterator,
+                    },
+                    span,
+                )?;
+                let end = self.emit(
+                    f,
+                    I::JumpIfFalse {
+                        condition: available,
+                        target: 0,
+                    },
+                    span,
+                )?;
+                let value = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::IteratorValue {
+                        dst: value,
+                        iterator,
+                    },
+                    span,
+                )?;
+
+                // Stepping failures never close. Only target evaluation,
+                // assignment/binding and the loop body are protected.
+                let finalizer = self.emit(f, I::PushFinally { target: 0 }, span)?;
+                f.handlers += 1;
+                Self::control(f, labels, true, true);
+                f.controls
+                    .last_mut()
+                    .expect("for-of control")
+                    .break_handlers -= 1;
+                let iteration = self.enter_lexicals(f, bindings.clone(), span)?;
+                if let Some(binding) = bindings.first() {
+                    self.emit(
+                        f,
+                        I::InitializeName {
+                            name: binding.name.clone(),
+                            src: value,
+                        },
+                        v.left.span(),
+                    )?;
+                } else {
+                    let place = match &v.left {
+                        ForStatementLeft::VariableDeclaration(d) if d.declarations.len() == 1 => {
+                            Place::Name(self.name(&d.declarations[0].id)?)
+                        }
+                        left => self.assignment_place(
+                            f,
+                            left.as_assignment_target()
+                                .ok_or_else(|| self.err(span, "unsupported for-of target"))?,
+                        )?,
+                    };
+                    self.store(f, place, value, v.left.span())?;
+                }
+                self.statement(f, &v.body, &[])?;
+                self.leave_lexicals(f, iteration, span)?;
+                // A same-loop continue keeps the handler while discarding the
+                // iteration scope, then removes it here without calling return.
+                let next = f.function.code.len();
+                self.emit(f, I::PopFinally, span)?;
+                self.emit(f, I::Jump { target: start }, span)?;
+                Self::patch(f, finalizer, f.function.code.len());
+                self.emit(f, I::IteratorClose { iterator }, span)?;
+                self.emit(f, I::EndFinally, span)?;
+                f.handlers -= 1;
+                Self::patch(f, end, f.function.code.len());
+                Self::finish_control(f, next);
+            }
             Statement::BreakStatement(v) => {
                 self.flow(f, v.label.as_ref().map(|v| v.name.as_str()), false, span)?
             }
@@ -909,6 +1032,7 @@ impl Compiler<'_> {
                         | Statement::DoWhileStatement(_)
                         | Statement::ForStatement(_)
                         | Statement::ForInStatement(_)
+                        | Statement::ForOfStatement(_)
                         | Statement::SwitchStatement(_)
                         | Statement::BlockStatement(_)
                 ) {

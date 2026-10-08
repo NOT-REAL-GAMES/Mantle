@@ -6,6 +6,8 @@ import vm from 'node:vm';
 import test from 'node:test';
 const binary=process.env.MANTLE_JS_EVAL ?? fileURLToPath(new URL('../target/debug/examples/eval',import.meta.url));
 const cases=[
+ ['sort symbol result is a TypeError before writes',`var a=[2,1],calls=0,result;try{a.sort(function(){calls++;return Symbol();});}catch(e){result=(e instanceof TypeError)+':'+calls+':'+a.join(',');}`],
+ ['sort result symbol hook uses number hint once',`var a=[3,1,2],calls=0,conversions=0,good=true;a.sort(function(x,y){calls++;var o={};Object.defineProperty(o,Symbol.toPrimitive,{get:function(){good=good && this===o;return function(h){conversions++;good=good && this===o && h==='number';return ''+(x-y);};}});return o;});var result=good && calls===conversions && a.join(',')==='1,2,3';`],
  ['reduce sums with seed',`var result=[1,2,3].reduce(function(a,b){return a+b;},10);`],
  ['reduceRight preserves argument order',`var result=[1,2,3].reduceRight(function(a,b,k){return '('+a+'-'+b+'@'+k+')';},'s');`],
  ['missing seed uses first present value',`var a=[];a[2]=7;a[5]=9;var result=a.reduce(function(a,b){return a+b;});`],

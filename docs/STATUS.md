@@ -3,6 +3,122 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Synchronous iteration ES2025 foundation
+
+The compatibility VM now implements synchronous iterator records and `for...of`
+with cached next methods, ordered protocol access, lexical head TDZ and fresh
+iteration bindings. Assignment/body exits close iterators with the specified
+throw precedence; stepping errors, exhaustion and same-loop continue do not.
+Getters, conversions and cleanup can yield without losing pending completions or
+original source locations. Private records, suspended state and exception origins
+are traced and charged; internal rethrows and helper lookup require trusted
+program provenance.
+
+Array keys/values/entries and the default iterator alias use live ToLength.
+Branded iterator state rejects reentry and completes after escaping getter errors,
+following edition 16's generator-backed algorithms. String iterators combine
+surrogate pairs and retain lone surrogates. Mapped and unmapped Arguments objects
+have their own nonenumerable iterator property, using a permanently rooted
+canonical Array values function even after guest replacement or deletion.
+The first upstream run exposed that Arguments omission; its original results
+remain preserved separately.
+
+Sort comparator results now use intrinsic numeric conversion without an
+unconditional extra ToPrimitive helper frame. Percent-free URI decoders retain
+their immutable UTF-16 buffer after unchanged coercion and proportional charging;
+escaped input and encoder errors keep their existing behavior. No corpus files,
+harness files, scope rules, parser quotas or production VM limits changed.
+
+Portable verification passes **803 Rust tests and 899 Node checks**, formatting,
+Clippy, the WASM build and standalone native probe. Node reports zero skips;
+existing ignored integration checks are not counted as passing Rust tests.
+Two iterator checks use explicit ES2025 expectations because Node 18.16.1 retains
+older reentrant-next and abrupt-length behavior. The standalone probe does not
+establish page-WASM execution. Initial compile, accounting-review and differential
+failures are retained with their corrections.
+
+The unchanged focused Release selection completes **1,684 variants: 379 pass /
+160 fail / 1,143 unsupported / 2 timeout**. All **172 baseline passes are retained**;
+**109 unsupported-to-pass and 98 fail-to-pass** transitions add 207 passes.
+The two parent-process six-second wall deadlines occurred while compiling
+unsupported destructuring cases. Both produce their expected unsupported-syntax
+result in three independent repetitions and in the full native run. The original
+timeouts remain in the selection; their transient cause is not established.
+No timeout is counted as a pass or erased by retrying.
+
+The full **macOS Release, offscreen GPU** run completes **80,410/80,410** variants:
+**33,197 pass / 8,609 fail / 38,366 unsupported / 72 harness / 166 resource**,
+with **zero timeout, internal, verification or protocol errors**. All **32,926
+previous passes are retained**. **167 unsupported, 102 failed and 2 resource
+outcomes become passes**, for a net gain of **271**. Another 90 unsupported cases
+and 22 former harness blockers now reach failing test bodies. There are **80,027
+unchanged outcomes**. Full ES2025 parity remains incomplete; these newly reachable
+failures remain real nonpasses.
+
+Review of those 112 failures finds 86 missing globals, 18 missing RegExp/String
+matchAll methods, two missing RegExp.escape cases, two missing Array unscopables
+cases and four preexisting RegExp flags-descriptor failures. The latter still
+install an own nonconfigurable flags property and prevent normal shadowing.
+No introduced iterator defect was found in that review. All 1,684 focused case
+IDs and hashes match the full native report; only the two CLI timeouts differ
+in category, with native unsupported results in 94 and 66 microseconds.
+
+All nine native suite checks pass, including live progress, filtering, pagination
+and GPU readback; the completed capture was inspected. Streaming validation
+confirms exact ordered IDs, original source hashes, package identity, negative
+metadata, count conservation and complete report EOF. This validates evidence
+integrity, not independent semantic correctness. The run reports **290,537,721
+microseconds active work**, **3,688,291 bytes peak VM heap**, **2,771,357 bytes peak
+native source buffers**, **11,972,786 bytes retained UI diagnostics** and a
+**90,100,596-byte** disk report. Source buffers return to zero. The generic
+null/undefined property error remains on **370 other nonpassing variants**
+(previously 376); disabling that exception would conceal missing behavior.
+
+Both resource regressions from the Symbol checkpoint now pass at unchanged
+budgets. Native strict sort completes in **989,135 microseconds** and sloppy
+decodeURI in **1,890,590 microseconds**; decodeURI still has narrow headroom under
+two seconds. Serial CLI repetitions of both strict/sloppy variants all pass.
+Median CLI sort time changes from **524,006.5 to 412,711 microseconds**; decodeURI
+changes from **833,868.5 to 824,867 microseconds**, a small timing difference rather
+than evidence of a broad speedup. The CLI and native execution contexts remain
+separate. The other **166 resource outcomes remain blockers**.
+
+All five Apple builds pass: CLI macOS and Xcode macOS/iOS Debug and Release,
+serially with one compiler job and existing caches. Both macOS builds pass
+**194 ordinary assertions plus native button dispatch and 15 live HTML5test
+checks**. The paired iPhone is connected but requires its passcode, so **current
+physical-device execution remains pending**. No simulator was started or new
+manual input acceptance claimed. The latest Release app installed successfully
+without launch; installation does not establish runtime acceptance. The existing Xcode-generated project/scheme
+files retain their saved hashes. Browser-runtime, Apple-build, physical-device,
+page-WASM and worldwide-distribution gates remain separate.
+
+Release logical bundles, including the authenticated compressed suite and license,
+are **18,991,009 bytes CLI / 21,825,728 bytes Xcode macOS / 21,692,279 bytes iPhone**
+(**18.11 / 20.81 / 20.69 MiB**), all below 64 MiB. Final offscreen measurements pass
+all eight targets: median launch-to-first-submission **211.78 ms** (previous
+204.01), range **195.33–1,106.63 ms**, retaining the long sample; blank/counter
+post-idle footprint **35.25 / 39.63 MiB** (previous 35.08 / 40.41); idle CPU
+**0.119% / 0.059%** of one core over 30 seconds (previous 0.068% / 0.138%). GPU
+submissions stay **2/3**, VM frame calls **1/3**. Owned textures remain
+**12,443,201 / 13,491,777 bytes**, buffers **832 / 66,112 bytes**, excluding
+swapchain bytes. These are offscreen measurements, not visible presentation or
+physical-device performance claims.
+
+Global Iterator/helpers, Array.from, destructuring/spread, async/generator syntax,
+typed arrays, collections and unscopables metadata remain incomplete. The next
+consumer work needs a no-value iterator step for destructuring elisions and
+separate iterator-method lookup/invocation for Array.from's constructor ordering.
+No smaller subset has replaced the full ES2025 goal.
+
+Reproduction evidence: `artifacts/test262-es2025/iterators/` contains portable and
+Apple checks, unchanged focused/full reports, baseline comparisons, timeout and
+resource repetitions, GPU captures, measurements and review notes. Initial
+focused results remain in `initial-focused/`; current results are separate.
+A source patch and temporary-index replay proof are retained there, excluding
+the three preserved Xcode files. The following Symbol section records the prior
+checkpoint and its then-current blockers.
+
 ## Symbol and property-key ES2025 foundation
 
 The compatibility VM now implements opaque Symbol identities, UTF-16 descriptions,

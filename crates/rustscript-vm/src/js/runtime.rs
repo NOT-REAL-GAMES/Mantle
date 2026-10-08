@@ -28,6 +28,8 @@ mod dynamic_function;
 mod gc_heap;
 #[path = "inspection.rs"]
 mod inspection;
+#[path = "iterators.rs"]
+mod iterators;
 #[path = "json.rs"]
 mod json;
 #[path = "legacy_builtins.rs"]
@@ -242,6 +244,8 @@ struct Property {
 #[derive(Clone, Debug)]
 enum ObjectKind {
     Ordinary,
+    IteratorRecord(Box<iterators::IteratorRecord>),
+    NativeIterator(Box<iterators::NativeIterator>),
     Json(Box<json::JsonState>),
     LegacyString(Box<legacy_builtins::StringTransform>),
     HtmlString(Box<string_html::HtmlString>),
@@ -380,6 +384,7 @@ struct Frame {
     arguments: Option<u64>,
     kind: FrameKind,
     typeof_return: bool,
+    caught_origin: Option<(String, JsLocation)>,
 }
 #[derive(Clone, Debug)]
 struct Invocation {
@@ -438,6 +443,11 @@ pub struct JsRuntime {
     object_prototype: u64,
     function_prototype: u64,
     array_prototype: u64,
+    iterator_prototype: u64,
+    array_iterator_prototype: u64,
+    string_iterator_prototype: u64,
+    array_values_function: u64,
+    iterator_intrinsics: [u64; 9],
     string_prototype: u64,
     number_prototype: u64,
     boolean_prototype: u64,
@@ -493,6 +503,11 @@ impl JsRuntime {
             object_prototype: 0,
             function_prototype: 0,
             array_prototype: 0,
+            iterator_prototype: 0,
+            array_iterator_prototype: 0,
+            string_iterator_prototype: 0,
+            array_values_function: 0,
+            iterator_intrinsics: [0; 9],
             string_prototype: 0,
             number_prototype: 0,
             boolean_prototype: 0,
@@ -1425,6 +1440,7 @@ impl JsRuntime {
                 self.own_set(id, key(&index.to_string()), value)?;
             }
             self.hidden(id, "length", JsValue::Number(length as f64))?;
+            self.initialize_arguments_iterator(id)?;
             if strict {
                 let poison = self.builtin("ThrowTypeError")?;
                 self.define_accessor(id, key("callee"), Some(poison.clone()), Some(poison))?;
@@ -1435,7 +1451,10 @@ impl JsRuntime {
         } else {
             None
         };
-        self.charge_bytes(registers * std::mem::size_of::<JsValue>())?;
+        self.charge_bytes(
+            registers * std::mem::size_of::<JsValue>()
+                + std::mem::size_of::<Option<(String, JsLocation)>>(),
+        )?;
         let context = self.allocate(HeapEntry::FunctionContext {
             this: Some(this.clone()),
             new_target: JsValue::Undefined,
@@ -1460,6 +1479,7 @@ impl JsRuntime {
             arguments,
             kind,
             typeof_return: false,
+            caught_origin: None,
         });
         Ok(())
     }
@@ -2066,6 +2086,25 @@ impl JsRuntime {
                 self.resume_completion(Completion::Return(value))?;
             }
             JsInstruction::Throw { value } => return Err(Fault::Exception(self.reg(value))),
+            JsInstruction::Rethrow { value } => {
+                let frame = self.frames.last_mut().expect("frame");
+                if self.helper_programs[frame.program as usize / 64] & (1 << (frame.program % 64))
+                    == 0
+                {
+                    return Err(
+                        JsError::Verification("rethrow outside a trusted helper".into()).into(),
+                    );
+                }
+                let (source_url, location) = frame.caught_origin.take().ok_or_else(|| {
+                    JsError::Verification("rethrow without intercepted origin".into())
+                })?;
+                let value = self.reg(value);
+                self.resume_completion(Completion::Throw {
+                    value,
+                    source_url,
+                    location,
+                })?;
+            }
             JsInstruction::PushCatch { target, register } => {
                 self.push_handler(HandlerKind::Catch { target, register })?;
             }
@@ -2110,6 +2149,32 @@ impl JsRuntime {
                 };
                 self.restore_handler_scope(handler.environment, handler.scope_depth)?;
                 self.resume_completion(completion)?;
+            }
+            JsInstruction::PopFinally => {
+                if !matches!(
+                    self.frames.last_mut().expect("frame").handlers.pop(),
+                    Some(Handler {
+                        kind: HandlerKind::Finally { .. },
+                        ..
+                    })
+                ) {
+                    return Err(
+                        JsError::Verification("pending finally mismatch/underflow".into()).into(),
+                    );
+                }
+            }
+            JsInstruction::GetIterator { dst, value } => {
+                self.iterator_get(self.reg(value), dst, host)?;
+            }
+            JsInstruction::IteratorStep { dst, iterator } => {
+                self.iterator_step(self.reg(iterator), dst, host)?;
+            }
+            JsInstruction::IteratorValue { dst, iterator } => {
+                let value = self.iterator_value(&self.reg(iterator))?;
+                self.put(dst, value)?;
+            }
+            JsInstruction::IteratorClose { iterator } => {
+                self.iterator_close(self.reg(iterator), host)?;
             }
             JsInstruction::ForInKeys { dst, object } => {
                 let keys = self.keys(&self.reg(object), true, host)?;
@@ -2338,10 +2403,28 @@ impl JsRuntime {
                     .pop()
                     .expect("handler checked");
                 match (&handler.kind, &completion) {
-                    (HandlerKind::Catch { target, register }, Completion::Throw { value, .. }) => {
+                    (
+                        HandlerKind::Catch { target, register },
+                        Completion::Throw {
+                            value,
+                            source_url,
+                            location,
+                        },
+                    ) => {
                         let (target, register, value) = (*target, *register, value.clone());
+                        let frame = self.frames.last().expect("frame");
+                        let origin = if self.helper_programs[frame.program as usize / 64]
+                            & (1 << (frame.program % 64))
+                            != 0
+                        {
+                            self.charge_bytes(source_url.len())?;
+                            Some((source_url.clone(), *location))
+                        } else {
+                            None
+                        };
                         self.restore_handler_scope(handler.environment, handler.scope_depth)?;
                         let frame = self.frames.last_mut().expect("frame");
+                        frame.caught_origin = origin;
                         frame.pc = target;
                         frame.registers[usize::from(register)] = value;
                         return Ok(());
@@ -3564,6 +3647,7 @@ impl JsRuntime {
         self.finish_intrinsic_metadata()?;
         self.initialize_symbols()?;
         self.initialize_symbol_protocols()?;
+        self.initialize_iterators()?;
         self.collect();
         Ok(())
     }
@@ -3577,6 +3661,9 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         self.guard_symbol_builtin(name, &this, &args, host)?;
+        if Self::is_iterator_builtin(name) {
+            return self.call_iterator_builtin(name, this, args, destination, host);
+        }
         if Self::is_math_builtin(name) {
             return self.call_math_builtin(name, args, destination, host);
         }
@@ -3814,9 +3901,13 @@ impl JsRuntime {
                 JsValue::utf16(text)
             }
             "encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent" => {
-                let text = self.coerce_string_key(&arg(0))?;
+                let text = self.coerce_units(&arg(0))?;
                 self.charge_category(text.len() as u64, ChargeKind::String)?;
-                JsValue::utf16(uri_transform(&text, name)?)
+                if matches!(name, "decodeURI" | "decodeURIComponent") && !text.contains(&37) {
+                    JsValue::String(text)
+                } else {
+                    JsValue::utf16(uri_transform(&text, name)?)
+                }
             }
             "Date" => {
                 if !construct {
@@ -5331,6 +5422,10 @@ impl JsRuntime {
             self.object_prototype,
             self.function_prototype,
             self.array_prototype,
+            self.iterator_prototype,
+            self.array_iterator_prototype,
+            self.string_iterator_prototype,
+            self.array_values_function,
             self.string_prototype,
             self.number_prototype,
             self.boolean_prototype,
@@ -5339,9 +5434,17 @@ impl JsRuntime {
             self.regex_prototype,
         ];
         pending.extend(self.error_prototypes.values().copied());
+        pending.extend(
+            self.iterator_intrinsics
+                .iter()
+                .copied()
+                .filter(|id| *id != 0),
+        );
         pending.extend(self.restricted_thrower);
         pending.extend(self.module_environments.iter().copied());
         let mut bytes = self.symbol_agent.owned_bytes()
+            + std::mem::size_of_val(&self.iterator_intrinsics)
+            + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();
         let visit = |value: &JsValue, pending: &mut Vec<u64>, bytes: &mut usize| {
@@ -5359,6 +5462,13 @@ impl JsRuntime {
             visit(value, &mut pending, &mut bytes)
         }
         for frame in &self.frames {
+            bytes = bytes.saturating_add(std::mem::size_of_val(&frame.caught_origin));
+            bytes = bytes.saturating_add(
+                frame
+                    .caught_origin
+                    .as_ref()
+                    .map_or(0, |(url, _)| url.capacity()),
+            );
             bytes =
                 bytes.saturating_add(frame.handlers.capacity() * std::mem::size_of::<Handler>());
             bytes = bytes.saturating_add(frame.scopes.capacity() * std::mem::size_of::<u64>());
@@ -5467,6 +5577,8 @@ impl JsRuntime {
                         ObjectKind::Boxed(JsValue::Object(id)) => pending.push(*id),
                         ObjectKind::Json(state) => state.trace(&mut pending),
                         ObjectKind::DynamicFunction(state) => state.trace(&mut pending),
+                        ObjectKind::IteratorRecord(state) => state.trace(&mut pending),
+                        ObjectKind::NativeIterator(state) => state.trace(&mut pending),
                         _ => {}
                     }
                 }
@@ -5591,11 +5703,17 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::JumpIfFalse { .. }
                 | JsInstruction::Return { .. }
                 | JsInstruction::Throw { .. }
+                | JsInstruction::Rethrow { .. }
                 | JsInstruction::PushCatch { .. }
                 | JsInstruction::PopCatch
                 | JsInstruction::PushFinally { .. }
                 | JsInstruction::RunFinally { .. }
                 | JsInstruction::EndFinally
+                | JsInstruction::PopFinally
+                | JsInstruction::GetIterator { .. }
+                | JsInstruction::IteratorStep { .. }
+                | JsInstruction::IteratorValue { .. }
+                | JsInstruction::IteratorClose { .. }
                 | JsInstruction::ForInKeys { .. } => 0,
             };
             bytes = bytes.saturating_add(owned);
@@ -5669,6 +5787,8 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         ObjectKind::LegacyString(state) => state.heap_bytes(),
                         ObjectKind::HtmlString(state) => state.heap_bytes(),
                         ObjectKind::DynamicFunction(state) => state.heap_bytes(),
+                        ObjectKind::IteratorRecord(state) => state.heap_bytes(),
+                        ObjectKind::NativeIterator(state) => state.heap_bytes(),
                         ObjectKind::Bound { target, this, args } => {
                             value_bytes(target)
                                 + value_bytes(this)
@@ -6296,7 +6416,9 @@ impl JsRuntime {
             .find(|value| {
                 if let JsValue::Object(id) = value {
                     self.get_object(*id).is_ok_and(|object| {
-                        object
+                        matches!(object.kind, ObjectKind::Function { program, .. }
+                            if self.helper_programs[program as usize / 64] & (1 << (program % 64)) != 0)
+                            && object
                             .properties
                             .iter()
                             .any(|p| p.key == key("name") && p.value == JsValue::string(name))

@@ -332,6 +332,11 @@ pub enum JsInstruction {
     Throw {
         value: u16,
     },
+    /// Trusted helper rethrow after internal cleanup; preserves the intercepted
+    /// authored origin. Rejected at runtime outside an admitted helper catch.
+    Rethrow {
+        value: u16,
+    },
     PushCatch {
         target: usize,
         register: u16,
@@ -344,6 +349,26 @@ pub enum JsInstruction {
         resume: usize,
     },
     EndFinally,
+    /// Discard a pending (not active) cleanup on normal loop continuation.
+    PopFinally,
+    GetIterator {
+        dst: u16,
+        value: u16,
+    },
+    /// IteratorStepValue: true means a current value is available. An abrupt
+    /// next/done/value operation marks the record done before propagating.
+    IteratorStep {
+        dst: u16,
+        iterator: u16,
+    },
+    IteratorValue {
+        dst: u16,
+        iterator: u16,
+    },
+    /// Close while an ActiveFinally holds the original completion.
+    IteratorClose {
+        iterator: u16,
+    },
     ForInKeys {
         dst: u16,
         object: u16,
@@ -454,6 +479,9 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 | JsInstruction::PrimitiveToString { dst, value: src }
                 | JsInstruction::ToPropertyKey { dst, value: src }
                 | JsInstruction::PrimitiveToPropertyKey { dst, value: src }
+                | JsInstruction::GetIterator { dst, value: src }
+                | JsInstruction::IteratorStep { dst, iterator: src }
+                | JsInstruction::IteratorValue { dst, iterator: src }
                 | JsInstruction::ToString { dst, value: src } => registers.extend([*dst, *src]),
                 JsInstruction::DeleteName { dst, .. } => {
                     if function.strict {
@@ -475,9 +503,11 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 }
                 JsInstruction::SetName { src, .. }
                 | JsInstruction::RequireObjectCoercible { value: src }
+                | JsInstruction::IteratorClose { iterator: src }
                 | JsInstruction::InitializeName { src, .. }
                 | JsInstruction::Return { value: src }
-                | JsInstruction::Throw { value: src } => registers.push(*src),
+                | JsInstruction::Throw { value: src }
+                | JsInstruction::Rethrow { value: src } => registers.push(*src),
                 JsInstruction::ThrowTypeError { message }
                 | JsInstruction::ThrowReferenceError { message } => {
                     if message.len() > 4096 {
@@ -487,6 +517,7 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 JsInstruction::DeclareName { .. }
                 | JsInstruction::PopCatch
                 | JsInstruction::EndFinally
+                | JsInstruction::PopFinally
                 | JsInstruction::EnterScope { .. }
                 | JsInstruction::EnterLexicalScope { .. }
                 | JsInstruction::CloneScope { .. }

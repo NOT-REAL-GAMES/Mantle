@@ -183,3 +183,22 @@ fn infinite_array_index_getter_is_uncatchably_bounded() {
     }
     assert_eq!(vm.get_global("caught"), JsValue::Boolean(false));
 }
+
+#[test]
+fn sort_result_conversion_observes_symbol_hint_once_and_keeps_receiver() {
+    let mut vm = runtime(
+        "var a=[3,1,2],calls=0,conversions=0,good=true; a.sort(function(x,y){calls++; var o={};Object.defineProperty(o,Symbol.toPrimitive,{get:function(){good=good && this===o; return function(h){conversions++;good=good && this===o && h==='number';for(var i=0;i<1500;i++){}return ''+(x-y);};}});return o;});var result=good && calls===conversions && a.join(',')==='1,2,3';",
+    );
+    finish(&mut vm);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert!(vm.stats().yields > 0);
+}
+
+#[test]
+fn sort_result_symbol_rejection_and_nan_stability_remain_intrinsic() {
+    let mut vm = runtime(
+        "var a=[2,1],calls=0,caught=false;Number=function(){throw 'global';};try{a.sort(function(){calls++;return Symbol();});}catch(e){caught=e instanceof TypeError;}var b=[3,2,1];b.sort(function(){return undefined;});var result=caught && calls===1 && a.join(',')==='2,1' && b.join(',')==='3,2,1';",
+    );
+    finish(&mut vm);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+}

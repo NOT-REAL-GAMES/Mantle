@@ -21,6 +21,13 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Array.prototype.shift"
         | "Array.prototype.reverse"
         | "Array.prototype.toString"
+        | "Array.prototype.keys"
+        | "Array.prototype.values"
+        | "Array.prototype.entries"
+        | "ArrayIterator.prototype.next"
+        | "StringIterator.prototype.next"
+        | "Iterator.prototype.[Symbol.iterator]"
+        | "String.prototype.[Symbol.iterator]"
         | "String.prototype.toString"
         | "String.prototype.valueOf"
         | "String.prototype.toLowerCase"
@@ -255,6 +262,9 @@ impl JsRuntime {
         let name = match builtin {
             "Function.prototype.empty" | "ThrowTypeError" => "",
             "Symbol.prototype.description" => "get description",
+            "Iterator.prototype.[Symbol.iterator]" | "String.prototype.[Symbol.iterator]" => {
+                "[Symbol.iterator]"
+            }
             "Symbol.prototype.@@toPrimitive" | "Date.prototype.[Symbol.toPrimitive]" => {
                 "[Symbol.toPrimitive]"
             }
