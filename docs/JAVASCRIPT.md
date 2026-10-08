@@ -177,6 +177,44 @@ Math methods now use yielding numeric conversion with exact consumed arities;
 min/max convert every argument before checking NaN, and random ignores arguments.
 This does not add other Math methods or establish numeric conformance.
 
+Number statics include the immutable `EPSILON`, `MAX_SAFE_INTEGER` and
+`MIN_SAFE_INTEGER` constants, and noncoercing `isFinite`, `isNaN`, `isInteger` and
+`isSafeInteger` predicates. The safe-integer check accepts integral Number values
+within ±9007199254740991, including both signed zeroes, and rejects nonnumbers
+without inspecting conversion hooks. `Number.parseInt` and `Number.parseFloat`
+initially reference the exact global parser function objects. Function-property
+mutations are shared through either alias; replacing either binding does not
+redirect the other binding. The methods have standard names, lengths,
+descriptors and nonconstructibility.
+
+The shared parser intrinsics perform yielding string-hint input conversion.
+`parseInt` then converts its radix with a number hint and applies ToInt32, even
+when the converted input has an empty or invalid numeric prefix. Earlier throws
+prevent later conversion. `parseFloat` converts only its first argument and
+consumes the longest admitted decimal prefix. Both paths preserve callback
+ordering, reentry, exception provenance and live values across VM yields and GC;
+neither calls the mutable global `String` or `Number` constructor.
+
+Numeric scanning uses UTF-16 code units and the ECMAScript whitespace set:
+U+FEFF is whitespace, while U+0085 and U+180E are not. Lone surrogates are not
+lossily reinterpreted. The shared primitive-string ToNumber path consumes a
+complete StringNumericLiteral after trimming, including unsigned binary, octal
+and hexadecimal forms; this differs from the parsers' longest-prefix behavior.
+Integer parsing uses fixed bounded exact accumulation and nearest-even binary64
+rounding, preserving signed zero and overflow. Decimal conversion uses the pinned
+Rust core parser after JavaScript grammar validation. For large nonpower-radix
+integers and decimal inputs exceeding 20 significant digits, edition 16 permits
+implementation choices; local exact-accumulation tests explicitly check Mantle's
+chosen policy and retain reference observations without claiming a uniquely
+required result.
+
+The existing global fuel, heap and active-time limits also cover parser scans,
+integer limb work and temporary decimal buffers. Observable coercion can yield;
+native scans and numeric conversion remain instruction-atomic and do not
+establish universal four-millisecond preemption. This increment does not
+complete Number object coercion, BigInt conversion, Number.prototype formatting
+or all other numeric APIs.
+
 Component helpers include `Object.entries`, `Object.values`, `Object.assign`,
 `String.padStart`/`padEnd`, and `String.replaceAll`. Guest accessors, coercions and
 replacement callbacks execute through resumable VM frames. Strings retain UTF-16
@@ -397,10 +435,13 @@ compiler work. Near a deadline, on a clock anomaly, without a CPU mark, and on
 other platforms, the VM uses its existing precise CPU or elapsed-wall fallback.
 Every return still samples elapsed time. The gate changes neither limits nor
 fallback accounting; suspension remains excluded when the CPU clock is used.
-This optimization relies on pinned Rust 1.99's Apple `Instant` using
-`CLOCK_UPTIME_RAW`; toolchain or clock-backend changes require rechecking that
-premise. Yields retain the job
-budget, including its microtasks. Native invocation startup, regexes, native DOM
+The Apple gate reads `mach_absolute_time` directly and caches the validated Mach
+timebase. Checked integer products compare raw ticks against the current deadline
+without converting an `Instant` or timespec at every instruction. Invalid scales,
+backward ticks and arithmetic overflow force precise sampling. Both raw uptime
+and Apple's thread CPU clock use the same timebase; clock-backend changes require
+rechecking that premise. Yields retain the job budget, including its microtasks.
+Native invocation startup, regexes, native DOM
 operations and compilation currently run synchronously within an instruction;
 they can exceed one slice before control returns. Resumable expensive builtins
 are still required for a strict 4 ms maximum. Regex scratch state is separately

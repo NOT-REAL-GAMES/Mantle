@@ -3,6 +3,139 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Number statics, numeric parsing and execution-clock overhead
+
+The VM implements immutable `Number.EPSILON`, `MAX_SAFE_INTEGER` and
+`MIN_SAFE_INTEGER`, the noncoercing `isSafeInteger` predicate, and `Number.parseInt`
+/ `parseFloat` aliases to the original global intrinsic objects. Their names,
+lengths, descriptors and nonconstructibility are checked. Global parser input
+conversion now suspends through ordinary VM frames; `parseInt` converts input
+with a string hint before converting its radix with a number hint, including for
+empty/invalid input. Callback ordering, exceptions, cancellation, reentry and GC
+retention are covered without consulting mutable global conversion functions.
+
+Primitive-string ToNumber now shares exact UTF-16 StringNumericLiteral scanning
+with parser radix conversion. It trims ECMAScript whitespace, requires complete
+numeric grammar, preserves signed zero, rejects incorrectly cased Infinity and
+accepts correctly rounded nondecimal integers beyond u64. Prefix parsers retain
+their distinct rules. Integer conversion uses fixed bounded storage and one
+nearest-even binary64 rounding; decimal conversion uses the pinned Rust parser
+after grammar validation and accounted scratch admission. Number object coercion,
+BigInt conversion and Number.prototype formatting remain incomplete.
+
+On 64-bit Apple targets, instruction-boundary deadline gating now reads raw Mach
+uptime with a cached validated timebase. Checked integer products avoid repeated
+Instant/timespec conversion; anomalous readings, invalid scales, overflows and
+near deadlines force the existing precise CPU sample. The one-microsecond
+sampling margin, final CPU accounting, worker charging, 1,024-instruction/4 ms
+quantum, 10-million-unit/2-second job profile and 16 MiB heap profile are unchanged.
+Authored Rustscript execution is unchanged. Nine standalone clock tests pass.
+An interleaved gate-only microbenchmark measures **21.8444 ns before / 7.3634 ns
+after** median CPU per boundary, including clock setup/final sampling every 1,024
+calls. This does not establish an application speedup or resolve native URI
+headroom; exact source hashes, primary API evidence and the reviewed bound are
+preserved under the checkpoint's `clock/` directory.
+
+Portable checks pass **1,011 Rust tests and 1,756 Node checks**, formatting,
+workspace/target Clippy, the WASM build and standalone native probe. Two existing
+ignored Rust checks remain excluded; Node has zero skips. New coverage comprises
+10 VM and 28 frontend Number tests, three additional clock tests, and 261 Node
+checks. Both Node 18.16.1 and Node 24.19.0 pass the same 258 guest differentials and
+three separately labelled exact-integer-accumulation policy checks. Both references
+agree on those three observations, but edition 16 permits implementation choices
+there. Neither these checks nor the standalone probe establish page-WASM.
+
+Earlier attempts remain preserved. The first Node harness mishandled JSON's
+negative-zero transport and a raw U+0085 in a TAP test name; only result transport
+and displayed names changed, with all guest programs and expectations byte-identical.
+The initial upstream run exposed two new parseInt fuel failures: small exact
+integers were charged for an unexecuted wide-rounding loop. Charging the actual
+constant-time branch fixes both while retaining all scans, limb charges and wide
+rounding admission. The unchanged A8 cases complete **4,388,516 instructions /
+6,679,937 maximum job units**. A public-parser low-budget test also checks that
+small batches fit and long scans still terminate. The interrupted portable attempt
+is not final acceptance evidence; the complete final pipeline rebuilt and reran
+all required checks without changing quotas or upstream sources.
+
+The immutable **392-source/784-variant** focused selection completes **748 pass /
+2 fail / 30 unsupported / 4 resource**, against **706 / 36 / 36 / 6** at `33214af`.
+All 706 baseline passes within this selection are retained in the focused CLI run;
+34 failures and six unsupported coercion cases now pass. Two additional URI
+completions compare a CLI run with a native baseline and are separately tracked.
+The remaining semantic failures require original guest function source for
+`Function.prototype.toString`; unsupported prerequisites stay selected. Four
+exhaustive URI cases reach the unchanged fuel limit. Exact ordered identities,
+source hashes, metadata, harnesses and denominator are verified.
+
+The final **macOS Release, offscreen GPU** run completes **80,410/80,410**:
+**34,085 pass / 8,186 fail / 37,934 unsupported / 72 harness / 133 resource**, with
+zero timeout, internal, verification and protocol outcomes. Compared with
+`33214af`, **36 fail-to-pass, six unsupported-to-pass and two resource-to-pass**
+transitions are offset by **two pass-to-resource** transitions: a net gain of
+**42 passes**, retaining **34,041 of 34,043 prior passes**. There are no new semantic
+fail outcomes. Nine native suite assertions pass, including progress, filtering,
+pagination and GPU readback; full EOF, identity/order, metadata, profile and raw
+verdict conservation are independently audited.
+
+Outside the focused selection, two Math.trunc sample variants pass because their
+EPSILON prerequisite now exists. Eight near-MAX_SAFE_INTEGER Array variants move
+from failure to **explicit iteration-capacity resources**, covering indexOf,
+lastIndexOf, push and reduceRight. These are newly exposed limits, not successful
+checks. Their intended few operations at large logical indices are blocked by the
+existing `array_length` guard; no general large-array-like-length support is claimed.
+The same focused cases in native produce **746 pass / 2 fail / 30 unsupported /
+6 resource**. The two category discrepancies and two resource-reason discrepancies
+with CLI are retained rather than normalized away.
+
+**Native URI headroom remains a blocker.** The preceding checkpoint's A1.2_T1 strict
+and A1.2_T2 sloppy failures now pass at **1,001,316 / 993,580 microseconds**, but two
+other prior passes reach the active-time ceiling:
+
+| decodeURIComponent variant | Previous completed instructions / max job microseconds | Current instructions / max job microseconds | Current max job units |
+| --- | ---: | ---: | ---: |
+| S15.1.3.2_A1.11_T1.js#sloppy | 2,883,019 / 1,170,959 | 2,357,304 / 2,000,003 | 5,517,576 |
+| S15.1.3.2_A2.4_T1.js#strict | 4,669,436 / 1,799,883 | 4,175,316 / 2,000,003 | 6,892,217 |
+
+Their unchanged guest loops do not call the new parsers; CLI completes the same
+workloads. The native cause is not established, and the lost completed work must
+not be dismissed as deadline rounding or counted as a performance fix. Eight
+same-resource diagnostic changes also remain recorded. The full run measures
+**176,629,734 microseconds active work**, **4,427,673 bytes peak VM heap**,
+**2,771,357 bytes peak source buffers**, **11,931,159 bytes retained UI diagnostics**
+and an **89,935,439-byte** report. Source buffers return to zero; these VM/diagnostic
+counts are separate from process footprint.
+
+All five Apple builds pass serially with one compiler job and existing caches.
+Both macOS configurations pass **194 fixture assertions plus native button
+dispatch** and **15 live HTML5test checks**, retaining the honest **15/588** score.
+Debug/Release HTML5test maximum job active time is **1,609,569 / 242,888
+microseconds**, with 191 collections each. Four nonfatal AppIntents metadata
+warnings remain. The connected iPhone required its passcode during runtime
+readiness checks; a later readiness read was unavailable. The final Release bundle
+**installed successfully without launch**. Current physical Debug/Release runtime,
+full-device corpus and manual-touch checks remain pending. No simulator was started.
+
+Logical installed sizes including the Test262 package are **18.2762 MiB CLI /
+21.0104 MiB macOS Xcode / 20.8674 MiB iOS**, below the 64 MiB target. All eight
+existing offscreen performance targets pass. Ten starts measure **206.618 ms median**
+launch-to-first-submission latency (range **199.347–1,242.069 ms**), which is not
+visible display latency. Blank/counter footprint is **35.1572 / 40.6728 MiB**, with
+idle CPU **0.049882% / 0.100015%** of one core. GPU submissions stay at **2 / 3** and
+VM frames at **1 / 3** during idle. Owned textures are **12,443,201 / 13,491,777 bytes**
+and buffers **832 / 66,112 bytes**, excluding swapchain storage.
+
+Evidence, failed attempts, reference and work-accounting reviews, source hashes,
+the source patch and temporary-index replay proof are preserved under
+`artifacts/test262-es2025/number-builtins/`. The three existing Xcode edits remain
+excluded and their saved hashes are unchanged. Apple builds, browser runtime,
+physical devices, page-WASM and worldwide distribution remain separate gates.
+The original page-WASM/native capability proof and worldwide iOS distribution
+remain unresolved. Typed arrays/buffers, Proxy, generators/async/private methods,
+remaining RegExp behavior and other ES2025 facilities remain gaps; parity is not
+complete.
+
+The following sections retain earlier checkpoints.
+
 ## RegExp prototype accessors and generic presentation
 
 The VM now gives fresh RegExp instances only their own `lastIndex` property.

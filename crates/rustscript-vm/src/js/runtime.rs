@@ -40,6 +40,8 @@ mod json;
 mod legacy_builtins;
 #[path = "math_coercion.rs"]
 mod math_coercion;
+#[path = "number_builtins.rs"]
+mod number_builtins;
 #[path = "object_builtins.rs"]
 mod object_builtins;
 #[path = "object_spread.rs"]
@@ -473,6 +475,7 @@ pub struct JsRuntime {
     date_prototype: u64,
     regex_prototype: u64,
     regexp_to_string_join: u64,
+    number_parse_intrinsics: [u64; 2],
     error_prototypes: BTreeMap<String, u64>,
     restricted_thrower: Option<u64>,
     frames: Vec<Frame>,
@@ -539,6 +542,7 @@ impl JsRuntime {
             date_prototype: 0,
             regex_prototype: 0,
             regexp_to_string_join: 0,
+            number_parse_intrinsics: [0; 2],
             error_prototypes: BTreeMap::new(),
             restricted_thrower: None,
             frames: Vec::new(),
@@ -2860,10 +2864,7 @@ impl JsRuntime {
             JsValue::Symbol(_) => {
                 return Err(JsException::type_error("cannot convert a Symbol to a number").into());
             }
-            JsValue::String(v) => {
-                self.charge_category(v.len() as u64, ChargeKind::String)?;
-                parse_number(&String::from_utf16_lossy(&v))
-            }
+            JsValue::String(v) => self.string_numeric_value(&v)?,
             _ => f64::NAN,
         })
     }
@@ -3463,6 +3464,7 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.spread_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.object_utility_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.regexp_to_string_join))?;
+        self.charge_bytes(std::mem::size_of_val(&self.number_parse_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.argument_scratch))?;
         self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
         let as_id = |value| {
@@ -3745,7 +3747,10 @@ impl JsRuntime {
             ),
             ("Array", &["isArray", "from"][..]),
             ("String", &["fromCharCode", "fromCodePoint"][..]),
-            ("Number", &["isNaN", "isFinite", "isInteger"][..]),
+            (
+                "Number",
+                &["isNaN", "isFinite", "isInteger", "isSafeInteger"][..],
+            ),
             ("Date", &["now", "UTC", "parse"][..]),
         ] {
             let id = as_id(self.get_global(constructor));
@@ -3776,6 +3781,7 @@ impl JsRuntime {
         self.install_html_strings()?;
         self.install_content_prototype_accessors()?;
         self.initialize_regexp_properties()?;
+        self.initialize_number_parsers()?;
         self.finish_intrinsic_metadata()?;
         self.initialize_symbols()?;
         self.initialize_symbol_protocols()?;
@@ -4161,22 +4167,11 @@ impl JsRuntime {
             "Number.isInteger" => JsValue::Boolean(
                 matches!(arg(0),JsValue::Number(n) if n.is_finite() && n.fract()==0.0),
             ),
-            "parseInt" => {
-                let units = self.coerce_units(&arg(0))?;
-                self.charge_category(units.len() as u64, ChargeKind::String)?;
-                let text = String::from_utf16_lossy(&units).trim_start().to_owned();
-                let radix = if args.len() > 1 {
-                    to_i32(self.number_value(&arg(1))?)
-                } else {
-                    0
-                };
-                JsValue::Number(parse_int(&text, radix))
-            }
-            "parseFloat" => {
-                let units = self.coerce_units(&arg(0))?;
-                self.charge_category(units.len() as u64, ChargeKind::String)?;
-                let text = String::from_utf16_lossy(&units).trim_start().to_owned();
-                JsValue::Number(parse_float(&text))
+            "Number.isSafeInteger" => JsValue::Boolean(
+                matches!(arg(0), JsValue::Number(n) if n.is_finite() && n.fract() == 0.0 && n.abs() <= number_builtins::MAX_SAFE_INTEGER),
+            ),
+            "parseInt" | "parseFloat" | "[[number.parseInt]]" | "[[number.parseFloat]]" => {
+                return self.call_number_parser(name, args, destination, host);
             }
             "eval" => {
                 let JsValue::String(source) = arg(0) else {
@@ -5603,6 +5598,12 @@ impl JsRuntime {
         if self.regexp_to_string_join != 0 {
             pending.push(self.regexp_to_string_join);
         }
+        pending.extend(
+            self.number_parse_intrinsics
+                .iter()
+                .copied()
+                .filter(|id| *id != 0),
+        );
         pending.extend(self.module_environments.iter().copied());
         let mut bytes = self.symbol_agent.owned_bytes()
             + std::mem::size_of_val(&self.argument_scratch)
@@ -5612,6 +5613,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.spread_intrinsics)
             + std::mem::size_of_val(&self.object_utility_intrinsics)
             + std::mem::size_of_val(&self.regexp_to_string_join)
+            + std::mem::size_of_val(&self.number_parse_intrinsics)
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();
@@ -6042,34 +6044,6 @@ fn to_i32(number: f64) -> i32 {
         number.trunc().rem_euclid(4_294_967_296.0) as u32 as i32
     }
 }
-fn parse_number(text: &str) -> f64 {
-    let text = text.trim_matches(|ch: char| ch.is_whitespace() || ch == '\u{feff}');
-    if text.is_empty() {
-        return 0.0;
-    }
-    if text == "Infinity" || text == "+Infinity" {
-        return f64::INFINITY;
-    }
-    if text == "-Infinity" {
-        return f64::NEG_INFINITY;
-    }
-    for (prefix, radix) in [
-        ("0x", 16),
-        ("0X", 16),
-        ("0b", 2),
-        ("0B", 2),
-        ("0o", 8),
-        ("0O", 8),
-    ] {
-        if let Some(value) = text.strip_prefix(prefix) {
-            return u64::from_str_radix(value, radix).map_or(f64::NAN, |v| v as f64);
-        }
-    }
-    if text.contains("inf") || text.contains("NaN") {
-        return f64::NAN;
-    }
-    text.parse().unwrap_or(f64::NAN)
-}
 fn number_string(value: f64) -> String {
     if value.is_nan() {
         "NaN".into()
@@ -6118,84 +6092,6 @@ fn clamped_index(number: f64, length: usize) -> usize {
     } else {
         number.max(0.0).min(length as f64) as usize
     }
-}
-fn parse_int(text: &str, mut radix: i32) -> f64 {
-    let (negative, mut text) = if let Some(s) = text.strip_prefix('-') {
-        (true, s)
-    } else {
-        (false, text.strip_prefix('+').unwrap_or(text))
-    };
-    if radix == 0 {
-        radix = 10;
-        if text.starts_with("0x") || text.starts_with("0X") {
-            radix = 16;
-            text = &text[2..]
-        }
-    } else if radix == 16 && (text.starts_with("0x") || text.starts_with("0X")) {
-        text = &text[2..]
-    }
-    if !(2..=36).contains(&radix) {
-        return f64::NAN;
-    }
-    let mut value = 0.0;
-    let mut any = false;
-    for ch in text.chars() {
-        let Some(digit) = ch.to_digit(radix as u32) else {
-            break;
-        };
-        any = true;
-        value = value * f64::from(radix) + f64::from(digit)
-    }
-    if !any {
-        f64::NAN
-    } else if negative {
-        -value
-    } else {
-        value
-    }
-}
-fn parse_float(text: &str) -> f64 {
-    for (prefix, value) in [
-        ("Infinity", f64::INFINITY),
-        ("+Infinity", f64::INFINITY),
-        ("-Infinity", f64::NEG_INFINITY),
-    ] {
-        if text.starts_with(prefix) {
-            return value;
-        }
-    }
-    let bytes = text.as_bytes();
-    let mut i = usize::from(bytes.first().is_some_and(|b| *b == b'+' || *b == b'-'));
-    let mut digits = 0;
-    while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-        i += 1;
-        digits += 1
-    }
-    if bytes.get(i) == Some(&b'.') {
-        i += 1;
-        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-            i += 1;
-            digits += 1
-        }
-    }
-    if digits == 0 {
-        return f64::NAN;
-    }
-    if bytes.get(i).is_some_and(|b| *b == b'e' || *b == b'E') {
-        let start = i;
-        i += 1;
-        if bytes.get(i).is_some_and(|b| *b == b'+' || *b == b'-') {
-            i += 1
-        }
-        let digits_start = i;
-        while bytes.get(i).is_some_and(u8::is_ascii_digit) {
-            i += 1
-        }
-        if i == digits_start {
-            i = start
-        }
-    }
-    text[..i].parse().unwrap_or(f64::NAN)
 }
 
 impl JsRuntime {

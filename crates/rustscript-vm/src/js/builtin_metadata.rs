@@ -173,6 +173,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Number.isNaN"
         | "Number.isFinite"
         | "Number.isInteger"
+        | "Number.isSafeInteger"
         | "Number.prototype.toString"
         | "Number.prototype.toFixed"
         | "Date.parse"
@@ -362,6 +363,9 @@ impl JsRuntime {
         };
         for (name, value) in [
             ("MAX_VALUE", f64::MAX),
+            ("EPSILON", f64::EPSILON),
+            ("MAX_SAFE_INTEGER", 9_007_199_254_740_991.0),
+            ("MIN_SAFE_INTEGER", -9_007_199_254_740_991.0),
             // MIN_POSITIVE is the smallest *normal* value, not Number.MIN_VALUE.
             ("MIN_VALUE", f64::from_bits(1)),
             ("NaN", f64::NAN),

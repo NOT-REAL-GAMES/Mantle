@@ -7,14 +7,32 @@ use std::time::{Duration, Instant};
 pub struct JsActiveClock {
     wall: Instant,
     cpu_nanos: Option<u64>,
+    #[cfg(all(
+        target_pointer_width = "64",
+        any(target_os = "macos", target_os = "ios")
+    ))]
+    raw: Option<AppleRawMark>,
 }
 impl JsActiveClock {
     pub fn start() -> Self {
-        // The wall mark must precede the CPU mark: the Apple fast gate below
-        // uses wall elapsed as an upper bound for this same thread's CPU work.
+        // Both elapsed-time marks precede the CPU mark. The Apple fast gate
+        // must enclose this same thread's CPU interval, even after descheduling.
         let wall = Instant::now();
+        #[cfg(all(
+            target_pointer_width = "64",
+            any(target_os = "macos", target_os = "ios")
+        ))]
+        let raw = AppleRawMark::start();
         let cpu_nanos = thread_cpu_nanos();
-        Self { wall, cpu_nanos }
+        Self {
+            wall,
+            cpu_nanos,
+            #[cfg(all(
+                target_pointer_width = "64",
+                any(target_os = "macos", target_os = "ios")
+            ))]
+            raw,
+        }
     }
     pub fn elapsed(&self) -> Duration {
         match (self.cpu_nanos, thread_cpu_nanos()) {
@@ -35,9 +53,7 @@ impl JsActiveClock {
             target_pointer_width = "64",
             any(target_os = "macos", target_os = "ios")
         ))]
-        if self.cpu_nanos.is_some()
-            && apple_wall_bound_is_below(Instant::now().checked_duration_since(self.wall), deadline)
-        {
+        if self.cpu_nanos.is_some() && self.raw.is_some_and(|mark| mark.is_below(deadline)) {
             return None;
         }
         #[cfg(not(all(
@@ -56,16 +72,109 @@ impl JsActiveClock {
         any(target_os = "macos", target_os = "ios")
     )
 ))]
-fn apple_wall_bound_is_below(wall: Option<Duration>, deadline: Duration) -> bool {
-    // Pinned Rust 1.99 uses CLOCK_UPTIME_RAW for Apple Instant. Apple libc
-    // converts that Mach uptime and thread CPU ticks with the same timebase.
-    // CPU time cannot exceed raw uptime on this thread; sample 1 us early to
-    // cover conversion rounding (the supported Apple clocks resolve to 42 ns
-    // or finer). Neither this margin nor descheduling is charged as CPU time.
-    // Other backends stay precise: portable monotonic clocks can be adjusted
-    // at a different rate from a thread CPU clock.
-    wall.and_then(|elapsed| elapsed.checked_add(Duration::from_micros(1)))
-        .is_some_and(|upper_bound| upper_bound < deadline)
+#[derive(Clone, Copy, Debug)]
+struct AppleTimebase {
+    numerator: u64,
+    denominator: u64,
+}
+#[cfg(any(
+    test,
+    all(
+        target_pointer_width = "64",
+        any(target_os = "macos", target_os = "ios")
+    )
+))]
+impl AppleTimebase {
+    fn checked(numerator: u32, denominator: u32) -> Option<Self> {
+        let (numerator, denominator) = (u64::from(numerator), u64::from(denominator));
+        // Unknown/invalid scales and ticks coarser than the existing 1 us
+        // sampling margin never enable the optimization.
+        (numerator != 0 && denominator != 0 && numerator <= denominator * 1_000).then_some(Self {
+            numerator,
+            denominator,
+        })
+    }
+    fn is_below(self, ticks: Option<u64>, deadline: Duration) -> bool {
+        // Apple libc converts raw uptime and thread CPU ticks with this same
+        // timebase. The enclosing raw interval bounds the thread's CPU work.
+        // Compare tick_delta * numer < (deadline_ns - 1000) * denom rather
+        // than constructing Instant/timespec/nanoseconds at each instruction.
+        // The strict 1 us margin requests early precise sampling; it is never
+        // charged as CPU or added to a budget. Every arithmetic anomaly falls
+        // back to the unchanged precise sample, including very long pauses.
+        let Some(left) = ticks.and_then(|ticks| ticks.checked_mul(self.numerator)) else {
+            return false;
+        };
+        let Some(right) = deadline
+            .as_secs()
+            .checked_mul(1_000_000_000)
+            .and_then(|seconds| seconds.checked_add(u64::from(deadline.subsec_nanos())))
+            .and_then(|nanos| nanos.checked_sub(1_000))
+            .and_then(|nanos| nanos.checked_mul(self.denominator))
+        else {
+            return false;
+        };
+        left < right
+    }
+}
+
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_os = "macos", target_os = "ios")
+))]
+#[derive(Clone, Copy, Debug)]
+struct AppleRawMark {
+    ticks: u64,
+    timebase: AppleTimebase,
+}
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_os = "macos", target_os = "ios")
+))]
+impl AppleRawMark {
+    fn start() -> Option<Self> {
+        #[repr(C)]
+        struct MachTimebase {
+            numerator: u32,
+            denominator: u32,
+        }
+        unsafe extern "C" {
+            fn mach_timebase_info(info: *mut MachTimebase) -> i32;
+        }
+        static TIMEBASE: std::sync::OnceLock<Option<AppleTimebase>> = std::sync::OnceLock::new();
+        let timebase = (*TIMEBASE.get_or_init(|| {
+            let mut value = MachTimebase {
+                numerator: 0,
+                denominator: 0,
+            };
+            // SAFETY: mach_time.h specifies two uint32_t fields and a
+            // kern_return_t result. The pointer references initialized writable
+            // storage; this read-only public API exists on both Apple targets.
+            if unsafe { mach_timebase_info(&mut value) } != 0 {
+                return None;
+            }
+            AppleTimebase::checked(value.numerator, value.denominator)
+        }))?;
+        Some(Self {
+            ticks: apple_raw_ticks(),
+            timebase,
+        })
+    }
+    fn is_below(self, deadline: Duration) -> bool {
+        self.timebase
+            .is_below(apple_raw_ticks().checked_sub(self.ticks), deadline)
+    }
+}
+#[cfg(all(
+    target_pointer_width = "64",
+    any(target_os = "macos", target_os = "ios")
+))]
+fn apple_raw_ticks() -> u64 {
+    unsafe extern "C" {
+        fn mach_absolute_time() -> u64;
+    }
+    // SAFETY: Public read-only no-argument uptime API declared in mach_time.h.
+    unsafe { mach_absolute_time() }
 }
 #[cfg(all(
     target_pointer_width = "64",
@@ -114,6 +223,12 @@ fn thread_cpu_nanos() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn nanosecond_gate(elapsed: Option<Duration>, deadline: Duration) -> bool {
+        AppleTimebase::checked(1, 1).unwrap().is_below(
+            elapsed.and_then(|time| u64::try_from(time.as_nanos()).ok()),
+            deadline,
+        )
+    }
     #[test]
     fn blocked_native_wait_does_not_consume_thread_cpu_budget() {
         let clock = JsActiveClock::start();
@@ -135,17 +250,17 @@ mod tests {
     #[test]
     fn apple_gate_samples_at_margin_and_exact_deadline() {
         let deadline = Duration::from_millis(4);
-        assert!(apple_wall_bound_is_below(
+        assert!(nanosecond_gate(
             Some(deadline - Duration::from_nanos(1_001)),
             deadline
         ));
         for gap in [1_000, 999, 1, 0] {
-            assert!(!apple_wall_bound_is_below(
+            assert!(!nanosecond_gate(
                 Some(deadline - Duration::from_nanos(gap)),
                 deadline
             ));
         }
-        assert!(!apple_wall_bound_is_below(
+        assert!(!nanosecond_gate(
             Some(deadline + Duration::from_nanos(1)),
             deadline
         ));
@@ -158,25 +273,81 @@ mod tests {
             Duration::from_nanos(1),
             Duration::from_micros(1),
         ] {
-            assert!(!apple_wall_bound_is_below(Some(Duration::ZERO), deadline));
+            assert!(!nanosecond_gate(Some(Duration::ZERO), deadline));
         }
-        assert!(!apple_wall_bound_is_below(None, Duration::from_millis(4)));
-        assert!(!apple_wall_bound_is_below(
-            Some(Duration::MAX),
-            Duration::MAX
-        ));
+        assert!(!nanosecond_gate(None, Duration::from_millis(4)));
+        assert!(!nanosecond_gate(Some(Duration::MAX), Duration::MAX));
     }
 
     #[test]
     fn apple_gate_uses_the_current_remaining_job_budget() {
         let elapsed = Some(Duration::from_micros(50));
-        assert!(apple_wall_bound_is_below(elapsed, Duration::from_millis(4)));
+        assert!(nanosecond_gate(elapsed, Duration::from_millis(4)));
         // External worker CPU reduces the job budget independently of this
         // thread's elapsed time. It must force a new exact sample immediately.
-        assert!(!apple_wall_bound_is_below(
-            elapsed,
-            Duration::from_micros(50)
-        ));
+        assert!(!nanosecond_gate(elapsed, Duration::from_micros(50)));
+    }
+
+    #[test]
+    fn raw_gate_rejects_invalid_scales_and_every_checked_overflow() {
+        for (numerator, denominator) in [(0, 1), (1, 0), (1001, 1), (u32::MAX, 1)] {
+            assert!(AppleTimebase::checked(numerator, denominator).is_none());
+        }
+        let fractional = AppleTimebase::checked(125, 3).unwrap();
+        assert!(!fractional.is_below(None, Duration::from_millis(4)));
+        assert!(!fractional.is_below(Some(u64::MAX), Duration::from_millis(4)));
+        assert!(!fractional.is_below(Some(0), Duration::MAX));
+        let large_denominator = AppleTimebase::checked(1, u32::MAX).unwrap();
+        assert!(!large_denominator.is_below(Some(0), Duration::from_secs(5)));
+    }
+
+    #[test]
+    fn raw_fractional_ticks_preserve_the_strict_sampling_margin() {
+        let scale = AppleTimebase::checked(125, 3).unwrap();
+        let deadline = Duration::from_millis(4);
+        assert!(scale.is_below(Some(95_975), deadline));
+        assert!(!scale.is_below(Some(95_976), deadline));
+        assert!(!scale.is_below(Some(95_977), deadline));
+        assert!(!scale.is_below(Some(96_000), deadline));
+        // A worker's newly charged CPU can reduce the remaining job budget
+        // while this raw mark remains unchanged; do not cache the threshold.
+        assert!(!scale.is_below(Some(95_975), Duration::from_millis(3)));
+    }
+
+    #[test]
+    fn raw_gate_agrees_with_wide_integer_bound_without_rounding_away_ticks() {
+        for (numerator, denominator) in [
+            (1, 1),
+            (125, 3),
+            (3, 125),
+            (1, 3),
+            (999, 1),
+            (u32::MAX, u32::MAX),
+        ] {
+            let scale = AppleTimebase::checked(numerator, denominator).unwrap();
+            for ticks in [0, 1, 2, 23, 24, 95_975, 95_976, 96_000, 1_000_000] {
+                for nanos in [
+                    0,
+                    1,
+                    999,
+                    1000,
+                    1001,
+                    1_050,
+                    2_000,
+                    4_000_000,
+                    2_000_000_000,
+                ] {
+                    let expected = u128::from(ticks) * u128::from(numerator)
+                        + 1_000 * u128::from(denominator)
+                        < u128::from(nanos) * u128::from(denominator);
+                    assert_eq!(
+                        scale.is_below(Some(ticks), Duration::from_nanos(nanos)),
+                        expected,
+                        "{ticks} ticks, {numerator}/{denominator} timebase, {nanos} ns deadline"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -184,6 +355,11 @@ mod tests {
         let clock = JsActiveClock {
             wall: Instant::now(),
             cpu_nanos: None,
+            #[cfg(all(
+                target_pointer_width = "64",
+                any(target_os = "macos", target_os = "ios")
+            ))]
+            raw: None,
         };
         assert!(clock.elapsed_if_may_reach(Duration::MAX).is_some());
     }
@@ -195,7 +371,19 @@ mod tests {
     #[test]
     fn apple_cpu_clock_skips_only_a_provably_distant_deadline() {
         let clock = JsActiveClock::start();
-        assert!(clock.elapsed_if_may_reach(Duration::MAX).is_none());
+        assert!(
+            clock
+                .elapsed_if_may_reach(Duration::from_secs(60))
+                .is_none()
+        );
+        assert!(clock.elapsed_if_may_reach(Duration::MAX).is_some());
+        let mut missing_raw = clock;
+        missing_raw.raw = None;
+        assert!(
+            missing_raw
+                .elapsed_if_may_reach(Duration::from_secs(60))
+                .is_some()
+        );
         assert!(clock.elapsed_if_may_reach(Duration::ZERO).is_some());
     }
 
