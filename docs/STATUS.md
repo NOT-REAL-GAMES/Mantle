@@ -3,6 +3,116 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Array.from, array spread and execution costs
+
+The compatibility VM now implements `Array.from` for iterable and array-like
+inputs, optional mapping, and ordinary/bound/class constructors. Iterator-method
+lookup and construction preserve their distinct ordering. Own data definitions,
+strict final length assignment and IteratorClose follow their specified error
+boundaries; getters, mappers, constructors and cleanup can yield without losing
+rooted values or the original exception. A verified method-based iterator
+instruction shares the existing protocol. Native constructor capability metadata
+and native-object data definitions remain explicitly unsupported.
+
+Array literal spread now uses that protocol in source order, preserves literal
+holes and defines fresh own elements without calling mutable Array/push helpers.
+Spread failures do not close iterators or evaluate later elements. Fresh arrays
+append new indices without repeatedly searching previously created properties.
+Call/new/super spread, object spread and destructuring remain incomplete.
+
+The initial full run exposed three prior-pass resource regressions, retained in
+`array-from/apple/`. The VM now shares one clock sample between instruction-boundary
+deadline checks and avoids redundant global data-property lookups. There is no
+cached global slot across guest operations: lexical/TDZ lookup, accessors,
+readonly properties and descriptor replacement retain their normal behavior and
+charges. Sparse `map`, `forEach`, `filter`, `every` and `some` use charged bounded
+property/prototype scans after holes; candidates are reconsidered after guest
+code. Host objects and scan-cap overflow fall back to observable per-index checks.
+The run also exposed a preexisting `substr` bug: relative positions now truncate
+before testing their sign, so `-0.5` denotes zero. No corpus/harness sources,
+scope policy, parser quotas, VM limits or authored Rustscript behavior changed.
+
+Portable verification passes **849 Rust tests and 1,068 Node checks**, formatting,
+Clippy, the WASM build/target Clippy and standalone native probe. The two existing
+ignored Rust checks are not counted as passes; Node has zero skips. New boundary
+tests cover active expiry, quantum yielding, shared microtask budgets, separate
+jobs, live global descriptors, sparse mutation and fractional indices. Three
+initial Node sandbox-global mismatches remain saved; isolated ordinary Script
+globals agree with Mantle without a production semantic change. The standalone
+probe does not establish page-WASM execution.
+
+The unchanged focused selections complete **174 variants: 124 pass / 2 fail /
+48 unsupported** (including both formerly failing fractional `substr` variants).
+The Array.from/array-spread selections alone are **122/2/48**, retaining all eight
+baseline passes and adding 114. Two failures require missing ArrayBuffer; the
+unsupported variants require object spread (38), generators (6), Reflect.construct
+harness prerequisites (2) or another realm (2). There are no focused resource,
+timeout, internal, verification or protocol outcomes. All 174 original IDs,
+source hashes, categories and raw reasons agree with the completed native report.
+
+The final **macOS Release, offscreen GPU** run completes **80,410/80,410** variants:
+**33,346 pass / 8,633 fail / 38,226 unsupported / 72 harness / 133 resource**,
+with **zero timeout, internal, verification or protocol errors**. All **33,197
+previous passes are retained**, with **42 unsupported-to-pass, 74 fail-to-pass
+and 33 resource-to-pass** transitions: **149 additional passes**. There are
+**80,163 unchanged outcomes** and no new resource failures. The 98 newly reached
+failures all report missing `Set` in difference/intersection/symmetricDifference/
+union tests; they are retained as failures. Full ES2025 parity remains incomplete.
+
+The preserved initial run was **33,308 pass / 8,635 fail / 38,226 unsupported /
+72 harness / 169 resource**. The final run retains all of its passes, fixes its
+two `substr` failures and converts 36 resource outcomes to passes, including all
+three initial regressions. Serial Release CLI repetitions use identical sources
+and unchanged limits: sparse-map median maximum-job active time changes from
+**1,950,893.5 to 148 microseconds**, and decodeURI from **828,352.5 to 508,323.5
+microseconds**. Native map strict/sloppy completes at **147/148 microseconds**;
+native decodeURI at **1,119,057/1,119,347 microseconds**, below its unchanged
+two-second budget. These are focused measurements, not a universal speedup claim.
+The remaining 133 resource outcomes remain blockers.
+
+All nine native suite checks pass, including live progress, filtering, pagination
+and GPU readback; the completed capture was inspected. Streaming validation
+confirms ordered IDs, original hashes, package identity, negative metadata,
+count conservation and complete EOF. It does not independently prove semantics.
+The full run reports **220,921,101 microseconds active work**, **3,688,849 bytes
+peak VM heap**, **2,771,357 bytes peak native source buffers**, **11,966,860 bytes
+retained UI diagnostics** and a **90,146,585-byte** disk report. Source buffers
+return to zero. The generic null/undefined property exception remains on **356
+other nonpassing variants**, down from 370. The legacy screenshot's failing
+escape, unescape and toGMTString families were already fixed in `a644c07`;
+all six related legacy checks and their modern counterparts were re-audited.
+Missing
+properties were implemented; legitimate TypeErrors were not suppressed.
+
+All five Apple builds pass: CLI macOS plus Xcode macOS/iOS Debug and Release,
+serially with one compiler job and existing caches. Both macOS configurations
+pass **194 ordinary assertions plus native button dispatch and 15 live HTML5test
+checks**. The connected iPhone requires its passcode, so **current physical
+execution remains pending**. The final Release app installed successfully without
+launch. No simulator or new manual acceptance is claimed. Existing Xcode project
+and scheme files retain their saved hashes. Apple-build, browser-runtime,
+physical-device, page-WASM and worldwide-distribution gates remain separate.
+
+Release logical bundles, including the compressed suite and license, are
+**19,025,089 bytes CLI / 21,860,304 bytes Xcode macOS / 21,726,871 bytes iPhone**
+(**18.14 / 20.85 / 20.72 MiB**), all below 64 MiB. All eight offscreen performance
+targets pass. Median launch-to-first-submission is **205.71 ms** (previous
+committed 211.78), range **202.32–1,136.42 ms**, retaining the long sample.
+Blank/counter post-idle footprint is **35.16 / 40.44 MiB** (previous 35.25 / 39.63);
+idle CPU is **0.070% / 0.063%** of one core over 30 seconds (previous 0.119% / 0.059%).
+GPU submissions remain **2/3**, VM frame calls **1/3**, textures **12,443,201 /
+13,491,777 bytes** and buffers **832 / 66,112 bytes**, excluding swapchain bytes.
+These measurements do not establish visible presentation or iPhone performance.
+
+Evidence is under `artifacts/test262-es2025/array-from/`: original `apple/` and
+`focused/` results are preserved separately from final `apple-final/` and
+`focused-final/`, alongside portable checks, exact comparisons, captures,
+measurements and review notes. The final source patch and temporary-index replay
+proof exclude the three preserved Xcode files. Call/new/super spread is the next
+planned consumer; Iterator helpers, destructuring, async/generators, collections,
+typed arrays and broader host behavior remain outstanding. The following section
+records the prior committed checkpoint and its then-current blockers.
+
 ## Synchronous iteration ES2025 foundation
 
 The compatibility VM now implements synchronous iterator records and `for...of`

@@ -128,10 +128,11 @@ impl JsRuntime {
                 let helper = self.callback_array_helper(name)?;
                 let converter = self.primitive_function()?;
                 let validate = self.builtin("[[array.reduceLength]]")?;
+                let next_present = self.builtin("[[array.nextPresent]]")?;
                 return self.invoke(
                     helper,
                     JsValue::Undefined,
-                    vec![object, arg(0), arg(1), converter, validate],
+                    vec![object, arg(0), arg(1), converter, validate, next_present],
                     destination,
                     false,
                     host,
@@ -240,6 +241,28 @@ impl JsRuntime {
                 } else {
                     JsValue::Boolean(self.number_value(&arg(0))? > 0.0)
                 }
+            }
+            "[[array.nextPresent]]" => {
+                let (JsValue::Number(start), JsValue::Number(length)) = (arg(1), arg(2)) else {
+                    return Err(JsError::Verification(
+                        "sparse array cursor is not normalized".into(),
+                    )
+                    .into());
+                };
+                if !(0.0..=f64::from(u32::MAX)).contains(&start)
+                    || !(0.0..=f64::from(u32::MAX)).contains(&length)
+                    || start.fract() != 0.0
+                    || length.fract() != 0.0
+                {
+                    return Err(
+                        JsError::Verification("sparse array cursor is invalid".into()).into(),
+                    );
+                }
+                JsValue::Number(f64::from(self.callback_next_present(
+                    &arg(0),
+                    start as u32,
+                    length as u32,
+                )?))
             }
             "[[array.searchFrom]]" => {
                 let JsValue::Number(length) = arg(0) else {
@@ -698,6 +721,78 @@ impl JsRuntime {
 }
 
 impl JsRuntime {
+    /// Skip only a range whose HasProperty checks are known to be unobservable.
+    /// This snapshot is used immediately and never retained across a getter or
+    /// callback. Unknown/native object kinds retain the original per-index path.
+    fn callback_next_present(
+        &mut self,
+        value: &JsValue,
+        start: u32,
+        length: u32,
+    ) -> Result<u32, Fault> {
+        if start >= length {
+            return Ok(length);
+        }
+        let JsValue::Object(mut id) = *value else {
+            return Ok(start);
+        };
+        let mut best = length;
+        let mut remaining = 4096usize;
+        for _ in 0..128 {
+            self.charge(1)?;
+            let object = self.get_object(id)?;
+            match &object.kind {
+                ObjectKind::Ordinary
+                | ObjectKind::Array(_)
+                | ObjectKind::Arguments { .. }
+                | ObjectKind::Function { .. }
+                | ObjectKind::Builtin(_)
+                | ObjectKind::Bound { .. }
+                | ObjectKind::Boxed(_)
+                | ObjectKind::Error
+                | ObjectKind::Date(_)
+                | ObjectKind::RegExp(_)
+                | ObjectKind::NativeIterator(_) => {}
+                _ => return Ok(start),
+            }
+            if let ObjectKind::Boxed(JsValue::String(text)) = &object.kind
+                && (start as usize) < text.len()
+            {
+                return Ok(start);
+            }
+            let count = object.properties.len();
+            let parent = object.prototype;
+            let scanned = count.min(remaining);
+            // Canonical u32 indices have at most ten UTF-16 units. Longer keys
+            // can be dismissed by length without walking/copying their contents.
+            self.charge((scanned as u64).saturating_mul(11))?;
+            for property in self.get_object(id)?.properties.iter().take(scanned) {
+                if let Some(units) = property.key.as_string()
+                    && units.len() <= 10
+                    && let Some(index) = property_index(&property.key)
+                    && index >= start
+                    && index < best
+                {
+                    best = index;
+                    if best == start {
+                        return Ok(start);
+                    }
+                }
+            }
+            if scanned != count {
+                return Ok(start);
+            }
+            remaining -= scanned;
+            let Some(parent) = parent else {
+                return Ok(best);
+            };
+            id = parent;
+        }
+        // An optimization cap is not a language/resource error. Ordinary
+        // HasProperty will retain its existing prototype-depth enforcement.
+        Ok(start)
+    }
+
     fn callback_array_helper(&mut self, method: &str) -> Result<JsValue, JsError> {
         let name = format!("[[Yieldable:{method}]]");
         if let Some(value) = self.cached_helper(&name) {
@@ -709,11 +804,13 @@ impl JsRuntime {
             "callbackThis",
             "converter",
             "validate",
+            "nextPresent",
         ];
         let mut c = Code::new();
-        for (i, p) in params.iter().enumerate() {
+        for (i, p) in params.iter().take(5).enumerate() {
             c.name(i as u16, p);
         }
+        c.name(16, "nextPresent");
         c.constant(5, C::Undefined);
         c.constant(6, C::String(key("length")));
         c.constant(7, C::String(key("number")));
@@ -796,11 +893,14 @@ impl JsRuntime {
             c.emit(I::Return { value: 15 });
         }
         let next = c.at();
-        c.patch(hole, next);
         if let Some(skip) = skip {
             c.patch(skip, next);
         }
         c.binary(12, B::Add, 12, 9);
+        c.emit(I::Jump { target: start });
+        c.patch(hole, c.at());
+        c.binary(12, B::Add, 12, 9);
+        c.call(12, 16, 5, &[0, 12, 10]);
         c.emit(I::Jump { target: start });
         c.patch(end, c.at());
         if map || filter {
@@ -811,7 +911,7 @@ impl JsRuntime {
         } else {
             c.emit(I::Return { value: 5 });
         }
-        self.save_helper(name, params.iter().map(|p| (*p).into()).collect(), c.0, 16)
+        self.save_helper(name, params.iter().map(|p| (*p).into()).collect(), c.0, 17)
     }
 
     fn search_array_helper(&mut self, reverse: bool) -> Result<JsValue, JsError> {

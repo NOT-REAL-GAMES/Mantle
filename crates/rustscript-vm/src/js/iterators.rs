@@ -238,7 +238,7 @@ impl JsRuntime {
         // deliberately bypasses any poisoned inherited Symbol.iterator setter.
         Ok(())
     }
-    fn iterator_intrinsic(&mut self, name: &str) -> Result<JsValue, JsError> {
+    pub(super) fn iterator_intrinsic(&mut self, name: &str) -> Result<JsValue, JsError> {
         let index = match name {
             "[[iterator.object]]" => 0,
             "[[iterator.record]]" => 1,
@@ -328,6 +328,29 @@ impl JsRuntime {
             helper,
             JsValue::Undefined,
             vec![value, validate, record],
+            Some(dst),
+            false,
+            host,
+        )? {
+            InvocationResult::Value(value) => self.put(dst, value)?,
+            InvocationResult::Frame => {}
+        }
+        Ok(())
+    }
+    pub(super) fn iterator_from_method(
+        &mut self,
+        value: JsValue,
+        method: JsValue,
+        dst: u16,
+        host: &mut impl JsHost,
+    ) -> Result<(), Fault> {
+        let helper = self.iterator_from_method_helper()?;
+        let validate = self.iterator_intrinsic("[[iterator.object]]")?;
+        let record = self.iterator_intrinsic("[[iterator.record]]")?;
+        match self.invoke(
+            helper,
+            JsValue::Undefined,
+            vec![value, method, validate, record],
             Some(dst),
             false,
             host,
@@ -695,6 +718,35 @@ impl JsRuntime {
             vec!["value".into(), "validate".into(), "record".into()],
             c.0,
             9,
+        )
+    }
+    fn iterator_from_method_helper(&mut self) -> Result<JsValue, JsError> {
+        let name = "[[GetIteratorFromMethod]]";
+        if let Some(value) = self.cached_helper(name) {
+            return Ok(value);
+        }
+        let mut c = Code(vec![]);
+        c.name(0, "value");
+        c.name(1, "method");
+        c.name(2, "validate");
+        c.name(3, "record");
+        c.constant(4, C::Undefined);
+        c.call(5, 1, 0, &[]);
+        c.call(5, 2, 4, &[5]);
+        c.constant(6, C::String(key("next")));
+        c.get(6, 5, 6);
+        c.call(7, 3, 4, &[5, 6]);
+        c.ret(7);
+        self.save_helper(
+            name.into(),
+            vec![
+                "value".into(),
+                "method".into(),
+                "validate".into(),
+                "record".into(),
+            ],
+            c.0,
+            8,
         )
     }
     fn iterator_step_helper(&mut self) -> Result<JsValue, JsError> {
@@ -1067,6 +1119,11 @@ mod tests {
     fn new_opcodes_validate_registers_record_brand_and_cleanup_state() {
         for instruction in [
             I::GetIterator { dst: 1, value: 0 },
+            I::GetIteratorFromMethod {
+                dst: 0,
+                value: 0,
+                method: 1,
+            },
             I::IteratorStep {
                 dst: 0,
                 iterator: 1,

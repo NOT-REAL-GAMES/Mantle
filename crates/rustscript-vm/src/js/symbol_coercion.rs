@@ -744,6 +744,38 @@ impl JsRuntime {
         value: JsValue,
         enumerable: bool,
     ) -> Result<(), JsError> {
+        // Array length is greater than every own array index. Appending at or
+        // beyond it therefore cannot replace a descriptor; array literals and
+        // spread can define their fresh elements without quadratic Vec scans.
+        // Callers operating on arbitrary guest destinations still validate
+        // extensibility and the length descriptor before reaching this helper.
+        if let ObjectKind::Array(length) = self.get_object(id)?.kind
+            && let Some(index) = property_index(&name)
+            && index >= length
+        {
+            self.charge_bytes(name.owned_bytes() + value_bytes(&value) + 96)?;
+            let object = self.get_object_mut(id)?;
+            // Array allocation creates this nonconfigurable property first;
+            // all subsequent descriptor operations preserve its position.
+            let length_property = object
+                .properties
+                .first_mut()
+                .filter(|property| property.key == key("length"))
+                .ok_or_else(|| JsError::Internal("array length descriptor is misplaced".into()))?;
+            length_property.value = JsValue::Number(f64::from(index + 1));
+            object.kind = ObjectKind::Array(index + 1);
+            object.properties.push(Property {
+                key: name,
+                value,
+                getter: None,
+                setter: None,
+                accessor: false,
+                writable: true,
+                enumerable,
+                configurable: true,
+            });
+            return Ok(());
+        }
         // Redefinition keeps its original OwnPropertyKeys position, including
         // when a later literal data property replaces an earlier accessor.
         self.own_set(id, name.clone(), value)?;
@@ -791,5 +823,94 @@ impl JsRuntime {
                 .and_then(|p| if getter { p.getter } else { p.setter }));
         }
         self.accessor(value, key, getter).map_err(Into::into)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn literal_array_append_preserves_u32_boundary_and_replacement_order() {
+        let mut vm = JsRuntime::new(JsLimits::default());
+        let JsValue::Object(id) = vm.array(Vec::new()).unwrap() else {
+            unreachable!()
+        };
+        vm.literal_data(id, pkey("4294967294"), JsValue::Number(1.0), true)
+            .unwrap();
+        assert!(matches!(
+            vm.get_object(id).unwrap().kind,
+            ObjectKind::Array(u32::MAX)
+        ));
+        assert_eq!(
+            vm.own_descriptor(id, &pkey("length"))
+                .unwrap()
+                .unwrap()
+                .value,
+            JsValue::Number(f64::from(u32::MAX)),
+        );
+        // 2^32-1 is an ordinary property key, not an array index. It must not
+        // wrap the array length or attempt to reserve a length-sized buffer.
+        vm.literal_data(id, pkey("4294967295"), JsValue::Number(2.0), true)
+            .unwrap();
+        let before: Vec<_> = vm
+            .get_object(id)
+            .unwrap()
+            .properties
+            .iter()
+            .map(|property| property.key.clone())
+            .collect();
+        assert_eq!(
+            before,
+            vec![pkey("length"), pkey("4294967294"), pkey("4294967295")]
+        );
+        vm.literal_data(id, pkey("4294967294"), JsValue::Number(42.0), true)
+            .unwrap();
+        let object = vm.get_object(id).unwrap();
+        assert!(matches!(object.kind, ObjectKind::Array(u32::MAX)));
+        assert_eq!(
+            object
+                .properties
+                .iter()
+                .map(|property| property.key.clone())
+                .collect::<Vec<_>>(),
+            before
+        );
+        assert_eq!(
+            object.properties[0].value,
+            JsValue::Number(f64::from(u32::MAX))
+        );
+        assert_eq!(object.properties[1].value, JsValue::Number(42.0));
+        assert_eq!(object.properties[2].value, JsValue::Number(2.0));
+    }
+
+    #[test]
+    fn literal_sparse_array_append_bypasses_inherited_numeric_accessors() {
+        let mut vm = JsRuntime::new(JsLimits::default());
+        let poison = vm.builtin("ThrowTypeError").unwrap();
+        vm.define_accessor(
+            vm.array_prototype,
+            pkey("100"),
+            Some(poison.clone()),
+            Some(poison),
+        )
+        .unwrap();
+        let JsValue::Object(id) = vm
+            .object(ObjectKind::Array(5), Some(vm.array_prototype))
+            .unwrap()
+        else {
+            unreachable!()
+        };
+        vm.literal_data(id, pkey("100"), JsValue::Number(42.0), true)
+            .unwrap();
+        let object = vm.get_object(id).unwrap();
+        assert!(matches!(object.kind, ObjectKind::Array(101)));
+        assert_eq!(object.properties.len(), 2);
+        assert_eq!(object.properties[0].value, JsValue::Number(101.0));
+        let element = &object.properties[1];
+        assert_eq!(element.key, pkey("100"));
+        assert_eq!(element.value, JsValue::Number(42.0));
+        assert!(element.writable && element.enumerable && element.configurable);
+        assert!(!element.accessor && element.getter.is_none() && element.setter.is_none());
     }
 }

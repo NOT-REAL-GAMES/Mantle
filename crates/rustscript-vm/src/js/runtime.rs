@@ -8,6 +8,8 @@ use super::*;
 
 #[path = "annex_b.rs"]
 mod annex_b;
+#[path = "array_from.rs"]
+mod array_from;
 #[path = "array_methods.rs"]
 mod array_methods;
 #[path = "arrays.rs"]
@@ -837,7 +839,15 @@ impl JsRuntime {
                     return Err(error);
                 }
             }
-            if started.elapsed() >= Duration::from_millis(4) {
+            // One sample at the instruction boundary covers both deadlines.
+            // This includes the preceding instruction, GC and job setup, and
+            // prevents another guest instruction after exhaustion. run() also
+            // checks the final boundary when this loop returns or faults.
+            let elapsed = started.elapsed();
+            if self.job_active && self.job_time + elapsed > self.limits.active_time {
+                return Err(JsError::Resource("active execution time exceeded".into()));
+            }
+            if elapsed >= Duration::from_millis(4) {
                 self.stats.yields += 1;
                 return Ok(JsRunResult::Yielded);
             }
@@ -917,9 +927,6 @@ impl JsRuntime {
             frame.pc += 1;
             if let Err(fault) = self.execute(instruction, host) {
                 self.handle_fault(fault)?;
-            }
-            if self.job_time + started.elapsed() > self.limits.active_time {
-                return Err(JsError::Resource("active execution time exceeded".into()));
             }
         }
         self.stats.yields += 1;
@@ -1613,6 +1620,20 @@ impl JsRuntime {
                     self.set_name(environment, name, value)?;
                 } else {
                     let key = pkey(&name);
+                    // The global object is ordinary. Existing writable data
+                    // properties need neither prototype lookup nor descriptor
+                    // cloning, and remain writable when it is nonextensible.
+                    // Keep the original Set/own_set charges before mutation.
+                    let own_data = self.global_data_index(&key)?.filter(|index| {
+                        self.get_object(self.global_object)
+                            .is_ok_and(|object| object.properties[*index].writable)
+                    });
+                    if let Some(index) = own_data {
+                        self.charge(1)?;
+                        self.charge_bytes(key.owned_bytes() + value_bytes(&value) + 96)?;
+                        self.get_object_mut(self.global_object)?.properties[index].value = value;
+                        return Ok(());
+                    }
                     let property = self.descriptor(self.global_object, &key)?;
                     if property.is_none() && strict {
                         return Err(JsException::new(
@@ -2166,6 +2187,9 @@ impl JsRuntime {
             JsInstruction::GetIterator { dst, value } => {
                 self.iterator_get(self.reg(value), dst, host)?;
             }
+            JsInstruction::GetIteratorFromMethod { dst, value, method } => {
+                self.iterator_from_method(self.reg(value), self.reg(method), dst, host)?;
+            }
             JsInstruction::IteratorStep { dst, iterator } => {
                 self.iterator_step(self.reg(iterator), dst, host)?;
             }
@@ -2220,6 +2244,26 @@ impl JsRuntime {
         )?;
         self.delete(&JsValue::Object(self.global_object), &property, host)
     }
+    fn global_data_index(&self, key: &Key) -> Result<Option<usize>, JsError> {
+        let object = self.get_object(self.global_object)?;
+        if !matches!(object.kind, ObjectKind::Ordinary) {
+            return Ok(None);
+        }
+        Ok(object
+            .properties
+            .iter()
+            .position(|property| property.key == *key && !property.accessor))
+    }
+    fn global_data_value(&self, name: &str) -> Result<Option<JsValue>, JsError> {
+        let key = pkey(name);
+        Ok(self.global_data_index(&key)?.map(|index| {
+            self.get_object(self.global_object)
+                .expect("validated global object")
+                .properties[index]
+                .value
+                .clone()
+        }))
+    }
     fn read_name(
         &mut self,
         destination: u16,
@@ -2232,6 +2276,8 @@ impl JsRuntime {
             binding.value.ok_or_else(|| {
                 JsException::new("ReferenceError", format!("{name} is not initialized"))
             })?
+        } else if let Some(value) = self.global_data_value(name)? {
+            value
         } else if let Some(property) = self.descriptor(self.global_object, &pkey(name))? {
             if let Some(getter) = property.getter {
                 // Reserve the maximum typeof result before starting a suspended
@@ -3612,7 +3658,7 @@ impl JsRuntime {
                     "isSealed",
                 ][..],
             ),
-            ("Array", &["isArray"][..]),
+            ("Array", &["isArray", "from"][..]),
             ("String", &["fromCharCode", "fromCodePoint"][..]),
             ("Number", &["isNaN", "isFinite", "isInteger"][..]),
             ("Date", &["now", "UTC", "parse"][..]),
@@ -3661,6 +3707,9 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         self.guard_symbol_builtin(name, &this, &args, host)?;
+        if Self::is_array_from_builtin(name) {
+            return self.call_array_from_builtin(name, this, args, destination, host);
+        }
         if Self::is_iterator_builtin(name) {
             return self.call_iterator_builtin(name, this, args, destination, host);
         }
@@ -5711,6 +5760,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::EndFinally
                 | JsInstruction::PopFinally
                 | JsInstruction::GetIterator { .. }
+                | JsInstruction::GetIteratorFromMethod { .. }
                 | JsInstruction::IteratorStep { .. }
                 | JsInstruction::IteratorValue { .. }
                 | JsInstruction::IteratorClose { .. }
@@ -5897,10 +5947,13 @@ fn now_millis() -> f64 {
         .as_millis() as f64
 }
 fn relative_index(number: f64, length: usize) -> usize {
+    // ToIntegerOrInfinity precedes the negative-relative branch. In particular,
+    // -0.5 becomes -0 and denotes index zero, not the end of the sequence.
+    let number = number.trunc();
     if number.is_nan() {
         0
     } else if number < 0.0 {
-        (length as f64 + number.trunc()).max(0.0) as usize
+        (length as f64 + number).max(0.0) as usize
     } else {
         number.min(length as f64) as usize
     }

@@ -157,10 +157,29 @@ getter errors, following ES2025's generator-backed algorithms. String iteration
 combines surrogate pairs and preserves lone surrogates. Mapped and unmapped
 Arguments objects have their own nonenumerable iterator method, retaining the
 canonical Array values function even after guest replacement or deletion.
-Private records and
-suspended state are traced and charged. Global Iterator and its helpers,
-Array.from, destructuring, spread, async iteration, typed-array iteration and
-the Array unscopables descriptor remain incomplete.
+Private records and suspended state are traced and charged.
+
+The callback methods `map`, `forEach`, `filter`, `every` and `some` skip empty
+ranges on ordinary sparse objects using bounded scans of current own/prototype
+properties. They reconsider candidates after every getter or callback; host
+objects and oversized scans retain observable per-index checks. Scan work is
+charged proportionally. Fresh literal arrays append new indices without repeated
+searches through already-created elements.
+
+`Array.from` supports iterable and array-like inputs, optional mapping, and
+ordinary, bound and class constructors. It captures the iterator method before
+construction, applies ToLength to array-like inputs, defines own data elements,
+and uses strict assignment for the final length. Mapper and element-definition
+failures close unfinished iterators; acquisition, stepping and final-length
+failures retain their distinct cleanup rules. Guest callbacks can yield and
+collect without losing the result or original thrown value. Native constructor
+capability metadata and data definitions on native objects remain explicit
+unsupported paths.
+
+Array literal spread (`[...items]`) consumes the same iterator protocol, in
+source order, with sparse elisions preserved. Global Iterator and its helpers,
+destructuring, call/new/super spread, object spread, async iteration, typed-array
+iteration and the Array unscopables descriptor remain incomplete.
 
 JavaScript strings preserve UTF-16 code units, including lone surrogates. The
 current UTF-8 DOM boundary rejects lone-surrogate keys/text explicitly instead of
@@ -170,6 +189,11 @@ with Object.defineProperty, inherited properties and accessor continuations. Loc
 and catch bindings retain precedence. Native diagnostic helpers inspect bindings
 or global data properties without executing guest accessors; guest accessor
 evaluation stays inside the VM.
+Own global data reads and writable data assignments avoid redundant descriptor
+lookups, while inspecting the current property on each access. Deletion,
+descriptor replacement and inherited accessors therefore need no cached-slot
+invalidation. Relative string/array indices truncate fractions before applying
+negative offsets, so a start of `-0.5` denotes zero.
 
 DOM wrappers preserve node identity, detached nodes, attributes, tree mutation,
 contextual HTML fragments, live collections, styles, events and current layout
@@ -247,7 +271,9 @@ builtins must charge proportionally. Calibration and actual peaks are recorded
 in STATUS.md. The global compatibility profile is 10 million units per job,
 2 seconds of active work per job and 16 MiB retained VM heap, with no URL-specific
 overrides. The runtime's absolute configurable heap ceiling remains 32 MiB.
-The 4 ms condition is checked between VM instructions. Regexes, native DOM
+The active-job and 4 ms conditions share one clock sample between VM instructions,
+with a final active-time check when returning to the host. Yields retain the job
+budget, including its microtasks. Regexes, native DOM
 operations and compilation currently run synchronously within an instruction;
 they can exceed one slice before control returns. Resumable expensive builtins
 are still required for a strict 4 ms maximum. Regex scratch state is separately
@@ -278,7 +304,8 @@ fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
 The supported language is incomplete: class fields/private members/static blocks,
 async/generator functions,
-for-await-of, destructuring (including for-of heads), spread, optional chaining,
+for-await-of, destructuring (including for-of heads), call/new/super and object
+spread, optional chaining,
 and explicit resource-management declarations (`using`/`await using`)
 are explicit compilation errors. Anonymous function name inference and restricted
 function `caller`/`arguments` reflection remain incomplete. Two constructor/super

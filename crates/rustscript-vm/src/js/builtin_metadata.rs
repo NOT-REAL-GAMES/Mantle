@@ -122,6 +122,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Object.isFrozen"
         | "Object.isSealed"
         | "Array.isArray"
+        | "Array.from"
         | "Array.prototype.push"
         | "Array.prototype.unshift"
         | "Array.prototype.join"

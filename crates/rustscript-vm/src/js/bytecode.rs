@@ -355,6 +355,12 @@ pub enum JsInstruction {
         dst: u16,
         value: u16,
     },
+    /// Invoke an already captured iterator method without re-reading @@iterator.
+    GetIteratorFromMethod {
+        dst: u16,
+        value: u16,
+        method: u16,
+    },
     /// IteratorStepValue: true means a current value is available. An abrupt
     /// next/done/value operation marks the record done before propagating.
     IteratorStep {
@@ -483,6 +489,9 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 | JsInstruction::IteratorStep { dst, iterator: src }
                 | JsInstruction::IteratorValue { dst, iterator: src }
                 | JsInstruction::ToString { dst, value: src } => registers.extend([*dst, *src]),
+                JsInstruction::GetIteratorFromMethod { dst, value, method } => {
+                    registers.extend([*dst, *value, *method]);
+                }
                 JsInstruction::DeleteName { dst, .. } => {
                     if function.strict {
                         return Err(fail("identifier deletion in strict code"));

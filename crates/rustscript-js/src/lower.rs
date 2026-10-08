@@ -1647,6 +1647,159 @@ impl Compiler<'_> {
         self.leave_lexicals(f, entered, class.span)?;
         Ok(dst)
     }
+    fn array_expression(&mut self, f: &mut FunctionBuilder, array: &ArrayExpression<'_>) -> R<u16> {
+        let span = array.span;
+        if !array
+            .elements
+            .iter()
+            .any(|item| matches!(item, ArrayExpressionElement::SpreadElement(_)))
+        {
+            // Preserve the compact fixed-literal instruction when no dynamic
+            // accumulation is needed. None denotes a hole, not undefined.
+            let mut items = vec![];
+            for item in &array.elements {
+                if matches!(item, ArrayExpressionElement::Elision(_)) {
+                    items.push(None);
+                } else {
+                    let expression = item
+                        .as_expression()
+                        .ok_or_else(|| self.err(item.span(), "unsupported array element"))?;
+                    items.push(Some(self.expr(f, expression)?));
+                }
+            }
+            let dst = self.reg(f, span)?;
+            self.emit(f, I::Array { dst, items }, span)?;
+            return Ok(dst);
+        }
+
+        // The intrinsic target remains unexposed until the literal completes.
+        // Own data definitions must bypass inherited setters/read-only indices.
+        let dst = self.reg(f, span)?;
+        self.emit(f, I::Array { dst, items: vec![] }, span)?;
+        let index = self.constant(f, C::Number(0.0), span)?;
+        let one = self.constant(f, C::Number(1.0), span)?;
+        let length = self.text(f, "length", span)?;
+        for item in &array.elements {
+            let item_span = item.span();
+            match item {
+                ArrayExpressionElement::Elision(_) => {
+                    self.emit(
+                        f,
+                        I::Binary {
+                            dst: index,
+                            op: B::Add,
+                            left: index,
+                            right: one,
+                        },
+                        item_span,
+                    )?;
+                    // ArrayAccumulation explicitly sets length for elisions.
+                    // This fresh array's own length is writable; invalid lengths
+                    // still throw RangeError in either source strictness mode.
+                    self.emit(
+                        f,
+                        I::SetProperty {
+                            object: dst,
+                            key: length,
+                            value: index,
+                        },
+                        item_span,
+                    )?;
+                }
+                ArrayExpressionElement::SpreadElement(spread) => {
+                    let iterable = self.expr(f, &spread.argument)?;
+                    let iterator = self.reg(f, item_span)?;
+                    self.emit(
+                        f,
+                        I::GetIterator {
+                            dst: iterator,
+                            value: iterable,
+                        },
+                        item_span,
+                    )?;
+                    let start = f.function.code.len();
+                    let available = self.reg(f, item_span)?;
+                    self.emit(
+                        f,
+                        I::IteratorStep {
+                            dst: available,
+                            iterator,
+                        },
+                        item_span,
+                    )?;
+                    let end = self.emit(
+                        f,
+                        I::JumpIfFalse {
+                            condition: available,
+                            target: 0,
+                        },
+                        item_span,
+                    )?;
+                    let value = self.reg(f, item_span)?;
+                    self.emit(
+                        f,
+                        I::IteratorValue {
+                            dst: value,
+                            iterator,
+                        },
+                        item_span,
+                    )?;
+                    self.emit(
+                        f,
+                        I::DefineDataProperty {
+                            object: dst,
+                            key: index,
+                            value,
+                        },
+                        item_span,
+                    )?;
+                    self.emit(
+                        f,
+                        I::Binary {
+                            dst: index,
+                            op: B::Add,
+                            left: index,
+                            right: one,
+                        },
+                        item_span,
+                    )?;
+                    // Spread never installs the for-of body cleanup: errors in
+                    // next/done/value propagate without invoking return.
+                    self.emit(f, I::Jump { target: start }, item_span)?;
+                    Self::patch(f, end, f.function.code.len());
+                }
+                _ => {
+                    let expression = item
+                        .as_expression()
+                        .ok_or_else(|| self.err(item_span, "unsupported array element"))?;
+                    let value = self.expr(f, expression)?;
+                    self.emit(
+                        f,
+                        I::DefineDataProperty {
+                            object: dst,
+                            key: index,
+                            value,
+                        },
+                        item_span,
+                    )?;
+                    self.emit(
+                        f,
+                        I::Binary {
+                            dst: index,
+                            op: B::Add,
+                            left: index,
+                            right: one,
+                        },
+                        item_span,
+                    )?;
+                }
+            }
+        }
+        // No final length assignment: own array-index definitions grow length,
+        // while ordinary keys beyond array indices do not. Keep index numeric.
+        Ok(dst)
+    }
+
     fn expr(&mut self, f: &mut FunctionBuilder, e: &Expression<'_>) -> R<u16> {
         self.depth += 1;
         if self.depth > self.limits.lowering_depth {
@@ -1738,24 +1891,7 @@ impl Compiler<'_> {
                 }
                 result.ok_or_else(|| self.err(span, "empty sequence expression"))
             }
-            Expression::ArrayExpression(v) => {
-                let mut items = vec![];
-                for item in &v.elements {
-                    if matches!(item, ArrayExpressionElement::Elision(_)) {
-                        items.push(None);
-                    } else {
-                        items.push(Some(self.expr(
-                            f,
-                            item.as_expression().ok_or_else(|| {
-                                self.err(item.span(), "array spread is unsupported")
-                            })?,
-                        )?));
-                    }
-                }
-                let dst = self.reg(f, span)?;
-                self.emit(f, I::Array { dst, items }, span)?;
-                Ok(dst)
-            }
+            Expression::ArrayExpression(v) => self.array_expression(f, v),
             Expression::ObjectExpression(v) => {
                 let dst = self.reg(f, span)?;
                 self.emit(f, I::Object { dst }, span)?;
