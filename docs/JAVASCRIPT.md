@@ -215,6 +215,32 @@ establish universal four-millisecond preemption. This increment does not
 complete Number object coercion, BigInt conversion, Number.prototype formatting
 or all other numeric APIs.
 
+Installed generic Array methods use ES2025 `LengthOfArrayLike`/`ToLength`:
+negative and NaN lengths become zero, positive lengths truncate and clamp at
+2^53−1, and indices do not wrap at 2^32. A large logical length is not a dense
+allocation request. Search offsets and small suffix operations can therefore
+access high indices without allocating the preceding range. Actual Array result
+lengths retain their 2^32−1 limit, and growth beyond the safe-integer limit throws
+before the specified mutations. Ordinary sparse callback scans recognize exact
+safe-integer property names, rechecking the live object/prototype chain after
+callbacks; uncertain or host-backed objects retain ordinary observable lookup.
+
+The existing callback/search/sort/reduction helpers and the remaining installed
+mutators, `slice`, `concat`, `join`, `toString`, `includes` and `apply` use resumable
+VM frames for observable coercion and property access. `apply` reads an array-like
+argument list without requesting an iterator. Omitted arguments come from the
+private argument list, independently of indexed Array prototype properties.
+Private temporary lists are traced and admitted as they grow; actual loops,
+output strings and retained values consume the unchanged production budgets.
+Resource termination remains uncatchable. Custom species and concat spreadability
+protocols remain explicitly unsupported, and native final string assembly remains
+an instruction-atomic operation.
+
+Short global identifier lookups convert names into fixed stack storage instead
+of repeatedly allocating property keys. Each read still checks the current own
+descriptor after lexical lookup, with ordinary getter/prototype fallback; no
+cached guest value or descriptor can survive a subsequent mutation.
+
 Component helpers include `Object.entries`, `Object.values`, `Object.assign`,
 `String.padStart`/`padEnd`, and `String.replaceAll`. Guest accessors, coercions and
 replacement callbacks execute through resumable VM frames. Strings retain UTF-16

@@ -170,7 +170,7 @@ impl JsRuntime {
         Err(JsError::Resource("bound constructor depth exceeded".into()).into())
     }
 
-    fn array_from_define(
+    pub(super) fn array_from_define(
         &mut self,
         target: JsValue,
         name: Key,

@@ -12,6 +12,8 @@ mod annex_b;
 mod arguments_list;
 #[path = "array_from.rs"]
 mod array_from;
+#[path = "array_like.rs"]
+mod array_like;
 #[path = "array_methods.rs"]
 mod array_methods;
 #[path = "arrays.rs"]
@@ -476,6 +478,7 @@ pub struct JsRuntime {
     regex_prototype: u64,
     regexp_to_string_join: u64,
     number_parse_intrinsics: [u64; 2],
+    array_like_intrinsic: u64,
     error_prototypes: BTreeMap<String, u64>,
     restricted_thrower: Option<u64>,
     frames: Vec<Frame>,
@@ -543,6 +546,7 @@ impl JsRuntime {
             regex_prototype: 0,
             regexp_to_string_join: 0,
             number_parse_intrinsics: [0; 2],
+            array_like_intrinsic: 0,
             error_prototypes: BTreeMap::new(),
             restricted_thrower: None,
             frames: Vec::new(),
@@ -2328,6 +2332,29 @@ impl JsRuntime {
             .position(|property| property.key == *key && !property.accessor))
     }
     fn global_data_value(&self, name: &str) -> Result<Option<JsValue>, JsError> {
+        // Most identifiers fit in this fixed scratch buffer. Rebuilding an
+        // owned UTF-16 property key on every read otherwise allocates in tight
+        // guest loops. This only avoids temporary storage: the current object
+        // and descriptor are still inspected on every lookup.
+        let mut short_name = [0u16; 64];
+        if name.len() <= short_name.len() {
+            let object = self.get_object(self.global_object)?;
+            if !matches!(object.kind, ObjectKind::Ordinary) {
+                return Ok(None);
+            }
+            // A UTF-8 string contains no more UTF-16 units than bytes.
+            let mut length = 0;
+            for unit in name.encode_utf16() {
+                short_name[length] = unit;
+                length += 1;
+            }
+            let units = &short_name[..length];
+            return Ok(object
+                .properties
+                .iter()
+                .find(|property| !property.accessor && property.key.as_string() == Some(units))
+                .map(|property| property.value.clone()));
+        }
         let key = pkey(name);
         Ok(self.global_data_index(&key)?.map(|index| {
             self.get_object(self.global_object)
@@ -3465,6 +3492,7 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.object_utility_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.regexp_to_string_join))?;
         self.charge_bytes(std::mem::size_of_val(&self.number_parse_intrinsics))?;
+        self.charge_bytes(std::mem::size_of_val(&self.array_like_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.argument_scratch))?;
         self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
         let as_id = |value| {
@@ -3895,12 +3923,10 @@ impl JsRuntime {
                 return self.invoke(this, arg(0), values, destination, false, host);
             }
             "Function.prototype.apply" => {
-                let values = if matches!(arg(1), JsValue::Undefined | JsValue::Null) {
-                    Vec::new()
-                } else {
-                    self.array_values(&arg(1), host)?
-                };
-                return self.invoke(this, arg(0), values, destination, false, host);
+                return self.call_array_like(name, this, args, destination, host);
+            }
+            "[[arrayLike]]" => {
+                return self.call_array_like_intrinsic(args, destination, host);
             }
             "Function.prototype.bind" => {
                 if self.type_of(&this) != "function" {
@@ -4448,7 +4474,7 @@ impl JsRuntime {
             }
             _ if name.starts_with("Math.") => self.math(name, &args)?,
             _ if name.starts_with("Array.prototype.") => {
-                return self.array_builtin(name, this, args, host);
+                return self.call_array_like(name, this, args, destination, host);
             }
             "String.prototype.replace" if self.type_of(&arg(1)) == "function" => {
                 return self.replace_callback(this, args, destination, host);
@@ -4724,31 +4750,40 @@ impl JsRuntime {
         }
         Ok(())
     }
-    fn array_length(&mut self, value: &JsValue, host: &mut impl JsHost) -> Result<usize, Fault> {
+    fn array_length(&mut self, value: &JsValue, host: &mut impl JsHost) -> Result<u64, Fault> {
         let length = self.get(value, &pkey("length"), host)?;
-        let length = self.number_value(&length)?;
-        if !length.is_finite() || length < 0.0 {
-            return Ok(0);
-        }
-        if length > self.limits.heap_bytes as f64 / 8.0 {
-            return Err(JsError::Resource(
-                "array-like length exceeds bounded iteration capacity".into(),
-            )
-            .into());
-        }
-        Ok(length as usize)
+        Ok(array_like::to_length(self.number_value(&length)?))
     }
     fn array_values(
         &mut self,
         value: &JsValue,
         host: &mut impl JsHost,
     ) -> Result<Vec<JsValue>, Fault> {
-        let length = self.array_length(value, host)?;
-        self.charge(length as u64)?;
-        self.charge_bytes(length * std::mem::size_of::<JsValue>())?;
-        (0..length)
-            .map(|i| self.get(value, &pkey(&i.to_string()), host))
-            .collect()
+        let logical_length = self.array_length(value, host)?;
+        let length = usize::try_from(logical_length)
+            .map_err(|_| JsError::Resource("array value storage size exhausted".into()))?;
+        let bytes = length
+            .checked_mul(std::mem::size_of::<JsValue>())
+            .ok_or_else(|| JsError::Resource("array value storage size exhausted".into()))?;
+        self.charge(logical_length)?;
+        self.charge_bytes(bytes)?;
+        let mut values = Vec::new();
+        values
+            .try_reserve_exact(length)
+            .map_err(|_| JsError::Resource("array value storage allocation failed".into()))?;
+        if values.capacity() > length {
+            self.charge_bytes(
+                (values.capacity() - length)
+                    .checked_mul(std::mem::size_of::<JsValue>())
+                    .ok_or_else(|| {
+                        JsError::Resource("array value storage size exhausted".into())
+                    })?,
+            )?;
+        }
+        for index in 0..length {
+            values.push(self.get(value, &pkey(&index.to_string()), host)?);
+        }
+        Ok(values)
     }
     fn math(&mut self, name: &str, args: &[JsValue]) -> ResultValue {
         let a = if matches!(name, "Math.random" | "Math.min" | "Math.max") {
@@ -4821,265 +4856,6 @@ impl JsRuntime {
             _ => return Err(JsException::type_error("unknown math function").into()),
         };
         Ok(JsValue::Number(value))
-    }
-    fn array_builtin(
-        &mut self,
-        name: &str,
-        this: JsValue,
-        args: Vec<JsValue>,
-        host: &mut impl JsHost,
-    ) -> Result<InvocationResult, Fault> {
-        if matches!(this, JsValue::Null | JsValue::Undefined) {
-            return Err(JsException::type_error("array method receiver is null").into());
-        }
-        let length = self.array_length(&this, host)?;
-        let arg = |i: usize| args.get(i).cloned().unwrap_or(JsValue::Undefined);
-        let value = match name {
-            "Array.prototype.push" => {
-                for (index, value) in args.iter().enumerate() {
-                    self.array_put(
-                        &this,
-                        key(&(length + index).to_string()),
-                        value.clone(),
-                        host,
-                    )?
-                }
-                self.array_put(
-                    &this,
-                    key("length"),
-                    JsValue::Number((length + args.len()) as f64),
-                    host,
-                )?;
-                JsValue::Number((length + args.len()) as f64)
-            }
-            "Array.prototype.pop" => {
-                if length == 0 {
-                    self.array_put(&this, key("length"), JsValue::Number(0.0), host)?;
-                    JsValue::Undefined
-                } else {
-                    let property = pkey(&(length - 1).to_string());
-                    let value = self.get(&this, &property, host)?;
-                    self.array_delete(&this, &property, host)?;
-                    self.array_put(
-                        &this,
-                        key("length"),
-                        JsValue::Number((length - 1) as f64),
-                        host,
-                    )?;
-                    value
-                }
-            }
-            "Array.prototype.shift" => {
-                let value = if length == 0 {
-                    JsValue::Undefined
-                } else {
-                    self.get(&this, &pkey("0"), host)?
-                };
-                for index in 1..length {
-                    let source = pkey(&index.to_string());
-                    let target = pkey(&(index - 1).to_string());
-                    if self.has(&this, &source, host)? {
-                        let value = self.get(&this, &source, host)?;
-                        self.array_put(&this, target, value, host)?
-                    } else {
-                        self.array_delete(&this, &target, host)?;
-                    }
-                }
-                if length > 0 {
-                    self.array_delete(&this, &pkey(&(length - 1).to_string()), host)?;
-                }
-                self.array_put(
-                    &this,
-                    key("length"),
-                    JsValue::Number(length.saturating_sub(1) as f64),
-                    host,
-                )?;
-                value
-            }
-            "Array.prototype.unshift" => {
-                for index in (0..length).rev() {
-                    let source = pkey(&index.to_string());
-                    let target = pkey(&(index + args.len()).to_string());
-                    if self.has(&this, &source, host)? {
-                        let value = self.get(&this, &source, host)?;
-                        self.array_put(&this, target, value, host)?
-                    } else {
-                        self.array_delete(&this, &target, host)?;
-                    }
-                }
-                for (index, value) in args.iter().enumerate() {
-                    self.array_put(&this, key(&index.to_string()), value.clone(), host)?
-                }
-                self.array_put(
-                    &this,
-                    key("length"),
-                    JsValue::Number((length + args.len()) as f64),
-                    host,
-                )?;
-                JsValue::Number((length + args.len()) as f64)
-            }
-            "Array.prototype.join" | "Array.prototype.toString" => {
-                let separator =
-                    if name.ends_with("toString") || matches!(arg(0), JsValue::Undefined) {
-                        key(",")
-                    } else {
-                        self.coerce_string_key(&arg(0))?
-                    };
-                let mut text = Vec::new();
-                for i in 0..length {
-                    if i > 0 {
-                        text.extend(&separator)
-                    }
-                    let value = self.get(&this, &pkey(&i.to_string()), host)?;
-                    if !matches!(value, JsValue::Null | JsValue::Undefined) {
-                        text.extend(self.coerce_string_key(&value)?)
-                    }
-                    self.charge_bytes(text.len() * 2 / length.max(1) + separator.len() * 2)?;
-                }
-                JsValue::utf16(text)
-            }
-            "Array.prototype.slice" => {
-                let start = relative_index(self.number_value(&arg(0))?, length);
-                let end = if matches!(arg(1), JsValue::Undefined) {
-                    length
-                } else {
-                    relative_index(self.number_value(&arg(1))?, length)
-                };
-                self.guard_array_species(&this, host)?;
-                let mut items = Vec::new();
-                for i in start..end.max(start) {
-                    let k = pkey(&i.to_string());
-                    items.push(if self.has(&this, &k, host)? {
-                        Some(self.get(&this, &k, host)?)
-                    } else {
-                        None
-                    })
-                }
-                self.array(items)?
-            }
-            "Array.prototype.concat" => {
-                let mut items = Vec::new();
-                for value in std::iter::once(this.clone()).chain(args) {
-                    self.guard_concat_spreadability(&value, host)?;
-                    let array = if let JsValue::Object(id) = value {
-                        matches!(self.get_object(id)?.kind, ObjectKind::Array(_))
-                    } else {
-                        false
-                    };
-                    if array {
-                        let len = self.array_length(&value, host)?;
-                        for i in 0..len {
-                            let k = pkey(&i.to_string());
-                            items.push(if self.has(&value, &k, host)? {
-                                Some(self.get(&value, &k, host)?)
-                            } else {
-                                None
-                            })
-                        }
-                    } else {
-                        items.push(Some(value));
-                    }
-                }
-                self.array(items)?
-            }
-            "Array.prototype.includes" => {
-                let from = if matches!(arg(1), JsValue::Undefined) {
-                    0
-                } else {
-                    relative_index(self.number_value(&arg(1))?, length)
-                };
-                let mut found = false;
-                for index in from..length {
-                    let value = self.get(&this, &pkey(&index.to_string()), host)?;
-                    if strict_equal(&value, &arg(0))
-                        || matches!((&value,arg(0)),(JsValue::Number(a),JsValue::Number(b))if a.is_nan()&&b.is_nan())
-                    {
-                        found = true;
-                        break;
-                    }
-                }
-                JsValue::Boolean(found)
-            }
-            "Array.prototype.reverse" => {
-                for left in 0..length / 2 {
-                    let right = length - left - 1;
-                    let lk = pkey(&left.to_string());
-                    let rk = pkey(&right.to_string());
-                    let lv = if self.has(&this, &lk, host)? {
-                        Some(self.get(&this, &lk, host)?)
-                    } else {
-                        None
-                    };
-                    let rv = if self.has(&this, &rk, host)? {
-                        Some(self.get(&this, &rk, host)?)
-                    } else {
-                        None
-                    };
-                    if let Some(v) = rv {
-                        self.array_put(&this, lk.clone(), v, host)?
-                    } else {
-                        self.array_delete(&this, &lk, host)?;
-                    }
-                    if let Some(v) = lv {
-                        self.array_put(&this, rk.clone(), v, host)?
-                    } else {
-                        self.array_delete(&this, &rk, host)?;
-                    }
-                }
-                this
-            }
-            "Array.prototype.splice" => {
-                let start = relative_index(self.number_value(&arg(0))?, length);
-                let delete = if args.len() == 1 {
-                    length - start
-                } else {
-                    self.number_value(&arg(1))?
-                        .max(0.0)
-                        .min((length - start) as f64) as usize
-                };
-                let added = args.len().saturating_sub(2);
-                self.guard_array_species(&this, host)?;
-                let mut old = Vec::new();
-                for i in 0..length {
-                    let k = pkey(&i.to_string());
-                    old.push(if self.has(&this, &k, host)? {
-                        Some(self.get(&this, &k, host)?)
-                    } else {
-                        None
-                    })
-                }
-                let removed = self.array(old[start..start + delete].to_vec())?;
-                let new = old[..start]
-                    .iter()
-                    .cloned()
-                    .chain(args.into_iter().skip(2).map(Some))
-                    .chain(old[start + delete..].iter().cloned())
-                    .collect::<Vec<_>>();
-                for (i, value) in new.into_iter().enumerate() {
-                    if let Some(value) = value {
-                        self.array_put(&this, key(&i.to_string()), value, host)?
-                    } else {
-                        self.array_delete(&this, &pkey(&i.to_string()), host)?;
-                    }
-                }
-                for i in length - delete + added..length {
-                    self.array_delete(&this, &pkey(&i.to_string()), host)?;
-                }
-                self.array_put(
-                    &this,
-                    key("length"),
-                    JsValue::Number((length - delete + added) as f64),
-                    host,
-                )?;
-                removed
-            }
-            _ => {
-                return Err(
-                    JsException::type_error(format!("unsupported array builtin {name}")).into(),
-                );
-            }
-        };
-        Ok(InvocationResult::Value(value))
     }
     /// Linear UTF-16 substring search. Reverse search records the last match
     /// whose starting offset is at most position; overlaps remain eligible.
@@ -5598,6 +5374,9 @@ impl JsRuntime {
         if self.regexp_to_string_join != 0 {
             pending.push(self.regexp_to_string_join);
         }
+        if self.array_like_intrinsic != 0 {
+            pending.push(self.array_like_intrinsic);
+        }
         pending.extend(
             self.number_parse_intrinsics
                 .iter()
@@ -5614,6 +5393,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.object_utility_intrinsics)
             + std::mem::size_of_val(&self.regexp_to_string_join)
             + std::mem::size_of_val(&self.number_parse_intrinsics)
+            + std::mem::size_of_val(&self.array_like_intrinsic)
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();

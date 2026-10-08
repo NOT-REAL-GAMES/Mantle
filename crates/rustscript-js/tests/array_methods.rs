@@ -50,12 +50,12 @@ fn reduction_resource_failure_is_uncatchable() {
     assert_eq!(vm.get_global("caught"), JsValue::Boolean(false));
 }
 #[test]
-fn es5_reduce_to_uint32_wraps_before_validation() {
+fn reduce_does_not_wrap_positive_length_at_the_uint32_boundary() {
     let mut vm = runtime(
-        "var result=Array.prototype.reduce.call({0:42,length:4294967297},function(a,b){return a+b;},0);",
+        "var marker={},calls=0,result=false,o={0:42,get 1(){throw marker;},length:4294967297};try{Array.prototype.reduce.call(o,function(a,b){calls++;return a+b;},0);}catch(e){result=e===marker && calls===1;}",
     );
     finish(&mut vm);
-    assert_eq!(vm.get_global("result"), JsValue::Number(42.0));
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
 }
 
 #[test]
@@ -132,9 +132,9 @@ fn callback_methods_snapshot_length_and_use_guest_getters() {
     }
 }
 #[test]
-fn callback_methods_apply_es5_uint32_length_and_preserve_holes() {
+fn callback_methods_use_modern_logical_length_with_actual_array_length_limits() {
     let mut vm = runtime(
-        "var o={0:42,length:4294967297};var a=Array.prototype.map.call(o,function(x){return x+1;});var b=Array.prototype.filter.call(o,function(){return true;});var result=a.length===1 && a[0]===43 && b.length===1 && b[0]===42 && Array.prototype.indexOf.call(o,42)===0 && Array.prototype.lastIndexOf.call(o,42)===0;",
+        "var o={0:42,4294967296:84,length:4294967297},rejected=false,calls=0;try{Array.prototype.map.call(o,function(x){calls++;return x+1;});}catch(e){rejected=e instanceof RangeError;}var b=Array.prototype.filter.call(o,function(){return true;});var result=rejected && calls===0 && b.length===2 && b[0]===42 && b[1]===84 && Array.prototype.indexOf.call(o,42)===0 && Array.prototype.lastIndexOf.call(o,84)===4294967296;",
     );
     finish(&mut vm);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));

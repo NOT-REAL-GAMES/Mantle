@@ -61,12 +61,8 @@ impl JsRuntime {
                 }
             }
             "RegExp" => self.guard_is_regexp_hook(first, name, host)?,
-            "Array.prototype.concat" => {
-                if matches!(this, JsValue::Null | JsValue::Undefined) {
-                    return Ok(());
-                }
-                self.guard_array_species(this, host)?;
-            }
+            // Concat handles ArraySpeciesCreate after ToObject in its resumable
+            // helper, before consulting each item's spreadability.
             // map/filter/slice/splice must use guard_array_species at their
             // actual creation checkpoint. Entry inspection would precede length
             // and callback/index validation and could replace an earlier throw.

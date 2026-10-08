@@ -249,8 +249,8 @@ impl JsRuntime {
                     )
                     .into());
                 };
-                if !(0.0..=f64::from(u32::MAX)).contains(&start)
-                    || !(0.0..=f64::from(u32::MAX)).contains(&length)
+                if !(0.0..=number_builtins::MAX_SAFE_INTEGER).contains(&start)
+                    || !(0.0..=number_builtins::MAX_SAFE_INTEGER).contains(&length)
                     || start.fract() != 0.0
                     || length.fract() != 0.0
                 {
@@ -258,11 +258,9 @@ impl JsRuntime {
                         JsError::Verification("sparse array cursor is invalid".into()).into(),
                     );
                 }
-                JsValue::Number(f64::from(self.callback_next_present(
-                    &arg(0),
-                    start as u32,
-                    length as u32,
-                )?))
+                JsValue::Number(
+                    self.callback_next_present(&arg(0), start as u64, length as u64)? as f64,
+                )
             }
             "[[array.searchFrom]]" => {
                 let JsValue::Number(length) = arg(0) else {
@@ -289,24 +287,18 @@ impl JsRuntime {
             }
             "[[array.reduceLength]]" | "[[array.sortLength]]" | "[[array.searchLength]]" => {
                 // The helper has already performed ToPrimitive with number hint.
-                // ES5 specifies ToUint32, rather than modern ToLength.
-                let length = to_i32(self.number_value(&arg(0))?) as u32;
+                // Logical length is independent of storage capacity (ES2025 ToLength).
+                let length = array_like::to_length(self.number_value(&arg(0))?);
                 if name != "[[array.searchLength]]"
                     && self.type_of(&arg(1)) != "function"
                     && !(name == "[[array.sortLength]]" && matches!(arg(1), JsValue::Undefined))
                 {
                     return Err(JsException::type_error("array callback is not callable").into());
                 }
-                if u64::from(length) > self.limits.heap_bytes as u64 / 8 {
-                    return Err(JsError::Resource(
-                        "array-like length exceeds bounded iteration capacity".into(),
-                    )
-                    .into());
-                }
                 if name == "[[array.reduceLength]]" && args.len() > 2 {
                     self.guard_array_species(&arg(2), host)?;
                 }
-                JsValue::Number(f64::from(length))
+                JsValue::Number(length as f64)
             }
             "[[array.emptyReduce]]" => {
                 return Err(
@@ -727,9 +719,9 @@ impl JsRuntime {
     fn callback_next_present(
         &mut self,
         value: &JsValue,
-        start: u32,
-        length: u32,
-    ) -> Result<u32, Fault> {
+        start: u64,
+        length: u64,
+    ) -> Result<u64, Fault> {
         if start >= length {
             return Ok(length);
         }
@@ -756,20 +748,35 @@ impl JsRuntime {
                 _ => return Ok(start),
             }
             if let ObjectKind::Boxed(JsValue::String(text)) = &object.kind
-                && (start as usize) < text.len()
+                && start < text.len() as u64
             {
                 return Ok(start);
             }
             let count = object.properties.len();
             let parent = object.prototype;
             let scanned = count.min(remaining);
-            // Canonical u32 indices have at most ten UTF-16 units. Longer keys
-            // can be dismissed by length without walking/copying their contents.
-            self.charge((scanned as u64).saturating_mul(11))?;
+            // Canonical safe-integer keys have at most sixteen UTF-16 units.
+            // Longer keys cannot be a visited index and need no content scan.
+            let work = self
+                .get_object(id)?
+                .properties
+                .iter()
+                .take(scanned)
+                .map(|property| {
+                    2 + property.key.as_string().map_or(0, |units| {
+                        if units.len() <= 16 {
+                            units.len() as u64
+                        } else {
+                            0
+                        }
+                    })
+                })
+                .sum::<u64>();
+            self.charge(work)?;
             for property in self.get_object(id)?.properties.iter().take(scanned) {
                 if let Some(units) = property.key.as_string()
-                    && units.len() <= 10
-                    && let Some(index) = property_index(&property.key)
+                    && units.len() <= 16
+                    && let Some(index) = array_like::safe_index(units)
                     && index >= start
                     && index < best
                 {

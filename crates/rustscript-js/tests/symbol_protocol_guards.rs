@@ -215,10 +215,24 @@ fn primitive_brand_methods_do_not_invoke_custom_conversion_hooks() {
 }
 
 #[test]
+fn nested_array_yielding_conversion_invokes_symbol_hook_once() {
+    // ES2025 parseInt ToString -> Array.toString -> join -> element ToString.
+    // The resumable join now invokes the actual hook instead of a sync guard.
+    let vm = run(r#"var inner=[1],calls=0,hint='',receiver=false;
+        inner[Symbol.toPrimitive]=function(value){
+            calls++;hint=value;receiver=this===inner;return '42';
+        };
+        var result=parseInt([inner])===42 && calls===1 && hint==='string' && receiver;"#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 0);
+}
+
+#[test]
 fn nested_array_sync_conversion_does_not_ignore_symbol_hooks() {
     let vm = run(r#"var inner=[1],called=false,result=false;
         inner[Symbol.toPrimitive]=function(){called=true;return '42';};
-        try{parseInt([inner]);}catch(e){result=e.name==='UnsupportedError' && !called;}"#);
+        try{String.prototype.trim.call([inner]);}
+        catch(e){result=e.name==='UnsupportedError' && !called;}"#);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
     assert_eq!(vm.unsupported_operations(), 1);
 }

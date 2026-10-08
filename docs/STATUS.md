@@ -3,6 +3,133 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Large logical array-like lengths and resumable Array operations
+
+Generic Array operations now use ES2025 `ToLength`: truncate and clamp logical
+length to `0..2^53−1`, with positive infinity clamped to the maximum. Logical
+length is no longer rejected solely because it exceeds the heap budget or wraps
+at `2^32`. Searches and callbacks keep exact safe-integer indices. Actual Arrays
+retain their separate `2^32−1` length limit; an oversized `map` result throws
+before callbacks, while a sparse `filter` can inspect high indices without
+allocating the input's logical length. Execution and allocation budgets remain
+enforced on the work and storage actually required.
+
+Eleven Array methods—`push`, `pop`, `shift`, `unshift`, `join`, `toString`, `slice`,
+`concat`, `includes`, `reverse`, and `splice`—now execute observable steps through
+verified helper frames. Length getters, number/string conversions, indexed reads,
+setters and deletes can yield and reenter normally. Existing search, reduce, sort
+and callback helpers share the modern length normalization. Sparse callback scans
+recognize canonical safe-integer keys and recheck live properties/prototypes after
+callbacks; uncertain or host-backed objects retain ordinary observable lookup.
+
+`Function.prototype.apply` builds a bounded private argument List through ordered
+array-like reads, without consulting the iterator protocol. `join` retains UTF-16
+pieces in private storage and admits both temporary and retained output storage,
+including the Vec-to-Arc overlap. Lists are rooted across callbacks and released
+on completion or abrupt exits. Omitted arguments become `undefined` directly;
+inherited numeric getters cannot intercept the helpers' omitted argument reads.
+Final string assembly remains atomic, so this does not establish universal
+four-millisecond preemption. The existing 10-million-unit/2-second job profile,
+16 MiB heap profile, six-second cooperative case deadline and authored Rustscript
+behavior remain unchanged.
+
+Short global identifier reads now use fixed stack storage instead of allocating
+a temporary UTF-16 property key each time. Every read still checks the current
+global object and descriptor, with ordinary accessor/prototype fallback after
+lexical lookup. Long names retain the previous path. No guest value is cached.
+
+Earlier preflight and verification attempts remain preserved. Review caught an
+omitted-argument lookup observing poisoned Array prototype indices and insufficient
+admission for temporary/retained join output overlap; both were fixed before final
+verification. The first portable attempt then stopped on an obsolete expectation
+that nested `parseInt([inner])` conversion was unsupported. The new resumable path
+correctly invokes `inner[Symbol.toPrimitive]` with a string hint. Tests now check
+that behavior while retaining the synchronous `trim` rejection, with six added
+Node cases for ordering, exceptions and reentry. The entire first attempt,
+original test, sources, binaries and focused reports are archived; no upstream
+test sources or resource limits changed.
+
+Portable checks pass **1,049 Rust tests and 1,928 Node checks**, formatting,
+workspace/target Clippy, the WASM build and standalone native probe. Two existing
+ignored Rust checks remain excluded; Node has zero skips. New coverage includes
+11 VM tests, 26 frontend array-like tests, the split coercion test, and **172 Node
+differentials**, all also passing on both Node 18.16.1 and Node 24.19.0. Two existing
+Array expectations were explicitly updated from ES5 wrapping to ES2025 lengths.
+These checks do not establish the separate page-WASM gate.
+
+The frozen selection contains all **2,497 unchanged sources / 4,958 variants**
+in the complete directories for the 21 installed Array prototype methods and
+`Function.prototype.apply`, without prerequisite/outcome exclusions. Both Release
+CLI and native runs produce **4,575 pass / 60 fail / 323 unsupported / 0 resource**,
+against **4,323 / 182 / 385 / 68** at `a82f94b`. All 4,323 previous passes remain:
+**122 fail-to-pass, 62 unsupported-to-pass and 68 resource-to-pass**. Native and CLI
+categories and reasons match for every selected variant. Exact ordered identities,
+source hashes, metadata, harness plans, build provenance and verdict conservation
+are independently audited.
+
+The full **macOS Release, offscreen GPU** run completes **80,410/80,410**:
+**34,336 pass / 8,064 fail / 37,872 unsupported / 72 harness / 66 resource**, with
+zero timeout, internal, verification and protocol outcomes. It retains **34,083
+of 34,085 previous passes** and gains 253, for **251 net additional passes**. All
+252 focused gains survive native; a further URI resource case passes. There are
+no new semantic fail outcomes. Nine native suite assertions pass, including
+progress, filtering, pagination and GPU capture; the completed GPU image was
+also inspected. Active test work totals **177,148,097 microseconds**, peak VM heap
+**4,427,681 bytes**, peak source buffers **2,771,357 bytes**, retained UI diagnostics
+**11,894,994 bytes**, and the complete report **89,833,596 bytes**. Source buffers
+return to zero. These counts are distinct from total process footprint.
+
+**Native URI timing remains a blocker.** Two previously passing strict variants
+hit the unchanged active-time ceiling, with their raw outcomes retained:
+
+| Variant | Previous completed instructions / max job microseconds | Current instructions / max job microseconds |
+| --- | ---: | ---: |
+| decodeURI `S15.1.3.1_A1.11_T2.js#strict` | 2,883,019 / 1,019,335 | 2,610,174 / 2,000,002 |
+| decodeURIComponent `S15.1.3.2_A1.11_T1.js#strict` | 2,883,019 / 1,108,767 | 2,596,403 / 2,000,002 |
+
+The previously limited decodeURIComponent A2.4_T1 strict variant now completes
+4,669,436 instructions at 1,486,126 maximum job microseconds. A2.5_T1 in both modes
+remains a resource failure, changing from active-time to fuel exhaustion; those
+are not gains. A sampled repeat of the unchanged baseline binary also changed
+which URI variants hit the deadline; sampling perturbs timing and is not acceptance
+evidence. Stack samples identified allocation beneath global-name lookup, but a
+scheduler, App Nap or thermal cause is not established. Five sequential CLI runs
+per variant before/after this entire checkpoint complete all four selected URI
+variants with identical instructions/fuel. Median wall times change from
+364.213/356.583/600.743/587.076 ms to 335.068/335.361/546.428/534.988 ms. These
+noninterleaved CLI diagnostics do not isolate the lookup change or prove a native
+application speedup; they do not resolve the two native regressions.
+
+All five Apple builds pass serially with one compiler job and existing caches.
+Each macOS configuration passes **194 fixture assertions plus native button
+dispatch** and **15 live HTML5test checks**, retaining the **15/588** score.
+Debug/Release HTML5test maximum job active times are **1,893,159 / 256,542
+microseconds**, with 225 collections each. Four nonfatal AppIntents metadata
+warnings remain. The connected iPhone still requires its passcode for launch.
+The final Release bundle **installed successfully without launch**; current
+physical Debug/Release runtime, full-device corpus and manual-touch checks remain
+pending. No simulator was started.
+
+Logical installed sizes, including Test262, are **18.2921 MiB CLI / 21.0077 MiB
+macOS Xcode / 20.8804 MiB iOS**, below 64 MiB. All eight existing offscreen targets
+pass. Ten starts measure **207.817 ms median** to first GPU submission, ranging
+from **200.275 to 1,179.219 ms**; the median target passes despite that first-start
+outlier. Blank/demo physical footprints are **35.5322 / 39.2197 MiB**; valid
+30-second idle samples use **0.07454% / 0.08448%** of one CPU core. VM frame calls
+stay at **1 / 3**, and GPU submissions at **2 / 3** during idle. Owned GPU textures
+are **12,443,201 / 13,491,777 bytes**, with buffers **832 / 66,112 bytes**. Offscreen
+submission measurements do not establish visible presentation or iPhone speed.
+
+Custom Array species and concat spreadability remain explicitly unsupported.
+The 60 focused failures still require Proxy (44 variants), Uint8Array (four),
+correct null-constructor/species behavior (ten), or guest-function length
+descriptors (two). Huge ranges requiring actual iteration or materialization
+can still exhaust the unchanged limits. ES2025 parity, native URI headroom,
+page-WASM, physical-device validation and worldwide iOS distribution remain
+separate unfinished gates. Evidence and the replay-verified source patch are in
+`artifacts/test262-es2025/array-like-lengths/`, including `source.patch` and
+`source-reproduction.json`; existing Xcode edits remain intact and excluded.
+
 ## Number statics, numeric parsing and execution-clock overhead
 
 The VM implements immutable `Number.EPSILON`, `MAX_SAFE_INTEGER` and

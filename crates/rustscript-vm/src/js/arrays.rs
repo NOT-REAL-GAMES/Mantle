@@ -116,27 +116,4 @@ impl JsRuntime {
         property.value = JsValue::Number(f64::from(self.array_length_number(value)?));
         self.array_apply_length(id, property, throw)
     }
-
-    pub(super) fn array_put(
-        &mut self,
-        object: &JsValue,
-        name: impl Into<Key>,
-        value: JsValue,
-        host: &mut impl JsHost,
-    ) -> Result<(), Fault> {
-        // ES5 array mutators use [[Put]] with Throw=true regardless of the caller.
-        self.set_with_throw(object, name, value, host, true)
-    }
-
-    pub(super) fn array_delete(
-        &mut self,
-        object: &JsValue,
-        name: &Key,
-        host: &mut impl JsHost,
-    ) -> Result<(), Fault> {
-        if !self.delete(object, name, host)? {
-            return Err(JsException::type_error("array property is not configurable").into());
-        }
-        Ok(())
-    }
 }
