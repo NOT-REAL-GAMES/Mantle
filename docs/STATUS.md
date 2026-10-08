@@ -3,6 +3,146 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## RegExp prototype accessors and generic presentation
+
+The VM now gives fresh RegExp instances only their own `lastIndex` property.
+The ordinary prototype supplies ten configurable, nonenumerable accessors:
+`source`, `flags`, and the eight flag properties. Slot getters check the receiver
+brand and retain the exact intrinsic-prototype exceptions. Generic `flags` reads
+all eight public properties in edition-16 order; generic `toString` gets and
+converts `source` before getting and converting `flags`. Both can suspend through
+guest getters/coercion, preserve exceptions and retain their live values across
+collection. Source presentation escapes delimiters and line terminators while
+preserving UTF-16 units and the admitted matcher's behavior.
+
+Annex B `compile` replaces matcher slots before the strict `lastIndex` reset,
+including when that reset throws, and preserves ordinary public-property shadows.
+Flag getters borrow matcher state instead of cloning it. Presentation buffers
+admit overlapping output storage and charge source scans/output; the private
+formatter is traced and accounted. No execution limits, collection thresholds or
+matcher admission limits changed. Instruction-atomic native work and the existing
+limits of universal preallocation/preemption remain documented.
+
+The bounded CLI `--paths-file` option selects exact audited primary sources,
+retaining corpus order, original variants, metadata and harnesses. Unknown,
+duplicate, noncanonical and out-of-scope paths fail before other filters. The
+optional JSON file is bounded to 1 MiB/4,096 paths; default report selection fields
+remain unchanged. This permits reproducible noncontiguous selections without
+excluding tests based on their outcomes or missing prerequisites.
+
+Portable checks pass **970 Rust tests and 1,495 Node checks**, formatting,
+workspace/target Clippy, the WASM build and standalone native probe. Two existing
+ignored Rust checks remain excluded; Node has zero skips. Added coverage includes
+seven VM tests, 19 frontend tests, 150 RegExp behavior cases, one explicitly
+labelled known-limitation guard, and four runner tests. A passing limitation guard
+does not establish conformance, and the standalone probe does not prove page-WASM.
+
+Both Node 18.16.1 and Node 24.19.0 run the same 150 guest programs: 130 differential
+assertions and 20 predeclared edition-16 assertions with recorded reference
+observations. Node 18 lacks the modern observations; Node 24 agrees on 16 of 20.
+Its four differences read `sticky` before `unicodeSets`; frozen section 22.2.6.4
+steps 16 and 18 require the reverse. The selected upstream order test observes
+only seven getters, so local side-effect checks cover that distinction. The
+normative expectations were not changed to match either reference.
+
+Initial failed local fixtures and reference evidence remain preserved: one guest
+had a missing brace, one used the still-unsupported intrinsic-subclass declaration,
+and one VM test exceeded the existing 128-term matcher bound before its intended
+buffer assertion. The corrected property test uses ordinary prototype mutation;
+the exact original subclass guest remains a separate runtime-TypeError limitation
+guard. The resource test now uses 64 admitted terms with the same admission/fuel
+assertions. A preliminary run with a stale Release driver was stopped and archived,
+and contributes no final acceptance evidence. No upstream sources were edited.
+
+The immutable **295-source/590-variant** selection completes **404 pass / 12 fail /
+174 unsupported**, versus **260 / 174 / 156** before this checkpoint. All 260 prior
+passes remain; **144 failures become passes** and **18 reach the missing cross-realm
+capability** after previously failing at the getter lookup. The 12 unchanged
+failures concern repeated-capture reset (two), skipped nonglobal/nonsticky
+`lastIndex` coercion (four), nonwritable `lastIndex` reset (four), and an initial
+missing `Number.MAX_SAFE_INTEGER` prerequisite (two). Original ordered identities,
+source hashes, byte counts, complete metadata and raw verdicts were independently
+checked. No focused resource, timeout, internal, verification or protocol outcomes
+occurred. The constructor/realm prerequisites remain selected.
+
+The final **macOS Release, offscreen GPU** run completes **80,410/80,410**:
+**34,043 pass / 8,230 fail / 37,940 unsupported / 72 harness / 125 resource**, with
+zero timeout, internal, verification and protocol outcomes. Relative to `7d15274`,
+there are **156 fail-to-pass, 18 fail-to-unsupported, two resource-to-pass and two
+pass-to-resource transitions**: a net gain of **156 passes**, with **33,885 of
+33,887 prior passes retained** and no new semantic-failure category outcomes.
+All 590 focused cases match the native run's original identity, category and full
+verdict reason. Streaming audits check complete EOF, ordered sources, metadata,
+profile identity and count conservation; nine native suite checks pass, including
+progress, filtering, pagination and GPU readback.
+
+Eight of the 12 pass gains outside the focused selection verify RegExp accessor
+descriptors. Two `matchAll` variants pass incidentally because calling the still
+absent method produces their expected TypeError. Two `replaceAll` negative cases
+now reach its existing nonglobal-slot rejection after flags shadowing becomes
+legal; they do not establish public flags access/coercion or protocol correctness.
+These observed passes remain in the original denominator and do not justify
+claiming either String method's full implementation.
+
+**Two timing regressions remain blockers:**
+`decodeURIComponent/S15.1.3.2_A1.2_T1.js#strict` and
+`decodeURIComponent/S15.1.3.2_A1.2_T2.js#sloppy` reach the unchanged two-second
+active-work limit. The previously failing `decodeURI/S15.1.3.1_A2.4_T1.js` pair
+now passes, but that is not evidence of a causal performance fix. The exact
+before/after instructions, charged units, active times and diagnostics are saved.
+The newly failing variants previously completed at **1,185,243 / 1,266,535
+microseconds** maximum job time and now stop at **2,000,001 microseconds**, below
+their fuel and heap caps. They must not be dismissed as rounding at the deadline.
+The full run records **182,997,735 microseconds active work**, **4,426,339 bytes peak
+VM heap**, **2,771,357 bytes peak native source buffers**, **11,932,984 bytes retained
+UI diagnostics**, and an **89,951,062-byte** report. Source buffers return to zero;
+VM heap is not the process footprint.
+
+Separate profiling used the prior committed binary, not this RegExp build. Six
+same-binary main/worker URI probes all pass at roughly 626–667 ms despite differing
+QoS classes; no worker penalty was established. Native, CLI and probe share the
+same 1,024-instruction/4 ms VM slicing and job accounting. Sampled native stacks
+identify wall-clock gating and global lookup as optimization candidates; exact
+thread-CPU queries were a small part of the gate's samples. The sampler perturbs
+timings, and final linkage/process context still differs between executables.
+No clock, scheduling, QoS, budget or optimization change was made from that evidence.
+
+All five Apple builds pass with one compiler job and existing caches. Both macOS
+configurations pass **194 fixture assertions plus native button dispatch**, and
+**15 live HTML5test checks**, retaining the honest **15/588** score. Debug/Release
+HTML5test maximum job active time is **1,641,398 / 239,480 microseconds**; each
+records 191 collections. Four nonfatal AppIntents metadata warnings remain.
+The connected iPhone requires its passcode. The final Release bundle **installed
+successfully but was not launched**; Debug/Release physical runtime checks, a full
+device corpus run and manual touch acceptance are pending for this checkpoint.
+No simulator was started. Earlier device evidence remains historical.
+
+Logical installed sizes, including the unchanged Test262 package, are **18.2758
+MiB CLI / 20.9923 MiB macOS Xcode / 20.8650 MiB iOS**, below the 64 MiB target.
+All eight existing offscreen performance targets pass. Ten starts record a
+**201.733 ms median** launch-to-first-submission time (range **197.605–1,262.625
+ms**); this does not establish visible display latency or a speedup. Blank/counter
+footprint is **35.3134 / 40.7041 MiB**, with idle CPU **0.053759% / 0.046760%** of
+one core. Idle GPU submissions stay at **2 / 3** and VM frames at **1 / 3**.
+Owned textures are **12,443,201 / 13,491,777 bytes** and buffers **832 / 66,112 bytes**;
+swapchain storage is excluded and these counts are separate from process memory.
+
+Evidence, failed attempts, reference audits, source hashes, the source patch and
+temporary-index replay proof live under
+`artifacts/test262-es2025/regexp-properties/`. The patch excludes the three existing
+Xcode edits, whose saved hashes remain unchanged. Apple build, browser-runtime,
+physical-device, page-WASM and worldwide-distribution gates remain separate;
+worldwide distribution and the original page-WASM/native capability proof are
+unresolved. A read-only Number-method follow-up inventory is preserved without
+claiming its implementation or test results.
+
+The `d`, `u` and `v` matcher modes, RegExp constructor/newTarget/subclass behavior,
+Symbol protocols and remaining matching semantics are still incomplete. Typed
+arrays/buffers, Proxy, generators/async/private methods and other ES2025 facilities
+remain gaps. ES2025 parity is not complete.
+
+The next section records the previous checkpoint.
+
 ## Object utility methods and current own descriptors
 
 The JavaScript VM now implements `Object.is`, `Object.hasOwn`,

@@ -46,6 +46,8 @@ mod object_builtins;
 mod object_spread;
 #[path = "regexp_compile.rs"]
 mod regexp_compile;
+#[path = "regexp_properties.rs"]
+mod regexp_properties;
 #[path = "string_html.rs"]
 mod string_html;
 #[path = "strings_exotic.rs"]
@@ -470,6 +472,7 @@ pub struct JsRuntime {
     symbol_agent: symbols::SymbolAgent,
     date_prototype: u64,
     regex_prototype: u64,
+    regexp_to_string_join: u64,
     error_prototypes: BTreeMap<String, u64>,
     restricted_thrower: Option<u64>,
     frames: Vec<Frame>,
@@ -535,6 +538,7 @@ impl JsRuntime {
             symbol_agent: symbols::SymbolAgent::default(),
             date_prototype: 0,
             regex_prototype: 0,
+            regexp_to_string_join: 0,
             error_prototypes: BTreeMap::new(),
             restricted_thrower: None,
             frames: Vec::new(),
@@ -3458,6 +3462,7 @@ impl JsRuntime {
     fn initialize(&mut self) -> Result<(), JsError> {
         self.charge_bytes(std::mem::size_of_val(&self.spread_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.object_utility_intrinsics))?;
+        self.charge_bytes(std::mem::size_of_val(&self.regexp_to_string_join))?;
         self.charge_bytes(std::mem::size_of_val(&self.argument_scratch))?;
         self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
         let as_id = |value| {
@@ -3770,6 +3775,7 @@ impl JsRuntime {
         self.install_legacy_builtins()?;
         self.install_html_strings()?;
         self.install_content_prototype_accessors()?;
+        self.initialize_regexp_properties()?;
         self.finish_intrinsic_metadata()?;
         self.initialize_symbols()?;
         self.initialize_symbol_protocols()?;
@@ -4024,18 +4030,19 @@ impl JsRuntime {
                     self.match_array(matched, &text)?
                 }
             }
-            "RegExp.prototype.toString" => {
-                let JsValue::Object(id) = this else {
-                    return Err(JsException::type_error("RegExp receiver required").into());
-                };
-                let ObjectKind::RegExp(regex) = &self.get_object(id)?.kind else {
-                    return Err(JsException::type_error("RegExp receiver required").into());
-                };
-                let mut text = key("/");
-                text.extend(&regex.source);
-                text.extend(key("/"));
-                text.extend(key(&regex.flags()));
-                JsValue::utf16(text)
+            "RegExp.prototype.toString"
+            | "RegExp.prototype.get source"
+            | "RegExp.prototype.get flags"
+            | "RegExp.prototype.get global"
+            | "RegExp.prototype.get ignoreCase"
+            | "RegExp.prototype.get multiline"
+            | "RegExp.prototype.get sticky"
+            | "RegExp.prototype.get dotAll"
+            | "RegExp.prototype.get hasIndices"
+            | "RegExp.prototype.get unicode"
+            | "RegExp.prototype.get unicodeSets"
+            | "[[regexp.toStringJoin]]" => {
+                return self.call_regexp_property(name, this, args, destination, host);
             }
             "encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent" => {
                 let text = self.coerce_units(&arg(0))?;
@@ -5593,6 +5600,9 @@ impl JsRuntime {
                 .filter(|id| *id != 0),
         );
         pending.extend(self.restricted_thrower);
+        if self.regexp_to_string_join != 0 {
+            pending.push(self.regexp_to_string_join);
+        }
         pending.extend(self.module_environments.iter().copied());
         let mut bytes = self.symbol_agent.owned_bytes()
             + std::mem::size_of_val(&self.argument_scratch)
@@ -5601,6 +5611,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.iterator_intrinsics)
             + std::mem::size_of_val(&self.spread_intrinsics)
             + std::mem::size_of_val(&self.object_utility_intrinsics)
+            + std::mem::size_of_val(&self.regexp_to_string_join)
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();
@@ -6191,35 +6202,18 @@ impl JsRuntime {
     fn new_regex(&mut self, source: Vec<u16>, flags: Vec<u16>) -> ResultValue {
         let regex = Regex::new(source, &flags)?;
         self.charge_category(regex.source.len() as u64, ChargeKind::Regex)?;
-        let value = self.object(
-            ObjectKind::RegExp(regex.clone()),
-            Some(self.regex_prototype),
-        )?;
+        let value = self.object(ObjectKind::RegExp(regex), Some(self.regex_prototype))?;
         let JsValue::Object(id) = value else {
-            unreachable!()
+            return Err(JsError::Internal("RegExp allocation returned a non-object".into()).into());
         };
-        for (name, value) in [
-            (
-                "source",
-                JsValue::utf16(if regex.source.is_empty() {
-                    key("(?:)")
-                } else {
-                    regex.source.clone()
-                }),
-            ),
-            ("global", JsValue::Boolean(regex.global)),
-            ("ignoreCase", JsValue::Boolean(regex.ignore_case)),
-            ("multiline", JsValue::Boolean(regex.multiline)),
-            ("sticky", JsValue::Boolean(regex.sticky)),
-            ("flags", JsValue::string(regex.flags())),
-            ("lastIndex", JsValue::Number(0.0)),
-        ] {
-            self.hidden(id, name, value)?;
-            if let Some(property) = self.get_object_mut(id)?.properties.last_mut() {
-                property.writable = name == "lastIndex";
-                property.configurable = false;
-            }
-        }
+        self.hidden(id, "lastIndex", JsValue::Number(0.0))?;
+        let property = self
+            .get_object_mut(id)?
+            .properties
+            .last_mut()
+            .ok_or_else(|| JsError::Internal("RegExp lastIndex is missing".into()))?;
+        property.writable = true;
+        property.configurable = false;
         Ok(value)
     }
     fn regex(&self, value: &JsValue) -> Option<Regex> {

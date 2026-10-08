@@ -1,14 +1,18 @@
 import { spawnSync } from 'node:child_process';
-import { closeSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from 'node:fs';
+import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, writeFileSync, writeSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { auditCorpus, defaultCorpus, enumerateCases, manifest, prepareCase, repositoryRoot, sha256 } from './corpus.mjs';
+import { auditCorpus, defaultCorpus, enumerateCases, manifest, prepareCase, repositoryRoot, sha256, validRelativePath } from './corpus.mjs';
+
+const maximumPathsFileBytes = 1024 * 1024;
+const maximumSelectionPaths = 4096;
 
 export function parseArguments(args) {
   const result = { corpus: defaultCorpus, driver: join(repositoryRoot, 'target/release/examples/test262_modern'),
     output: join(repositoryRoot, 'artifacts/test262-es2025/mantle'), timeout: 6000, scope: 'es2025', offset: 0 };
   const keys = { '--corpus': 'corpus', '--driver': 'driver', '--output': 'output', '--timeout-ms': 'timeout',
-    '--limit': 'limit', '--offset': 'offset', '--filter': 'filter', '--feature': 'feature', '--specification': 'specification' };
+    '--limit': 'limit', '--offset': 'offset', '--filter': 'filter', '--feature': 'feature', '--specification': 'specification',
+    '--paths-file': 'pathsFile' };
   const seen = new Set();
   for (let i = 0; i < args.length; i++) {
     const key = keys[args[i]];
@@ -25,8 +29,63 @@ export function parseArguments(args) {
   return result;
 }
 
-export function selectCases(all, { filter, feature, offset = 0, limit }) {
-  const matched = all.filter(item => (!filter || item.id.includes(filter))
+function validateSelectionPaths(paths) {
+  if (!Array.isArray(paths) || paths.length === 0 || paths.length > maximumSelectionPaths) {
+    throw new Error(`Paths selection must be an array of 1–${maximumSelectionPaths} paths`);
+  }
+  const seen = new Set();
+  for (const path of paths) {
+    if (!validRelativePath(path) || !path.startsWith('test/') || !path.endsWith('.js')) {
+      throw new Error(`Invalid selection path: ${JSON.stringify(path)}`);
+    }
+    if (seen.has(path)) throw new Error(`Duplicate selection path: ${path}`);
+    seen.add(path);
+  }
+  return seen;
+}
+
+export function readSelectionPaths(file) {
+  const before = lstatSync(file);
+  if (!before.isFile() || before.isSymbolicLink() || before.size > maximumPathsFileBytes) {
+    throw new Error('Paths file must be a regular nonsymlink file of at most 1 MiB');
+  }
+  const descriptor = openSync(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+  let bytes;
+  try {
+    const after = fstatSync(descriptor);
+    if (!after.isFile() || after.dev !== before.dev || after.ino !== before.ino || after.size > maximumPathsFileBytes) {
+      throw new Error('Paths file changed or exceeded its regular-file bound');
+    }
+    // Bound the actual read too: a file growing after fstat must not allocate without limit.
+    const buffer = Buffer.alloc(maximumPathsFileBytes + 1);
+    let length = 0;
+    while (length < buffer.length) {
+      const count = readSync(descriptor, buffer, length, buffer.length - length, null);
+      if (!count) break;
+      length += count;
+    }
+    if (length > maximumPathsFileBytes) throw new Error('Paths file exceeded 1 MiB');
+    bytes = buffer.subarray(0, length);
+  } finally {
+    closeSync(descriptor);
+  }
+  let paths;
+  try { paths = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); }
+  catch { throw new Error('Paths file must contain a UTF-8 JSON array'); }
+  validateSelectionPaths(paths);
+  return paths;
+}
+
+export function selectCases(all, { filter, feature, paths, offset = 0, limit }) {
+  const selectedPaths = paths === undefined ? undefined : validateSelectionPaths(paths);
+  if (selectedPaths) {
+    const auditedPaths = new Set(all.map(item => item.entry.path));
+    for (const path of selectedPaths) {
+      if (!auditedPaths.has(path)) throw new Error(`Unknown or out-of-scope selection path: ${path}`);
+    }
+  }
+  const matched = all.filter(item => (!selectedPaths || selectedPaths.has(item.entry.path))
+    && (!filter || item.id.includes(filter))
     && (!feature || (item.entry.metadata.features ?? []).includes(feature)));
   return matched.slice(offset, limit === undefined ? undefined : offset + limit);
 }
@@ -51,10 +110,11 @@ export function execute(command, request, timeout, args = []) {
 }
 
 export function runSuite(options) {
+  const paths = options.pathsFile === undefined ? undefined : readSelectionPaths(options.pathsFile);
   const audit = auditCorpus({ corpus: options.corpus, specification: options.specification });
   if (audit.errors.length) throw new Error(`Corpus audit has ${audit.errors.length} errors: ${JSON.stringify(audit.errors.slice(0, 3))}`);
   const all = enumerateCases(audit, 'es2025');
-  const selected = selectCases(all, options);
+  const selected = selectCases(all, { ...options, paths });
   if (!selected.length) throw new Error('No cases selected');
   const command = resolve(options.driver), driverSHA256 = sha256(readFileSync(command));
   const directory = resolve(options.output);
@@ -67,7 +127,7 @@ export function runSuite(options) {
     runnerSHA256: sha256(readFileSync(fileURLToPath(import.meta.url))),
     engine: 'Mantle Rustscript VM', workers: 1, timezone: 'UTC', parentTimeoutMs: options.timeout,
     selection: { scope: 'es2025', filter: options.filter ?? null, feature: options.feature ?? null,
-      offset: options.offset, limit: options.limit ?? null },
+      offset: options.offset, limit: options.limit ?? null, ...(paths === undefined ? {} : { paths }) },
     expectedVariants: all.length, selectedVariants: selected.length, completedVariants: 0,
     fullRun: false, selectionCompleted: false, counts: {}, features: {}, missingCapabilities: {},
     peakAccountedHeapBytes: 0, started: new Date().toISOString(),

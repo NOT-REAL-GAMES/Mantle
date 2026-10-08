@@ -101,6 +101,16 @@ source hashes, translation/runtime diagnostics, resource statistics and feature
 counts. Crashes, protocol errors, timeouts and unimplemented capabilities remain
 separate nonpasses. The driver uses the global production VM profile unchanged.
 
+`--paths-file FILE` selects exact sources from a UTF-8 JSON array such as
+`["test/built-ins/RegExp/prototype/source/name.js"]`. The regular, nonsymlink file
+is limited to 1 MiB and 1–4,096 unique canonical `test/...js` paths. Every path
+must exist in the audited primary inventory; unknown or out-of-scope paths fail
+before other filters apply. The path list intersects with `--filter` and
+`--feature`, then offset/limit apply. Original corpus order, all selected variants
+and metadata are preserved. Reports add `selection.paths` only when this option
+is supplied. Rebuild the Release driver after source changes before recording
+new focused results.
+
 `ModernTest262Runner` is a shared incremental Rust API used by the native live
 fixture. Rust streams three passes over the same opened gzip: complete byte
 authentication precedes JSON parsing, then source/metadata/resource validation

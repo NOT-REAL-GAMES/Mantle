@@ -33,8 +33,8 @@ The web-compatibility built-ins now include UTF-16 `escape`/`unescape`,
 `RegExp.prototype.compile`. String/regexp argument coercion can yield through
 normal VM frames. `Date.prototype` is now an ordinary object, matching the modern
 edition; Date methods requiring a Date value reject it. This intentionally differs
-from the archived ES5 prototype behavior. Existing RegExp own-property/accessor
-representation and unsupported regex modes remain separate parity gaps.
+from the archived ES5 prototype behavior. Unsupported regexp modes and remaining
+matching/constructor protocols are separate parity gaps.
 
 All thirteen Annex B String HTML wrappers (`anchor`, `big`, `blink`, `bold`,
 `fixed`, `fontcolor`, `fontsize`, `italics`, `link`, `small`, `strike`, `sub`,
@@ -42,6 +42,53 @@ All thirteen Annex B String HTML wrappers (`anchor`, `big`, `blink`, `bold`,
 before attribute conversion, can yield, and preserves UTF-16; only attribute
 double quotes become `&quot;`. These legacy methods return strings, without
 parsing HTML or sanitizing content.
+
+RegExp instances initially own only `lastIndex`, a writable, nonenumerable,
+nonconfigurable data property. The ordinary `RegExp.prototype` supplies ten
+configurable, nonenumerable accessors: `source`, `flags`, `global`, `ignoreCase`,
+`multiline`, `dotAll`, `hasIndices`, `unicode`, `unicodeSets` and `sticky`. Slot
+getters read the real matcher without cloning it or reading public overrides.
+They reject unbranded receivers; the exact intrinsic prototype instead produces
+`(?:)` for `source` and `undefined` for the individual flags. Source presentation
+escapes slashes and line terminators while preserving UTF-16 and leaving the
+matcher's original pattern unchanged. Empty source displays `(?:)`.
+
+The generic `flags` getter requires an object and performs ordinary property
+reads in the order `hasIndices`, `global`, `ignoreCase`, `multiline`, `dotAll`,
+`unicode`, `unicodeSets`, `sticky`, applying ToBoolean to each result. Generic
+`toString` reads and intrinsically converts `source` before reading and converting
+`flags`. These operations observe inherited and overridden getters, reentry and
+throws, and can yield through normal VM frames; intermediate values remain GC
+roots. Native objects use their normal property-read contract for these generic
+operations, while native objects without matcher slots fail branded getters.
+Neither operation calls the mutable global `String` constructor.
+
+Annex B `compile` copies a RegExp argument's internal pattern and flags without
+consulting its public properties. Reinitialization changes matcher slots without
+replacing guest-defined shadows or changing own-property order. A successful
+matcher replacement precedes the strict reset of `lastIndex`, so a readonly
+`lastIndex` throws after the replacement; rejected syntax or unsupported matcher
+admission leaves the slots unchanged. The existing global resource limits still
+apply. Presentation scans and buffer growth are charged, including overlapping
+UTF-16 output buffers; source escaping and native concatenation remain atomic
+operations and do not establish universal four-millisecond preemption.
+
+The matcher still admits only its existing `g`, `i`, `m`, `s` and `y` modes;
+`d`, `u` and `v` remain explicit unsupported capabilities. Their public flag
+accessors therefore return false on currently admitted instances. Installing
+accessors does not implement match indices, Unicode dialects, full constructor
+IsRegExp/newTarget behavior, Symbol matching protocols, or remaining `exec`/`test`
+coercion and `lastIndex` semantics. The RegExp property suite has predeclared
+edition-16 assertions for `unicodeSets` and eight-property flags observation,
+which Node 18 lacks. It preserves the guest programs and records the reference
+outcome; `MANTLE_JS_REFERENCE_NODE` selects an alternative reference executable
+without excluding cases or changing their fixed normative assertions.
+Node 24.19.0 agrees with 16 of the 20 fixed assertions but reads `sticky` before
+`unicodeSets` in the other four. Frozen edition 16, section 22.2.6.4, requires
+`unicodeSets` first. The selected upstream getter-order test omits an observable
+`unicodeSets` getter, so local side-effect checks cover this distinction. A
+separate limitation guard retains the intrinsic-subclass declaration's current
+runtime TypeError; passing that guard is not a conformance pass.
 
 ## Reproduce
 

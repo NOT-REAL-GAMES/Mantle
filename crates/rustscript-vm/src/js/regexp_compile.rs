@@ -33,39 +33,11 @@ impl JsRuntime {
                 );
             }
             self.charge_category((source.len() + flags.len()) as u64, ChargeKind::Regex)?;
-            // Reserve the replacement matcher and mirrored readonly properties
-            // before parsing/copying or mutating the existing object. This uses
-            // the same conservative matcher accounting as entry_bytes. The
-            // old allocation remains conservatively charged until collection.
-            self.charge_bytes(source.len() * 16 + 4096 + source.len() * 12 + 1024)?;
+            // Admit a complete replacement before parsing or mutating slots.
+            // The old matcher remains conservatively charged until collection.
+            self.charge_bytes(source.len() * 16 + 4096)?;
             let regex = Regex::new(source.to_vec(), &flags)?;
-            let updates = [
-                (
-                    "source",
-                    JsValue::utf16(regexp_display_source(&regex.source)),
-                ),
-                ("global", JsValue::Boolean(regex.global)),
-                ("ignoreCase", JsValue::Boolean(regex.ignore_case)),
-                ("multiline", JsValue::Boolean(regex.multiline)),
-                ("sticky", JsValue::Boolean(regex.sticky)),
-                ("flags", JsValue::string(regex.flags())),
-            ];
-            // These are the VM's ES5-shaped readonly mirrors of intrinsic
-            // regexp slots, not ordinary guest property assignments. Keep the
-            // receiver identity, prototype, extension state and custom fields.
-            let object = self.get_object_mut(id)?;
-            for (name, value) in updates {
-                let property_key = key(name);
-                let property = object
-                    .properties
-                    .iter_mut()
-                    .find(|p| p.key == property_key)
-                    .ok_or_else(|| {
-                        JsError::Internal("regexp intrinsic property is absent".into())
-                    })?;
-                property.value = value;
-            }
-            object.kind = ObjectKind::RegExp(regex);
+            self.get_object_mut(id)?.kind = ObjectKind::RegExp(regex);
             // RegExpInitialize commits the new matcher BEFORE this strict Set.
             // A frozen/read-only lastIndex therefore throws after recompilation,
             // even if its old value already equals zero. No guest accessor is
@@ -176,46 +148,4 @@ impl JsRuntime {
             7,
         )
     }
-}
-
-// The public source must be usable inside a regexp literal. Preserve UTF-16
-// units, existing escapes and slash characters inside character classes.
-fn regexp_display_source(source: &[u16]) -> Vec<u16> {
-    if source.is_empty() {
-        return key("(?:)");
-    }
-    let mut result = Vec::with_capacity(source.len());
-    let mut escaped = false;
-    let mut class = false;
-    for &unit in source {
-        if matches!(unit, 10 | 13 | 0x2028 | 0x2029) {
-            // A literal line terminator following a backslash still needs a
-            // valid literal escape, rather than retaining a raw line break.
-            if escaped {
-                result.pop();
-            }
-            result.extend(key(match unit {
-                10 => "\\n",
-                13 => "\\r",
-                0x2028 => "\\u2028",
-                _ => "\\u2029",
-            }));
-            escaped = false;
-            continue;
-        }
-        if escaped {
-            result.push(unit);
-            escaped = false;
-            continue;
-        }
-        match unit {
-            92 => escaped = true,
-            91 => class = true,
-            93 => class = false,
-            47 if !class => result.push(92),
-            _ => {}
-        }
-        result.push(unit);
-    }
-    result
 }

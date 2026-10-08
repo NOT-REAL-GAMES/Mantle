@@ -134,6 +134,9 @@ impl Regex {
             prefix_failure,
         })
     }
+    pub fn dot_all(&self) -> bool {
+        self.dot_all
+    }
     pub fn flags(&self) -> String {
         let mut flags = String::new();
         if self.global {
