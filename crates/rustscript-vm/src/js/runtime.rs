@@ -20,6 +20,8 @@ mod array_methods;
 mod array_species;
 #[path = "arrays.rs"]
 mod arrays;
+#[path = "binary_data.rs"]
+mod binary_data;
 #[path = "builtin_metadata.rs"]
 mod builtin_metadata;
 #[path = "builtins_content.rs"]
@@ -294,6 +296,8 @@ enum ObjectKind {
     Boxed(JsValue),
     Date(f64),
     RegExp(Regex),
+    ArrayBuffer(Box<binary_data::Buffer>),
+    DataView(binary_data::View),
 }
 #[derive(Clone, Debug)]
 struct Object {
@@ -408,6 +412,8 @@ struct Frame {
     caught_origin: Option<(String, JsLocation)>,
     /// Native ownership cleanup, independent of catchable guest completion.
     spread_state: Option<u64>,
+    /// Unpublished binary backing, released on every abrupt frame exit.
+    binary_scratch: Option<u64>,
 }
 #[derive(Clone, Debug)]
 struct Invocation {
@@ -486,6 +492,11 @@ pub struct JsRuntime {
     array_like_intrinsic: u64,
     array_species_intrinsic: u64,
     array_constructor: u64,
+    buffer_prototype: u64,
+    view_prototype: u64,
+    buffer_constructor: u64,
+    view_constructor: u64,
+    binary_intrinsic: u64,
     error_prototypes: BTreeMap<String, u64>,
     restricted_thrower: Option<u64>,
     frames: Vec<Frame>,
@@ -557,6 +568,11 @@ impl JsRuntime {
             array_like_intrinsic: 0,
             array_species_intrinsic: 0,
             array_constructor: 0,
+            buffer_prototype: 0,
+            view_prototype: 0,
+            buffer_constructor: 0,
+            view_constructor: 0,
+            binary_intrinsic: 0,
             error_prototypes: BTreeMap::new(),
             restricted_thrower: None,
             frames: Vec::new(),
@@ -780,6 +796,9 @@ impl JsRuntime {
         while let Some(frame) = self.frames.pop() {
             if let Some(state) = frame.spread_state {
                 self.release_object_spread(state);
+            }
+            if let Some(buffer) = frame.binary_scratch {
+                self.release_binary_scratch(buffer);
             }
         }
         self.jobs.clear();
@@ -1535,7 +1554,7 @@ impl JsRuntime {
         self.charge_bytes(
             registers * std::mem::size_of::<JsValue>()
                 + std::mem::size_of::<Option<(String, JsLocation)>>()
-                + std::mem::size_of::<Option<u64>>()
+                + 2 * std::mem::size_of::<Option<u64>>()
                 + std::mem::size_of::<Option<Vec<JsValue>>>(),
         )?;
         let context = self.allocate(HeapEntry::FunctionContext {
@@ -1568,6 +1587,7 @@ impl JsRuntime {
             typeof_return: false,
             caught_origin: None,
             spread_state: None,
+            binary_scratch: None,
         });
         Ok(())
     }
@@ -2443,6 +2463,9 @@ impl JsRuntime {
             if let Some(state) = frame.spread_state {
                 self.release_object_spread(state);
             }
+            if let Some(buffer) = frame.binary_scratch {
+                self.release_binary_scratch(buffer);
+            }
             if let Some(derived) = frame.class_derived {
                 if derived && !is_object(&value) && value != JsValue::Undefined {
                     return self.handle_fault(
@@ -2613,10 +2636,13 @@ impl JsRuntime {
                     return Ok(());
                 }
                 Completion::Throw { .. } => {
-                    if let Some(frame) = self.frames.pop()
-                        && let Some(state) = frame.spread_state
-                    {
-                        self.release_object_spread(state);
+                    if let Some(frame) = self.frames.pop() {
+                        if let Some(state) = frame.spread_state {
+                            self.release_object_spread(state);
+                        }
+                        if let Some(buffer) = frame.binary_scratch {
+                            self.release_binary_scratch(buffer);
+                        }
                     }
                 }
                 Completion::Jump {
@@ -2760,6 +2786,15 @@ impl JsRuntime {
                     && *target != JsValue::Object(self.array_constructor)
                 {
                     return self.construct_array_target(target.clone(), args, destination, host);
+                }
+                if matches!(name.as_str(), "ArrayBuffer" | "DataView") {
+                    return self.call_binary_constructor(
+                        &name,
+                        args,
+                        new_target,
+                        destination,
+                        host,
+                    );
                 }
                 if name == "Function" {
                     return self.construct_dynamic_function(
@@ -3523,6 +3558,11 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.array_like_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_species_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_constructor))?;
+        self.charge_bytes(std::mem::size_of_val(&self.buffer_prototype))?;
+        self.charge_bytes(std::mem::size_of_val(&self.view_prototype))?;
+        self.charge_bytes(std::mem::size_of_val(&self.buffer_constructor))?;
+        self.charge_bytes(std::mem::size_of_val(&self.view_constructor))?;
+        self.charge_bytes(std::mem::size_of_val(&self.binary_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.argument_scratch))?;
         self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
         let as_id = |value| {
@@ -3840,6 +3880,7 @@ impl JsRuntime {
         self.install_content_prototype_accessors()?;
         self.initialize_regexp_properties()?;
         self.initialize_number_parsers()?;
+        self.initialize_binary_data()?;
         self.finish_intrinsic_metadata()?;
         self.initialize_symbols()?;
         self.initialize_symbol_protocols()?;
@@ -3945,6 +3986,41 @@ impl JsRuntime {
             );
         }
         let value = match name {
+            "[[binaryData]]"
+            | "test262.detachArrayBuffer"
+            | "ArrayBuffer.get [Symbol.species]"
+            | "ArrayBuffer.isView"
+            | "ArrayBuffer.prototype.get byteLength"
+            | "ArrayBuffer.prototype.get maxByteLength"
+            | "ArrayBuffer.prototype.get resizable"
+            | "ArrayBuffer.prototype.get detached"
+            | "ArrayBuffer.prototype.slice"
+            | "ArrayBuffer.prototype.resize"
+            | "ArrayBuffer.prototype.transfer"
+            | "ArrayBuffer.prototype.transferToFixedLength"
+            | "DataView.prototype.get buffer"
+            | "DataView.prototype.get byteLength"
+            | "DataView.prototype.get byteOffset"
+            | "DataView.prototype.getInt8"
+            | "DataView.prototype.getUint8"
+            | "DataView.prototype.getInt16"
+            | "DataView.prototype.getUint16"
+            | "DataView.prototype.getInt32"
+            | "DataView.prototype.getUint32"
+            | "DataView.prototype.getFloat16"
+            | "DataView.prototype.getFloat32"
+            | "DataView.prototype.getFloat64"
+            | "DataView.prototype.setInt8"
+            | "DataView.prototype.setUint8"
+            | "DataView.prototype.setInt16"
+            | "DataView.prototype.setUint16"
+            | "DataView.prototype.setInt32"
+            | "DataView.prototype.setUint32"
+            | "DataView.prototype.setFloat16"
+            | "DataView.prototype.setFloat32"
+            | "DataView.prototype.setFloat64" => {
+                return self.call_binary_builtin(name, this, args, destination, host);
+            }
             "Function.prototype.empty" => JsValue::Undefined,
             "ThrowTypeError" => {
                 return Err(JsException::type_error("restricted arguments property").into());
@@ -5410,6 +5486,21 @@ impl JsRuntime {
         if self.array_constructor != 0 {
             pending.push(self.array_constructor);
         }
+        if self.buffer_prototype != 0 {
+            pending.push(self.buffer_prototype);
+        }
+        if self.view_prototype != 0 {
+            pending.push(self.view_prototype);
+        }
+        if self.buffer_constructor != 0 {
+            pending.push(self.buffer_constructor);
+        }
+        if self.view_constructor != 0 {
+            pending.push(self.view_constructor);
+        }
+        if self.binary_intrinsic != 0 {
+            pending.push(self.binary_intrinsic);
+        }
         pending.extend(
             self.number_parse_intrinsics
                 .iter()
@@ -5436,6 +5527,11 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.array_like_intrinsic)
             + std::mem::size_of_val(&self.array_species_intrinsic)
             + std::mem::size_of_val(&self.array_constructor)
+            + std::mem::size_of_val(&self.buffer_prototype)
+            + std::mem::size_of_val(&self.view_prototype)
+            + std::mem::size_of_val(&self.buffer_constructor)
+            + std::mem::size_of_val(&self.view_constructor)
+            + std::mem::size_of_val(&self.binary_intrinsic)
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();
@@ -5456,6 +5552,8 @@ impl JsRuntime {
         for frame in &self.frames {
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.spread_state));
             pending.extend(frame.spread_state);
+            bytes = bytes.saturating_add(std::mem::size_of_val(&frame.binary_scratch));
+            pending.extend(frame.binary_scratch);
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.caught_origin));
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.incoming_arguments));
             if let Some(values) = &frame.incoming_arguments {
@@ -5567,6 +5665,7 @@ impl JsRuntime {
                             pending.extend(home_object);
                         }
                         ObjectKind::Arguments { environment, .. } => pending.push(*environment),
+                        ObjectKind::DataView(view) => pending.push(view.buffer),
                         ObjectKind::Bound { target, this, args } => {
                             for value in std::iter::once(target)
                                 .chain(std::iter::once(this))
@@ -5791,6 +5890,22 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                     .sum::<usize>()
                     + match &object.kind {
                         ObjectKind::RegExp(regex) => regex.source.len() * 16 + 4096,
+                        ObjectKind::ArrayBuffer(buffer) => {
+                            buffer.heap_bytes()
+                                + (object.properties.capacity() * std::mem::size_of::<Property>())
+                                    .saturating_sub(
+                                        object.properties.len()
+                                            * (96 + std::mem::size_of::<JsValue>()),
+                                    )
+                        }
+                        ObjectKind::DataView(_) => {
+                            std::mem::size_of::<binary_data::View>()
+                                + (object.properties.capacity() * std::mem::size_of::<Property>())
+                                    .saturating_sub(
+                                        object.properties.len()
+                                            * (96 + std::mem::size_of::<JsValue>()),
+                                    )
+                        }
                         ObjectKind::Arguments { mapped, .. } => {
                             mapped.values().map(|name| name.len() + 32).sum::<usize>()
                                 + (object.properties.capacity() * std::mem::size_of::<Property>())

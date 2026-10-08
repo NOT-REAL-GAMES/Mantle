@@ -3,6 +3,112 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Compact interpreter: ArrayBuffer and DataView foundation
+
+The JavaScript lane now owns nonshared ArrayBuffer storage and DataView objects,
+with construction, metadata, species-aware slicing, resize, transfer,
+detachment and all nine Number-valued load/store formats, including Float16.
+Views retain buffer identity and bounds without copying its bytes. Shared
+conversion, storage and numeric paths add no dependency or separate execution
+engine. Float16 rounds directly from binary64, preserving ties-to-even and
+signed zero. Callback order, subclass `newTarget`, detached/out-of-bounds views,
+and fixed versus automatic view lengths are covered by the new tests.
+
+Zeroing/copying advances in 4 KiB chunks through normal VM continuations.
+Replacement storage remains private until successful commit; exceptions,
+cancellation and fatal resource exits release unpublished storage. Capacity and
+old/replacement overlap are accounted. The portable backing-block domain ends
+at `i32::MAX`, matching wasm32 `Vec` addressability on all targets; this is
+separate from logical `ToIndex` and the unchanged, fatal production quotas.
+See [BINARY_DATA.md](BINARY_DATA.md) for the ownership and admission contract.
+Test262's `$262.global` is the actual realm global, and its trusted detach
+function operates on this same storage. Other host capabilities remain explicit
+blockers; ordinary pages receive no detachment host function.
+
+The unchanged focused selection contains **11 complete groups, 1,058 sources
+and 2,116 variants**. Results are **1,578 pass / 356 fail / 182 unsupported**,
+against **512 / 1,248 / 356** previously. All 512 prior passes remain. The core
+ArrayBuffer group is **266 pass / 84 fail / 34 unsupported**; DataView is
+**800 / 194 / 106**. Reviewed core failures depend on missing typed arrays,
+shared buffers, BigInt methods or `Reflect.construct`.
+
+**24 of the DataView passes are incidental:** calling an absent BigInt method
+throws the TypeError expected by those tests. They are retained in the raw
+results and explicitly qualified, not claimed as BigInt support. Source review
+of all newly passing variants found no additional such cases. Raw Test262
+outcomes are not a percentage of language conformance. Typed arrays, BigInt,
+SharedArrayBuffer, Atomics, Proxy and foreign realms remain incomplete.
+
+Portable checks pass **1,192 Rust tests and 2,309 Node checks**, formatting,
+workspace/target Clippy, the WASM build and standalone native probe. Two existing
+Rust ignores remain; Node has zero skips. New coverage includes 35 frontend,
+16 VM/codec and six runner tests. **114 local JavaScript checks** pass against
+both Node 18.16.1 and Node 24.19.0: 64 ordinary differentials and 50 modern
+specification assertions, also compared to Node 24 where its APIs are present.
+Node 18's missing modern APIs are recorded rather than skipped. The first
+build's two compile errors and source-review accounting correction remain in
+`attempt-1/`; no guest result was produced by that attempt. The corrected source
+passed the complete verification sequence. These probes do not establish the
+separate page-WASM native-import gate.
+
+All five serial Apple builds pass with four existing nonfatal AppIntents
+warnings. Both macOS configurations pass **199 fixture assertions plus native
+button dispatch**. Release HTML5test passes **15 checks**, retaining **15/588**
+and **303,772 microseconds** maximum active job time. Debug HTML5test still
+reaches the unchanged two-second active limit: maximum job time is **2,000,000
+microseconds**, with **1,226,863 microseconds** in 241 collections across jobs.
+Its failed score/interaction checks and pending-frame GPU capture remain failed.
+The aggregate verification exit is **1**, retaining this blocker while
+independent Release checks complete. Physical iPhone readiness, installation,
+runtime and touch checks remain **pending while the user is AFK**; none was
+attempted and no simulator was started.
+
+The full **macOS Release, offscreen GPU** run completes **80,410/80,410**:
+**35,628 pass / 7,102 fail / 37,545 unsupported / 72 harness / 63 resource**.
+All **34,540** prior passes remain. **924 fail-to-pass and 164 unsupported-to-pass**
+transitions give **1,088 additional raw passes**, including the 24 caveats above.
+Thirty previously unsupported variants now fail at missing dependencies; those
+failures remain visible. The 22 gains outside the core families cover
+`Array.from` with buffers, sealing checks and buffer/view subclass construction.
+No new resource outcomes occur, and timeout, internal, verification and protocol
+counts are zero. All 2,116 focused native categories/reasons match the CLI.
+Ten native assertions pass, including progress, filtering, pagination, GPU
+readback and one balanced native activity token. The completed GPU image was
+inspected.
+
+The native run took **106.229 seconds wall / 93.300 seconds active test work**.
+Peak VM heap was **4,468,740 bytes**, peak source buffers **2,771,357 bytes**,
+retained UI diagnostics **11,809,180 bytes**, and the full report **89,421,342
+bytes**. Source buffers returned to zero. End-of-run process footprint was
+**175,850,528 bytes**, separate from VM heap and blank/demo targets. The run
+executes newly reachable tests, so its duration is not an equal-work VM benchmark.
+
+Logical installed sizes including Test262 are **18.4206 MiB CLI / 21.1557 MiB
+macOS Xcode / 21.0079 MiB iOS**, below the **64 MiB** target. All eight offscreen
+performance targets pass. Ten fresh processes record **208.623 ms median launch
+to first GPU submission** (209.467 ms to ready), ranging **192.765–1,349.750 ms**;
+the first-start outlier remains recorded. Blank/demo footprint before idle is
+**41.9384 / 40.0635 MiB**, falling to **35.1259 / 39.5635 MiB** afterward.
+Valid 30-second idle CPU is **0.06795% / 0.05545%** of one core. VM frames remain
+**1 / 3** and GPU submissions **2 / 3**. Owned texture bytes are
+**12,443,201 / 13,491,777**, buffer bytes **832 / 66,112**, excluding swapchain
+storage. OS caches were retained. These are offscreen measurements, not physical
+presentation or iPhone results.
+
+The compact portable interpreter remains the priority. The existing Release
+HTML5test run spends **138,178 of 382,371 active microseconds** in GC; this
+supports investigating allocation/collection costs before adding a native
+compiler. [EXECUTION_TIERS.md](EXECUTION_TIERS.md) records the measurement and
+specialization sequence. No JIT, executable-memory entitlement, broad bytecode
+compaction or claimed interpreter speedup is introduced by this checkpoint.
+
+Frozen selections, oracle review, exact raw results, source audits, Apple
+provenance and measurements are preserved in
+`artifacts/test262-es2025/binary-data/`. A replayable source patch is preserved
+against `12ec0ed`; existing Xcode-generated project/scheme edits are excluded
+and unchanged. Apple build, browser-runtime, physical-device, page-WASM and
+worldwide iOS distribution gates remain separate. Full ES2025 parity is incomplete.
+
 ## Bound-function metadata and prototype capture
 
 `Function.prototype.bind` now captures the target's internal prototype before

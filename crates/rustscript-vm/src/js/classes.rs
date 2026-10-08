@@ -509,7 +509,10 @@ impl JsRuntime {
                 // result through the normal super continuation. Symbol's
                 // [[Construct]] always throws, as required by its intrinsic.
                 ObjectKind::Builtin(name)
-                    if matches!(name.as_str(), "Function" | "Symbol" | "Array") =>
+                    if matches!(
+                        name.as_str(),
+                        "Function" | "Symbol" | "Array" | "ArrayBuffer" | "DataView"
+                    ) =>
                 {
                     return Ok(());
                 }

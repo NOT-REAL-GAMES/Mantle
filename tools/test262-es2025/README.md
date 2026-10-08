@@ -58,9 +58,14 @@ Execution plans follow the pinned `INTERPRETING.md`:
   separate global Scripts before the test Script/Module in the same realm.
 - Negative phase and intrinsic error type must both match. Unsupported syntax,
   host APIs, resources and timeouts cannot satisfy a negative test.
-- Async requires actual completion notification; modules, `$262`, cross-realm,
+- The runner's ordinary `$262` object exposes its actual `global` and a VM-owned
+  `detachArrayBuffer` function operating on real buffer storage. This trusted
+  capability is installed only in test realms, not ordinary page realms.
+- Async requires actual completion notification; modules, cross-realm,
   shared-memory/agents, GC and CanBlock requirements remain visible even when
-  execution is currently unsupported. They are not removed from the denominator.
+  execution is currently unsupported. Remaining `$262` host operations terminate
+  as unsupported on access, including inside catch blocks. These cases are not
+  removed from the denominator.
 
 The package stores every selected original test source once with its metadata
 and variant list. All pinned fixture/data resources are stored once as base64,

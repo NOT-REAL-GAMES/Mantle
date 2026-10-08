@@ -20,13 +20,22 @@ as separate scripts before the unchanged test source. Raw tests suppress harness
 injection and source rewriting, including raw module tests. Only strict script
 variants receive the upstream-prescribed initial strict directive.
 
-Modern async completion, module linking/evaluation in the test harness, agent
-constraints and `$262` host capabilities remain explicit runner blockers.
+The runner's ordinary `$262` object exposes the actual realm global and the VM's
+real buffer-detach operation. The detach capability is installed only in test
+realms; it is not a page API. Remaining `$262` operations terminate explicitly
+as unsupported even when caught. Modern async completion, module linking/evaluation
+in the test harness, foreign realms, agents and GC host capabilities remain blockers.
 Unsupported translation/resource failures cannot satisfy negative expectations.
 The native live fixture uses the same modern runner and all 80,410 primary
 variants from the pinned compressed package. Archived ES5 results remain
 separate historical evidence. Both workflows use the same production compiler
 and VM limits. See STATUS.md for measured results and remaining blockers.
+
+The connected buffer, DataView, typed-array and shared-memory implementation
+contract is in [BINARY_DATA.md](BINARY_DATA.md), including storage ownership,
+portable addressability, resource limits and the remaining implementation sequence.
+The compact-interpreter priority, measurement plan and optional future execution
+tiers are described in [EXECUTION_TIERS.md](EXECUTION_TIERS.md).
 
 The trusted frame bridge reports `native_work_active` independently of page VM
 state. A diagnostic worker may be doing CPU work while the page VM is waiting;
@@ -158,9 +167,10 @@ Ordinary class declarations and expressions support constructors, prototype and
 static methods/accessors, computed names, inheritance, lexical `super`, and
 `new.target`. Derived constructors keep their initialization state in traced VM
 contexts, including arrows retained across yields and garbage collection. Fields,
-private members and static blocks remain explicit unsupported cases. Function
-subclassing is supported; Symbol is also a valid superclass, although `new Symbol`
-and a `super()` call to Symbol throw. Other intrinsic/native subclassing remains unsupported.
+private members and static blocks remain explicit unsupported cases. Function,
+Array, ArrayBuffer and DataView subclassing is supported; Symbol is also a valid
+superclass, although `new Symbol` and a `super()` call to Symbol throw. Remaining
+intrinsic/native subclassing is unsupported.
 Accessor-based superclass prototypes are explicitly rejected
 until class creation can suspend for that getter. Method parameters retain the
 existing destructuring/rest/default-parameter limits. Class name inference covers
@@ -261,8 +271,9 @@ bindings cannot replace internal constructors or well-known keys.
 coercion and falling back to the Array brand only when the hook is undefined.
 Live length and indexed reads preserve holes, abrupt exits and safe-integer limits.
 Array subclasses preserve `newTarget` and read its prototype before argument
-validation. Other native builtin superclass support, Proxy and cross-realm object
-transfer remain explicit limitations. Ordinary guest functions have readonly,
+validation. ArrayBuffer and DataView also preserve `newTarget`; intrinsic
+superclasses beyond those listed above, Proxy and cross-realm object transfer
+remain explicit limitations. Ordinary guest functions have readonly,
 configurable name/length properties and writable, nonconfigurable prototypes.
 
 `Function.prototype.bind` captures the target's internal prototype before any

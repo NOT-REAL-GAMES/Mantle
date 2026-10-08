@@ -1,0 +1,103 @@
+# ES2025 binary data
+
+This is the implementation contract for nonshared binary data in the JavaScript
+lane of Rustscript. [STATUS.md](STATUS.md) records verified support and remaining
+failures. It does not change authored Rustscript's type system, expose file or
+device access, or establish browser API compatibility.
+
+The authority is ECMA-262, 16th edition: `ToIndex`, ArrayBuffer, DataView, numeric
+byte conversion and the integer-indexed object algorithms. The ES2025 Test262
+corpus and its original helper contracts stay pinned by
+[the conformance workflow](../tools/test262-es2025/README.md).
+
+## Storage and execution
+
+An ArrayBuffer owns one allocation. Views retain the buffer's identity, offset
+and either a fixed length or an automatic length; views do not copy its bytes.
+Garbage collection follows the view-to-buffer reference. Detached state is
+distinct from an attached buffer whose length is zero.
+
+Resizable buffers retain their maximum length after detachment, so `resizable`
+can remain true while `byteLength` and `maxByteLength` return zero. Fixed views
+can become out of bounds after shrinking and become usable again after growth.
+Length-tracking views derive their current length from the buffer. DataView's
+length and offset accessors throw for detached or out-of-bounds views, while its
+`buffer` accessor retains the original object identity.
+
+The portable backing-store domain is **0 through 2,147,483,647 bytes**. It uses
+the signed byte-index range of Rust's `Vec` on the supported wasm32 target on
+all platforms. A block outside that domain fails allocation feasibility with
+`RangeError`, at the specified point in the algorithm. This is separate from
+`ToIndex`, which validates logical indices through `2^53−1` without clamping.
+
+Within that domain, a declared maximum records a bound; it does not reserve or
+commit that many bytes. Committed storage and temporary replacement/copy storage
+must fit the existing VM resource profile. Fuel, active-time and accounted-heap
+exhaustion remain fatal resource outcomes. The backend limit must never turn
+exhaustion of the smaller production quota into a catchable `RangeError`.
+
+Allocation capacity is admitted before allocation and counted once per owner.
+Zero initialization and copying run in bounded chunks through ordinary VM
+continuations. No borrowed byte slice may survive a guest callback, resize,
+detach, allocation safepoint or yield. Replacement storage is private until its
+initialization and copying succeed; failed or cancelled preparation must not
+detach the source or publish partially initialized data.
+
+Conversions and constructor/species lookups use normal resumable guest calls.
+Bounds checks use current storage at the algorithm's specified witness points.
+For example, a DataView setter converts the index and value before checking
+whether conversion callbacks detached or resized its buffer.
+
+DataView loads and stores are unaligned and use explicit endianness, defaulting
+to big endian. Integer stores truncate and wrap rather than saturate. Float16
+rounds directly from binary64 using ties to even; it must not round through
+binary32. Signed zero and infinities are preserved, and NaN representations stay
+within the specification's permitted choices.
+
+## Connected implementation sequence
+
+1. Nonshared ArrayBuffer construction, metadata, species-aware slicing,
+   resizing, transfer, detachment and `isView`; DataView construction, accessors
+   and all Number-valued getters/setters, including Float16. Test262's trusted
+   detach function must invoke the same real detach operation.
+2. All ten Number typed-array constructors, including Float16Array, with shared
+   backing bytes and proper integer-indexed internal methods. Constructor
+   overloads, canonical numeric keys, virtual descriptors, receiver-dependent
+   writes and reflection are part of this foundation.
+3. Typed-array algorithms with their actual species, iteration, conversion and
+   resize rules. Generic Array implementations are reusable only where those
+   rules agree; typed arrays must not become ordinary property-per-element
+   Arrays.
+4. A genuine BigInt primitive and its operators/coercions before BigInt64Array,
+   BigUint64Array and DataView's BigInt methods. Number substitutes are not
+   acceptable.
+5. SharedArrayBuffer, agents and Atomics with a real shared-memory model and host
+   scheduling. Single-thread ordinary loads cannot establish this capability.
+
+Proxy, foreign realms, missing constructor reflection, syntax and harness
+dependencies remain explicit nonpasses until their corresponding mechanisms
+exist. The generic typed-array helpers must retain all required constructor
+families; reducing their lists would silently reduce the tested semantics.
+
+## Evidence
+
+The first storage/view selection includes the complete unchanged ArrayBuffer and
+DataView directories, plus constructor, reflection and Array/species controls.
+The connected nonshared selection includes the complete TypedArray and
+TypedArrayConstructors directories as those foundations land. Full native
+results remain necessary because shared object operations affect other families.
+
+Raw Test262 passes do not, by themselves, establish complete API support. In the
+first focused run, 24 DataView variants pass because calling an absent BigInt
+method produces the expected TypeError. Those outcomes remain in the unchanged
+report, with their source identities recorded in the checkpoint audit; they are
+not evidence of BigInt support. Keep execution verdicts and capability
+qualifications separate. Do not add test-ID branches or change feature admission
+after observing outcomes. Metadata tags alone cannot prove that every dependency
+or assertion exercised a supported operation.
+
+Tests must cover aliasing and collection, detached and out-of-bounds states,
+callbacks that resize or detach, allocation failure before commit, cancellation,
+zero filling, exact numeric conversions, endianness and native yields. Maintain
+separate evidence for portable execution, Apple builds, browser runtime,
+physical-device behavior and shipping eligibility. No simulator is required.

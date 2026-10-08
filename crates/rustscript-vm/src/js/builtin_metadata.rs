@@ -8,7 +8,17 @@ use super::*;
 
 fn builtin_length(name: &str) -> Option<u8> {
     Some(match name {
-        "Symbol"
+        "ArrayBuffer.prototype.transfer"
+        | "ArrayBuffer.prototype.transferToFixedLength"
+        | "ArrayBuffer.get [Symbol.species]"
+        | "ArrayBuffer.prototype.get byteLength"
+        | "ArrayBuffer.prototype.get maxByteLength"
+        | "ArrayBuffer.prototype.get resizable"
+        | "ArrayBuffer.prototype.get detached"
+        | "DataView.prototype.get buffer"
+        | "DataView.prototype.get byteLength"
+        | "DataView.prototype.get byteOffset"
+        | "Symbol"
         | "Symbol.prototype.description"
         | "Symbol.prototype.toString"
         | "Symbol.prototype.valueOf"
@@ -86,7 +96,21 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Error.prototype.toString"
         | "Math.random"
         | "[[content.legacyProtoGet]]" => 0,
-        "Symbol.for"
+        "ArrayBuffer"
+        | "DataView"
+        | "ArrayBuffer.isView"
+        | "ArrayBuffer.prototype.resize"
+        | "test262.detachArrayBuffer"
+        | "DataView.prototype.getInt8"
+        | "DataView.prototype.getUint8"
+        | "DataView.prototype.getInt16"
+        | "DataView.prototype.getUint16"
+        | "DataView.prototype.getInt32"
+        | "DataView.prototype.getUint32"
+        | "DataView.prototype.getFloat16"
+        | "DataView.prototype.getFloat32"
+        | "DataView.prototype.getFloat64"
+        | "Symbol.for"
         | "Symbol.keyFor"
         | "Symbol.prototype.@@toPrimitive"
         | "Date.prototype.[Symbol.toPrimitive]"
@@ -204,7 +228,17 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Math.log10"
         | "Math.sign"
         | "[[content.legacyProtoSet]]" => 1,
-        "RegExp"
+        "ArrayBuffer.prototype.slice"
+        | "DataView.prototype.setInt8"
+        | "DataView.prototype.setUint8"
+        | "DataView.prototype.setInt16"
+        | "DataView.prototype.setUint16"
+        | "DataView.prototype.setInt32"
+        | "DataView.prototype.setUint32"
+        | "DataView.prototype.setFloat16"
+        | "DataView.prototype.setFloat32"
+        | "DataView.prototype.setFloat64"
+        | "RegExp"
         | "RegExp.prototype.compile"
         | "parseInt"
         | "Function.prototype.apply"
@@ -248,7 +282,9 @@ fn builtin_length(name: &str) -> Option<u8> {
 pub(super) fn is_constructor(name: &str) -> bool {
     matches!(
         name,
-        "Object"
+        "ArrayBuffer"
+            | "DataView"
+            | "Object"
             | "Symbol"
             | "Function"
             | "Array"
@@ -279,7 +315,9 @@ impl JsRuntime {
         let name = match builtin {
             "Function.prototype.empty" | "ThrowTypeError" => "",
             "Symbol.prototype.description" => "get description",
-            "Array.get [Symbol.species]" => "get [Symbol.species]",
+            "Array.get [Symbol.species]" | "ArrayBuffer.get [Symbol.species]" => {
+                "get [Symbol.species]"
+            }
             "Iterator.prototype.[Symbol.iterator]" | "String.prototype.[Symbol.iterator]" => {
                 "[Symbol.iterator]"
             }

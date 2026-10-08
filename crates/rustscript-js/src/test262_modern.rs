@@ -4,9 +4,10 @@
 //! scripts. Only strict variants receive the prefix mandated by INTERPRETING.md;
 //! diagnostics retain that explicit line/byte offset. One fresh realm executes
 //! all harness scripts and the test, with unchanged production compiler/VM limits.
-//! Module evaluation/linking, async completion, agents and $262 host capabilities
-//! remain explicit blockers. A runner-only $262 accessor terminates actual access
-//! as unsupported (even inside try/catch); it does not emulate that host object.
+//! Module evaluation/linking, async completion and agents remain explicit
+//! blockers. The runner's $262 object exposes its actual realm global and the
+//! VM's real buffer-detach operation. Access to remaining host capabilities
+//! terminates as unsupported even inside try/catch.
 use crate::test262::{
     CompileFailure, Host, bounded, compile_script, runtime_failure, statistics,
     unsupported_evidence,
@@ -25,12 +26,21 @@ const MAX_TOTAL_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HARNESS: usize = 64;
 const STRICT_PREFIX: &str = "\"use strict\";\n";
 const HOST_SOURCE: &str = r#"
-Object.defineProperty(globalThis, '$262', {get: __mantle262MissingHost, configurable:true});
+Object.defineProperty(globalThis, '$262', {value:{}, writable:true, configurable:true});
+Object.defineProperty($262, 'global', {value:globalThis, writable:true, configurable:true});
+Object.defineProperty($262, 'detachArrayBuffer', {value:__mantle262Detach, writable:true, configurable:true});
+Object.defineProperty($262, 'createRealm', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'evalScript', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'gc', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'agent', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'IsHTMLDDA', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'AbstractModuleSource', {get:__mantle262MissingHost, configurable:true});
 Object.defineProperty(globalThis, 'print', {value:(function(S, emit) {
   return function print(value) { emit(S(value)); };
 })(String, __mantle262Print), writable:true, configurable:true});
 delete globalThis.__mantle262MissingHost;
 delete globalThis.__mantle262Print;
+delete globalThis.__mantle262Detach;
 "#;
 const HOST_URL: &str = "test262:host-setup";
 const ERRORS: &[&str] = &[
@@ -509,7 +519,7 @@ impl JsHost for ModernHost {
     ) -> Result<JsValue, JsException> {
         match name {
             "test262.missingHost" => {
-                let message = "Test262 $262 host capabilities are not implemented";
+                let message = "Requested Test262 $262 host capability is not implemented";
                 self.missing = Some(message.into());
                 Err(JsException::resource(message))
             }
@@ -697,10 +707,28 @@ impl ModernTest262Runner {
                         "async",
                     ));
                 }
-                if !self.request.host_requirements.is_empty() {
+                let missing_hosts: Vec<_> = self
+                    .request
+                    .host_requirements
+                    .iter()
+                    .filter(|name| {
+                        !matches!(
+                            name.as_str(),
+                            "global"
+                                | "$262.global"
+                                | "detachArrayBuffer"
+                                | "$262.detachArrayBuffer"
+                        )
+                    })
+                    .collect();
+                if !missing_hosts.is_empty() {
                     let reason = format!(
                         "Required Test262 host capabilities are not implemented: {}",
-                        self.request.host_requirements.join(", ")
+                        missing_hosts
+                            .iter()
+                            .map(|name| name.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
                     );
                     return Some(self.unsupported("test_runtime", &reason, "host"));
                 }
@@ -760,6 +788,14 @@ impl ModernTest262Runner {
                     "__mantle262Print",
                     JsValue::HostFunction("test262.print".into()),
                 );
+                match runtime.create_array_buffer_detacher() {
+                    Ok(detach) => runtime.define_global("__mantle262Detach", detach),
+                    Err(error) => {
+                        let report = runtime_failure(&runtime, &error, "host_setup");
+                        self.runtime = Some(runtime);
+                        return Some(self.finish(report));
+                    }
+                }
                 self.runtime = Some(runtime);
                 self.install_pending(Phase::RunHost)
             }
@@ -1065,12 +1101,11 @@ mod tests {
     #[test]
     fn helper_admission_covers_optional_family_branches_without_silent_omission() {
         for (name, missing) in [
-            ("resizableArrayBufferUtils.js", "ArrayBuffer"),
+            ("resizableArrayBufferUtils.js", "Uint8Array"),
             ("testTypedArray.js", "Float64Array"),
             ("testBigIntTypedArray.js", "Int8Array"),
             ("typeCoercion.js", "BigInt"),
             ("wellKnownIntrinsicObjects.js", "AggregateError"),
-            ("detachArrayBuffer.js", "$262.detachArrayBuffer"),
         ] {
             let report = case(with_include(
                 input("", "sloppy"),
@@ -1285,8 +1320,12 @@ mod tests {
     fn missing_hosts_are_explicit_even_when_caught_or_computed_dynamically() {
         for source in [
             "try{$262.createRealm();}catch(e){}",
-            "try{globalThis['$'+'262'];}catch(e){}",
-            "try{eval('$262.global');}catch(e){}",
+            "try{globalThis['$'+'262']['create'+'Realm'];}catch(e){}",
+            "try{eval('$262.evalScript');}catch(e){}",
+            "try{$262.gc();}catch(e){}",
+            "try{$262.agent;}catch(e){}",
+            "try{$262.IsHTMLDDA;}catch(e){}",
+            "try{$262.AbstractModuleSource;}catch(e){}",
         ] {
             let report = case(input(source, "sloppy"));
             category(&report, "unsupported");
@@ -1300,6 +1339,124 @@ mod tests {
             &case(input("var text='$262.createRealm()';", "sloppy")),
             "pass",
         );
+    }
+
+    #[test]
+    fn host_global_is_real_and_hidden_detach_capability_is_not_leaked() {
+        let source = r#"
+            if ($262.global !== globalThis || $262.global.$262 !== $262)
+                throw new Error('wrong host realm');
+            if (Object.getPrototypeOf($262) !== Object.prototype)
+                throw new Error('host is not ordinary');
+            if (typeof $262.detachArrayBuffer !== 'function')
+                throw new Error('missing detach');
+            if ('__mantle262Detach' in globalThis || '__mantle262MissingHost' in globalThis || '__mantle262Print' in globalThis)
+                throw new Error('private host hooks leaked');
+            var d = Object.getOwnPropertyDescriptor(globalThis, '$262');
+            if (!d.writable || !d.configurable || d.enumerable)
+                throw new Error('wrong host descriptor');
+            var f = Object.getOwnPropertyDescriptor($262, 'detachArrayBuffer');
+            if (!f.writable || !f.configurable || f.enumerable || f.value.length !== 1)
+                throw new Error('wrong detach descriptor');
+        "#;
+        for variant in ["sloppy", "strict", "raw"] {
+            category(&case(input(source, variant)), "pass");
+        }
+    }
+
+    #[test]
+    fn detach_helper_operates_on_real_storage_and_invalidates_existing_views() {
+        let source = r#"
+            var buffer = new ArrayBuffer(8, {maxByteLength:16});
+            var view = new DataView(buffer);
+            view.setUint32(0, 42);
+            $DETACHBUFFER(buffer);
+            if (!buffer.detached || buffer.byteLength !== 0 || buffer.maxByteLength !== 0 || !buffer.resizable)
+                throw new Error('detach did not change storage');
+            if (view.buffer !== buffer || !ArrayBuffer.isView(view))
+                throw new Error('detachment changed view identity');
+            var failures = 0;
+            try { view.getUint32(0); } catch (e) { if (e instanceof TypeError) failures++; }
+            try { view.byteLength; } catch (e) { if (e instanceof TypeError) failures++; }
+            try { view.byteOffset; } catch (e) { if (e instanceof TypeError) failures++; }
+            if (failures !== 3) throw new Error('detached view remained usable');
+            if ($262.detachArrayBuffer(buffer) !== undefined) throw new Error('repeat detach');
+        "#;
+        let helper = "function $DETACHBUFFER(buffer) { if (!$262 || typeof $262.detachArrayBuffer !== 'function') { throw new Test262Error('No method available to detach an ArrayBuffer'); } $262.detachArrayBuffer(buffer); }";
+        for variant in ["sloppy", "strict"] {
+            let report = case(with_include(
+                input(source, variant),
+                "detachArrayBuffer.js",
+                helper,
+            ));
+            category(&report, "pass");
+            assert_eq!(report["harnessScriptsCompleted"], 3);
+        }
+    }
+
+    #[test]
+    fn detaching_observes_internal_brand_and_key_without_coercion() {
+        let report = case(input(
+            r#"
+            var buffer = new ArrayBuffer(4), view = new DataView(buffer), failures = 0;
+            var key = {valueOf:function(){throw 'coerced';}, toString:function(){throw 'coerced';}};
+            view.setUint8(0, 99);
+            try {$262.detachArrayBuffer(buffer, key);} catch(e) {if(e instanceof TypeError) failures++;}
+            if (buffer.detached || view.getUint8(0) !== 99) throw new Error('wrong key detached');
+            try {$262.detachArrayBuffer(view);} catch(e) {if(e instanceof TypeError) failures++;}
+            try {$262.detachArrayBuffer(Object.create(ArrayBuffer.prototype));} catch(e) {if(e instanceof TypeError) failures++;}
+            try {$262.detachArrayBuffer();} catch(e) {if(e instanceof TypeError) failures++;}
+            if (failures !== 4) throw new Error('wrong brand/key exceptions');
+            Object.freeze(buffer);
+            if ($262.detachArrayBuffer.call(null, buffer, undefined) !== undefined || !buffer.detached)
+                throw new Error('detach depended on receiver/public writable state');
+        "#,
+            "sloppy",
+        ));
+        category(&report, "pass");
+    }
+
+    #[test]
+    fn native_detachment_during_conversion_rechecks_view_bounds() {
+        let report = case(input(
+            r#"
+            var buffer = new ArrayBuffer(4), view = new DataView(buffer), failed = false;
+            try {view.setUint32(0, {valueOf:function(){
+                for(var i=0;i<2000;i++){}
+                $262.detachArrayBuffer(buffer);
+                return 42;
+            }});} catch(e) {failed = e instanceof TypeError;}
+            if (!failed || !buffer.detached) throw new Error('stale view write');
+        "#,
+            "sloppy",
+        ));
+        category(&report, "pass");
+    }
+
+    #[test]
+    fn supplied_detach_capability_allows_harness_errors_to_remain_errors() {
+        let report = case(with_include(
+            input("", "sloppy"),
+            "detachArrayBuffer.js",
+            "throw new TypeError('actual harness error');",
+        ));
+        category(&report, "harness");
+        assert_eq!(report["phase"], "harness_runtime");
+    }
+
+    #[test]
+    fn supported_explicit_host_requirements_do_not_enable_missing_hosts() {
+        let mut request = input(
+            "if($262.global!==globalThis)throw new Error('global');$262.detachArrayBuffer(new ArrayBuffer(0));",
+            "sloppy",
+        );
+        request["metadata"]["hostRequirements"] = json!(["$262.global", "detachArrayBuffer"]);
+        category(&case(request.clone()), "pass");
+        request["metadata"]["hostRequirements"] = json!(["$262.detachArrayBuffer", "createRealm"]);
+        let report = case(request);
+        category(&report, "unsupported");
+        assert_eq!(report["missingCapability"], "host");
+        assert!(report["message"].as_str().unwrap().ends_with("createRealm"));
     }
     #[test]
     fn print_coercion_is_yieldable_bounded_and_preserves_utf16() {
