@@ -40,6 +40,8 @@ mod json;
 mod legacy_builtins;
 #[path = "math_coercion.rs"]
 mod math_coercion;
+#[path = "object_builtins.rs"]
+mod object_builtins;
 #[path = "object_spread.rs"]
 mod object_spread;
 #[path = "regexp_compile.rs"]
@@ -460,6 +462,7 @@ pub struct JsRuntime {
     array_values_function: u64,
     iterator_intrinsics: [u64; 9],
     spread_intrinsics: [u64; 3],
+    object_utility_intrinsics: [u64; 4],
     string_prototype: u64,
     number_prototype: u64,
     boolean_prototype: u64,
@@ -524,6 +527,7 @@ impl JsRuntime {
             array_values_function: 0,
             iterator_intrinsics: [0; 9],
             spread_intrinsics: [0; 3],
+            object_utility_intrinsics: [0; 4],
             string_prototype: 0,
             number_prototype: 0,
             boolean_prototype: 0,
@@ -3453,6 +3457,7 @@ impl JsRuntime {
     }
     fn initialize(&mut self) -> Result<(), JsError> {
         self.charge_bytes(std::mem::size_of_val(&self.spread_intrinsics))?;
+        self.charge_bytes(std::mem::size_of_val(&self.object_utility_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.argument_scratch))?;
         self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
         let as_id = |value| {
@@ -3714,6 +3719,10 @@ impl JsRuntime {
                     "entries",
                     "values",
                     "assign",
+                    "is",
+                    "hasOwn",
+                    "fromEntries",
+                    "getOwnPropertyDescriptors",
                     "getOwnPropertyNames",
                     "getPrototypeOf",
                     "setPrototypeOf",
@@ -3904,6 +3913,16 @@ impl JsRuntime {
                     return Err(JsException::type_error("original guest function source is not yet retained for Function.prototype.toString").into());
                 }
                 JsValue::string("function () { [native code] }")
+            }
+            "Object.is"
+            | "Object.hasOwn"
+            | "Object.fromEntries"
+            | "Object.getOwnPropertyDescriptors"
+            | "[[objectUtility.hasOwn]]"
+            | "[[objectUtility.entry]]"
+            | "[[objectUtility.define]]"
+            | "[[objectUtility.descriptor]]" => {
+                return self.call_object_utility(name, args, destination, host);
             }
             "Object" => {
                 if matches!(arg(0), JsValue::Undefined | JsValue::Null) {
@@ -5567,6 +5586,12 @@ impl JsRuntime {
                 .filter(|id| *id != 0),
         );
         pending.extend(self.spread_intrinsics.iter().copied().filter(|id| *id != 0));
+        pending.extend(
+            self.object_utility_intrinsics
+                .iter()
+                .copied()
+                .filter(|id| *id != 0),
+        );
         pending.extend(self.restricted_thrower);
         pending.extend(self.module_environments.iter().copied());
         let mut bytes = self.symbol_agent.owned_bytes()
@@ -5575,6 +5600,7 @@ impl JsRuntime {
                 * std::mem::size_of::<arguments_list::ScratchAdmission>()
             + std::mem::size_of_val(&self.iterator_intrinsics)
             + std::mem::size_of_val(&self.spread_intrinsics)
+            + std::mem::size_of_val(&self.object_utility_intrinsics)
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();

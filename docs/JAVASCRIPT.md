@@ -144,6 +144,42 @@ for. Custom regex execution in `replaceAll` and native-object prototype mutation
 remain outside this subset. Exposing a well-known Symbol does not implement its
 consuming protocol, and `Reflect.ownKeys` does not imply full Reflect support.
 
+The Object statics also include `is`, `hasOwn`, `fromEntries`, and
+`getOwnPropertyDescriptors`, with their standard names, arities and
+nonconstructibility. `Object.is` uses SameValue without coercion: NaN equals NaN,
+signed zero remains distinct, and objects and Symbols retain identity.
+`Object.hasOwn` first boxes its target, rejecting null and undefined before any
+key conversion, then performs yielding `ToPropertyKey`. It checks the resulting
+own descriptor without invoking a property getter or consulting a mutable
+`hasOwnProperty` method.
+
+`Object.getOwnPropertyDescriptors` snapshots all own keys, including
+nonenumerable and Symbol keys, then reads each current own descriptor. It returns
+fresh ordinary descriptor objects, preserving getter/setter identity without
+calling those accessors. Data descriptors retain live mapped Arguments values;
+string boxes expose their UTF-16 index and length descriptors. Both the outer
+result and descriptor fields use own data definitions, bypassing inherited
+setters and treating copied `__proto__` keys as data.
+
+`Object.fromEntries` creates an ordinary result and uses the shared synchronous
+iterator machinery. Each entry must be an object; it need not be an Array or
+iterable. Normal reads of entry properties `0` and `1` occur in that order before
+the key undergoes yielding `ToPropertyKey`. Definitions create writable,
+enumerable, configurable own data properties; later duplicate keys replace the
+value without changing key order. Iterator acquisition and stepping failures do
+not close the iterator. Invalid entries, entry-property failures and key
+conversion failures close it, preserving the original throw over close errors.
+Getters, coercions and cleanup can yield while retaining source locations and GC
+roots. Fatal resource exhaustion and cancellation bypass guest cleanup.
+
+The native host interface has ordinary property reads but does not yet supply
+the own-descriptor contract required by `hasOwn` and
+`getOwnPropertyDescriptors`; those native targets are explicitly unsupported.
+Native entry objects can still participate in `fromEntries` through normal reads
+of `0` and `1`. Existing `assign`, `entries` and `values` are unchanged by these
+additions; this does not establish complete native enumeration or descriptor
+semantics.
+
 Synchronous `for...of` uses the shared iterator protocol: observable
 `Symbol.iterator` lookup, a cached `next` method, and ordered `done`/`value`
 access. Assignment targets and simple var/let/const bindings are supported;
@@ -357,6 +393,16 @@ and individual native descriptor scans remain instruction-atomic and may exceed
 one 4 ms slice. Ordinary property lookup is linear, so copying many properties
 can still require quadratic aggregate scans. The production limits are unchanged.
 
+The new Object statics use those same global limits. Descriptor enumeration owns
+and releases a traced key snapshot through normal return, exception unwinding
+and cancellation. Its shared own-data definition path also checks key storage
+and target capacity before growth. `fromEntries` retains the current iterator,
+entry, converted key and partial result across yielding operations. String
+comparisons and native descriptor scans charge proportional work. Snapshot
+preparation/sorting, individual scans and definitions remain instruction-atomic;
+yielding guest callbacks do not imply a strict 4 ms bound for every native
+operation. Linear property storage can still cause quadratic aggregate work.
+
 Native DOM/source/callback accounting is separately bounded and reported.
 DOM operations charge measured node visits and byte work. Bytecode, names and
 constants count toward retained VM memory; allocation growth triggers collection.
@@ -390,7 +436,22 @@ reentrant next throws and an escaping length-getter error completes the iterator
 Seven spread checks also use fixed normative expectations: six direct-eval cases
 and implicit derived-constructor argument forwarding. Node's observations remain
 diagnostic evidence rather than the oracle for those cases; the remaining checks
-in those regression suites compare directly against Node. Unsupported
+in those regression suites compare directly against Node.
+Five `Object.fromEntries` checks likewise use explicit edition-16 expectations:
+a throwing `next`, a primitive next result, throwing `done` or `value` getters,
+and a noncallable `next` must not access the iterator's `return` property.
+[AddEntriesFromIterable §24.1.1.2 step 2.a](https://262.ecma-international.org/16.0/#sec-add-entries-from-iterable)
+propagates `IteratorStepValue` failures directly, before its close regions.
+The recorded Node 18 reference instead accesses/calls `return` in these cases.
+The five unchanged guest programs assert an empty return-access log and retain
+Node observations as diagnostics; the other 117 Object-builtin cases remain
+differentials. The original test source, SHA-256 and byte-identical 26,452-byte
+case-definition proof are preserved under
+`artifacts/test262-es2025/object-builtins/oracle-review/`; the initial five
+discrepancies remain in `object-builtins/checks-compile-fix/node.log` under the
+same evidence root. Throwing return methods alone would not prove no-close,
+because IteratorClose preserves the original throw; the local side-effect logs
+make that distinction observable. Unsupported
 regular-expression syntax is also explicit. Strict eval has isolated bindings and inherits caller strictness; non-string and
 shadowed eval calls retain their normal behavior.
 Full ES2025 conformance is not claimed; historical ES5 parity is also incomplete. Invalid syntax, exhausted resources

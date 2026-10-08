@@ -74,6 +74,67 @@ fn scan_work(object: &Object, name: &Key) -> u64 {
     })
 }
 
+/// A key already normalized by ToPropertyKey, or the current captured key of a
+/// private snapshot. Borrowing either form avoids an unaccounted key clone.
+pub(super) enum DataKey {
+    Primitive(JsValue),
+    Snapshot(u64),
+}
+#[derive(Clone, Copy)]
+pub(super) enum KeyRef<'a> {
+    String(&'a [u16]),
+    Symbol(&'a JsSymbol),
+}
+impl KeyRef<'_> {
+    pub(super) fn matches(self, key: &Key) -> bool {
+        match (self, key) {
+            (Self::String(left), Key::String(right)) => left == right,
+            (Self::Symbol(left), Key::Symbol(right)) => left == right,
+            _ => false,
+        }
+    }
+    pub(super) fn index(self) -> Option<u32> {
+        match self {
+            Self::String(text) => array_index(text),
+            _ => None,
+        }
+    }
+    pub(super) fn scan_work(self, object: &Object) -> u64 {
+        object.properties.iter().fold(1u64, |work, property| {
+            let comparison = match (self, &property.key) {
+                (Self::String(left), Key::String(right)) if left.len() == right.len() => {
+                    left.len() as u64
+                }
+                _ => 0,
+            };
+            work.saturating_add(2).saturating_add(comparison)
+        })
+    }
+    fn payload(self) -> Result<usize, JsError> {
+        match self {
+            Self::String(text) => text.len().checked_mul(2).ok_or_else(overflow),
+            Self::Symbol(symbol) => Ok(symbol.owned_bytes()),
+        }
+    }
+    fn copy_work(self) -> u64 {
+        match self {
+            Self::String(text) => text.len() as u64 + 1,
+            _ => 1,
+        }
+    }
+    fn copy(self) -> Result<Key, JsError> {
+        match self {
+            Self::String(text) => {
+                let mut copy = Vec::new();
+                copy.try_reserve_exact(text.len()).map_err(|_| overflow())?;
+                copy.extend_from_slice(text);
+                Ok(Key::String(copy))
+            }
+            Self::Symbol(symbol) => Ok(Key::Symbol(symbol.clone())),
+        }
+    }
+}
+
 impl JsRuntime {
     fn spread_state(&self, id: u64) -> Result<&SpreadState, JsError> {
         match &self.get_object(id).map_err(|_| invalid())?.kind {
@@ -227,6 +288,48 @@ impl JsRuntime {
             });
         Ok(())
     }
+    pub(super) fn descriptor_snapshot(&mut self, source: u64, target: u64) -> Result<u64, JsError> {
+        if matches!(
+            self.get_object(source)?.kind,
+            ObjectKind::ArgumentList(_)
+                | ObjectKind::IteratorRecord(_)
+                | ObjectKind::ObjectSpread(_)
+                | ObjectKind::Json(_)
+                | ObjectKind::LegacyString(_)
+                | ObjectKind::HtmlString(_)
+                | ObjectKind::DynamicFunction(_)
+        ) {
+            return Err(JsError::Verification(
+                "private state is not a descriptor source".into(),
+            ));
+        }
+        let JsValue::Object(state) = self.object(
+            ObjectKind::ObjectSpread(Box::new(SpreadState {
+                source: Some(source),
+                target: Some(target),
+                keys: Vec::new(),
+                cursor: 0,
+                admission: 0,
+                collection: self.stats.collections,
+                released: false,
+            })),
+            None,
+        )?
+        else {
+            return Err(JsError::Verification(
+                "descriptor snapshot allocation returned a non-object".into(),
+            ));
+        };
+        if let Err(error) = self.spread_snapshot(state) {
+            self.release_object_spread(state);
+            return Err(error);
+        }
+        Ok(state)
+    }
+    pub(super) fn snapshot_descriptor(&mut self, state: u64) -> ResultValue {
+        let source = self.spread_state(state)?.source.ok_or_else(invalid)?;
+        self.own_descriptor_object(source, DataKey::Snapshot(state))
+    }
     pub(super) fn copy_data_properties(
         &mut self,
         target: JsValue,
@@ -323,7 +426,7 @@ impl JsRuntime {
             }
         }
     }
-    fn spread_intrinsic(&mut self, index: usize) -> Result<JsValue, JsError> {
+    pub(super) fn spread_intrinsic(&mut self, index: usize) -> Result<JsValue, JsError> {
         const NAMES: [&str; 3] = [
             "[[objectSpread.next]]",
             "[[objectSpread.enumerable]]",
@@ -418,18 +521,43 @@ impl JsRuntime {
         Ok(InvocationResult::Value(result))
     }
     fn object_spread_define(&mut self, state: u64, value: JsValue) -> Result<(), Fault> {
-        let snapshot = self.spread_state(state)?;
-        let target = snapshot.target.ok_or_else(invalid)?;
+        let target = self.spread_state(state)?.target.ok_or_else(invalid)?;
+        self.define_ordinary_data(target, DataKey::Snapshot(state), value)
+    }
+    pub(super) fn data_key<'a>(&'a self, name: &'a DataKey) -> Result<KeyRef<'a>, JsError> {
+        match name {
+            DataKey::Snapshot(state) => match self.spread_state(*state)?.current()? {
+                Key::String(text) => Ok(KeyRef::String(text)),
+                Key::Symbol(symbol) => Ok(KeyRef::Symbol(symbol)),
+            },
+            DataKey::Primitive(JsValue::String(text)) => Ok(KeyRef::String(text)),
+            DataKey::Primitive(JsValue::Symbol(symbol)) => Ok(KeyRef::Symbol(symbol)),
+            _ => Err(JsError::Verification(
+                "own definition requires a normalized property key".into(),
+            )),
+        }
+    }
+    pub(super) fn define_ordinary_data(
+        &mut self,
+        target: u64,
+        source: DataKey,
+        value: JsValue,
+    ) -> Result<(), Fault> {
+        if !matches!(self.get_object(target)?.kind, ObjectKind::Ordinary) {
+            return Err(
+                JsError::Verification("own definition target must be ordinary".into()).into(),
+            );
+        }
         let count = self.get_object(target)?.properties.len();
         // One lookup plus the possible Vec relocation, before any mutation.
-        let work = scan_work(self.get_object(target)?, snapshot.current()?);
+        let work = self.data_key(&source)?.scan_work(self.get_object(target)?);
         self.charge(work.saturating_add(count as u64).saturating_add(1))?;
-        let name = self.spread_state(state)?.current()?;
+        let name = self.data_key(&source)?;
         let object = self.get_object(target)?;
         let previous = object
             .properties
             .iter()
-            .position(|property| property.key == *name);
+            .position(|property| name.matches(&property.key));
         if let Some(index) = previous {
             if !object.properties[index].configurable {
                 return Err(JsException::type_error(
@@ -440,16 +568,16 @@ impl JsRuntime {
         } else if !object.extensible {
             return Err(JsException::type_error("spread target object is not extensible").into());
         }
-        let key_bytes = key_payload(name)?;
+        let key_bytes = name.payload()?;
         let payload = key_bytes
             .checked_add(value_bytes(&value))
             .and_then(|bytes| bytes.checked_add(96))
             .ok_or_else(overflow)?;
-        self.charge(name.as_string().map_or(1, |text| text.len() as u64 + 1))?;
+        self.charge(name.copy_work())?;
         self.admit_spread_temporary(payload)?;
         let mut admission = payload;
         let prepare = (|| {
-            let name = clone_key(self.spread_state(state)?.current()?)?;
+            let name = self.data_key(&source)?.copy()?;
             // try_reserve_exact may still report a larger capacity. Include
             // that real storage in both retained accounting and failure unwind.
             let extra = name

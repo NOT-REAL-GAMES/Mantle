@@ -3,6 +3,158 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Object utility methods and current own descriptors
+
+The JavaScript VM now implements `Object.is`, `Object.hasOwn`,
+`Object.fromEntries` and `Object.getOwnPropertyDescriptors`, including standard
+metadata and nonconstructibility. SameValue preserves NaN, signed-zero and
+object/Symbol identity. `hasOwn` boxes the target before converting its key and
+checks presence without reading a getter. `fromEntries` acquires and caches its
+iterator, reads each entry's key then value before key conversion, and defines
+own data properties without invoking inherited setters or changing `__proto__`.
+
+Iterator-step failures propagate without closing; entry-processing failures close
+while preserving the original throw. Continuation frames retain live values across
+yields and clear completed entry temporaries. Descriptor snapshots retain original
+key order, recheck each current descriptor, preserve mapped Arguments and UTF-16
+string indices, and expose accessor identity without calling getters. Snapshot
+storage releases on completion, exceptions, cancellation and admission failure.
+
+New descriptor-dependent operations on native host targets explicitly report the
+missing own-descriptor capability; ordinary native reads in `fromEntries` remain
+supported. Existing `assign`, `entries` and `values` are regression coverage,
+not rewritten implementations. No quotas or collection thresholds changed.
+Native scans, snapshot sorting and definition remain instruction-atomic; linear
+property storage can still produce aggregate quadratic work. Hard universal
+four-millisecond preemption and universal preallocation admission are not claimed.
+
+Five initial Node 18 differentials disagreed on iterator-step failures. The frozen
+ES2025 AddEntriesFromIterable and IteratorStepValue algorithms require Mantle's
+no-close behavior. All 122 guest programs remain byte-identical: 117 retain Node
+differentials and five assert fixed edition-16 results while recording Node's
+observations. Initial failing logs, exact clauses and source hashes are retained.
+Upstream tests with throwing `return` methods alone cannot detect a suppressed
+close; local side-effect checks observe whether `return` was accessed. No runtime
+behavior changed to match the older reference. The initial missing-helper compile
+failure and later Clippy private-helper naming failure are also preserved.
+
+Portable verification passes **944 Rust tests and 1,340 Node checks**, formatting,
+workspace/target Clippy, the WASM build and standalone native probe. Two existing
+ignored Rust checks are excluded; Node has zero skips. New tests comprise nine
+VM checks, 20 frontend checks and 122 Node cases. The standalone probe does not
+establish page-WASM execution.
+
+The immutable eight-group selection covers **339 sources and 646 unique variants**.
+It completes **548 pass / 28 fail / 70 unsupported**, versus **312 pass / 264 fail /
+70 unsupported** before this change: **236 additional passes**, preserving all 312
+prior passes. No source, metadata, harness, execution profile or verdict policy
+changed. Both pre- and post-Clippy-rename attempts match all identities and raw
+outcomes. Six prior `hasOwn` and two prior descriptor passes were expected-TypeError
+tests that passed even with the methods missing; new existence and valid-argument
+nonconstructor checks prevent treating that as proof of implementation.
+
+Remaining selected failures are **26 Proxy-dependent variants** and **two existing
+RegExp instance-property-layout failures**, now exposed by correct descriptor
+reflection. Unsupported prerequisites comprise 14 `Reflect.construct` harness
+cases and 56 generator/async/private-method syntax cases. The seven Object-method
+directories and object-spread group remain selected without capability-based exclusions.
+There are no focused resource, timeout, internal, verification or protocol outcomes.
+
+The first complete native attempt recorded **33,887 pass / 8,404 fail / 37,922
+unsupported / 72 harness / 125 resource**. Its 236 fail-to-pass gains were accompanied
+by two prior-pass `decodeURIComponent/S15.1.3.2_A2.4_T1.js` variants crossing the
+unchanged two-second active-work limit. Both failed records remain preserved.
+The new methods now dispatch through the existing builtin match, avoiding an
+extra classification check on unrelated calls. Three before/after CLI samples
+per variant retain identical instructions and charged units and all pass; their
+timings overlap, so they establish neither a speedup nor native recovery. No
+resource limits or upstream tests changed.
+
+The final **macOS Release, offscreen GPU** run completes **80,410/80,410** variants:
+**33,887 pass / 8,404 fail / 37,922 unsupported / 72 harness / 125 resource**, with
+**zero timeout, internal, verification or protocol outcomes**. There are **236
+fail-to-pass and two pass-to-resource transitions**, a net gain of **234 passes**;
+**33,651 of 33,653 prior passes are retained**, and **80,172 categories are unchanged**.
+The original decodeURIComponent pair now passes at **1,987,687 / 1,969,206
+microseconds**, but the corresponding `decodeURI/S15.1.3.1_A2.4_T1.js` pair hits the
+two-second limit. **These two regressions remain unresolved performance blockers.**
+The two attempts have identical aggregate counts but different failing URI pairs;
+no causal performance improvement is established by the dispatch change.
+
+All **646 selected variants** agree with the completed native report in original
+ID, source hash, category and raw verdict reason. Streaming full-report validation
+checks ordered source identity, original metadata, count conservation and complete
+EOF. Matching reports alone do not prove semantics. All nine native suite checks
+pass, including progress, filtering, pagination and GPU readback. The generic
+null/undefined message remains in **354 other failing variants**; its wording
+does not identify one universal cause. The original screenshot's legacy builtin
+families were fixed in `a644c07`.
+
+The full run records **186,486,024 microseconds active work**, **4,420,253 bytes peak
+VM heap**, **2,771,357 bytes peak native source buffers**, **11,942,504 bytes retained
+UI diagnostics**, and a **90,014,377-byte** disk report. Source buffers return to zero.
+
+All five Apple builds pass, using one compiler job and existing caches. Both
+macOS configurations pass **194 fixture assertions plus native button dispatch**;
+both physical iPhone configurations pass **113 fixture assertions**. All four
+configurations pass **15 live HTML5test checks**, retaining the honest **15/588**
+score and unsupported HTML/CSS diagnostics. Final reload maximum job active time
+is **1,647,638 / 247,169 microseconds** on macOS Debug/Release and **1,463,594 /
+202,717 microseconds** on iOS Debug/Release. Both macOS runs record 193 collections;
+GC active time is **1,002,775 / 112,850 microseconds**, peak accounted heap
+**9,620,873 / 9,620,393 bytes**. These are individual observations, not general
+performance claims. Four nonfatal AppIntents metadata-extraction warnings remain.
+
+The iPhone became available during verification. An earlier successful 113-check
+Debug run was initially rejected by the evidence wrapper because iOS uses the
+runtime label `Document-owned Rustscript VM`; macOS prefixes that label with
+`Mantle`. The wrapper now validates the platform's actual source-defined label,
+with all other run-ID, assertion, physical-device and freshness checks unchanged.
+Its original report and revalidation remain preserved. No simulator or new
+manual-touch acceptance is claimed; existing Xcode files retain their saved hashes.
+
+The user's separate complete phone report was copied and validated against every
+original source identity. It records **33,845 pass / 8,404 fail / 37,922 unsupported /
+72 harness / 167 resource**, **398,035,391 microseconds active work**, and **4,420,253
+bytes peak VM heap**. Relative to the initial Mac report, exactly 42 passes become
+active-time resource outcomes; all other categories and nonresource diagnostics
+match. The most recent agent install was Debug, but this manual run's executable
+identity is not independently proven. It is not final-source Release evidence.
+
+The final Release app is installed. Its fixture and HTML5test executions above
+are verified; the phone required its passcode before the additional full Release
+conformance run could start, so **that full physical Release run remains pending**.
+The separate saved manual report must not substitute for this final-source gate.
+
+Release logical bundles, including the compressed suite and license, are
+**19,146,417 bytes CLI / 21,994,160 bytes Xcode macOS / 21,860,695 bytes iPhone**
+(**18.26 / 20.98 / 20.85 MiB**), all below 64 MiB. All eight offscreen performance
+targets pass. Median launch-to-first-submission is **220.70 ms** (previous 204.52),
+range **209.41–1,638.35 ms**, retaining the slow sample. Blank/counter post-idle
+footprint is **35.16 / 40.67 MiB** (previous 34.97 / 40.77); idle CPU is **0.049% /
+0.055%** of one core over 30 seconds (previous 0.051% / 0.066%). GPU submissions
+remain **2/3**, VM frame calls **1/3**, textures **12,443,201 / 13,491,777 bytes** and
+buffers **832 / 66,112 bytes**, excluding swapchain bytes. Neither these measurements
+nor the accounted VM heap establish total iPhone memory or display-presentation
+performance.
+
+Evidence is under `artifacts/test262-es2025/object-builtins/`: immutable selection,
+focused/native comparisons, both complete native attempts, initial failed checks,
+reference-oracle review, physical-device records, the copied user run, GPU captures,
+source hashes, build logs and measurements. The reproducible source patch and
+temporary-index replay proof exclude the three preserved Xcode edits. No tests,
+limits, unsupported verdicts or elapsed-time failures were hidden to increase the
+score. Apple builds, browser-runtime checks, physical execution, page-WASM and
+worldwide distribution remain distinct gates.
+
+ES2025 parity remains incomplete. Proxy, RegExp reflection, typed-array/buffer
+support, generators/async/private methods and other facilities remain gaps.
+`ArrayBuffer`, `DataView`, numeric typed arrays, `SharedArrayBuffer` and `Atomics`
+are currently absent; the unchanged TypedArray directory has **0 pass / 28 fail /
+2,824 unsupported variants**, many blocked by missing harness prerequisites.
+A read-only RegExp prototype/accessor follow-up inventory is preserved separately.
+The next section records the previous checkpoint.
+
 ## Object literal spread and strict Arguments descriptors
 
 The JavaScript frontend now lowers object literal spread into a verified
