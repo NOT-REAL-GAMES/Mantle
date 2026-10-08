@@ -8,7 +8,11 @@ use super::*;
 
 fn builtin_length(name: &str) -> Option<u8> {
     Some(match name {
-        "Function.prototype.empty"
+        "Symbol"
+        | "Symbol.prototype.description"
+        | "Symbol.prototype.toString"
+        | "Symbol.prototype.valueOf"
+        | "Function.prototype.empty"
         | "ThrowTypeError"
         | "Object.prototype.toString"
         | "Object.prototype.valueOf"
@@ -64,7 +68,13 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Error.prototype.toString"
         | "Math.random"
         | "[[content.legacyProtoGet]]" => 0,
-        "Object"
+        "Symbol.for"
+        | "Symbol.keyFor"
+        | "Symbol.prototype.@@toPrimitive"
+        | "Date.prototype.[Symbol.toPrimitive]"
+        | "Object.getOwnPropertySymbols"
+        | "Reflect.ownKeys"
+        | "Object"
         | "Function"
         | "Array"
         | "String"
@@ -215,6 +225,7 @@ pub(super) fn is_constructor(name: &str) -> bool {
     matches!(
         name,
         "Object"
+            | "Symbol"
             | "Function"
             | "Array"
             | "String"
@@ -243,6 +254,10 @@ impl JsRuntime {
         };
         let name = match builtin {
             "Function.prototype.empty" | "ThrowTypeError" => "",
+            "Symbol.prototype.description" => "get description",
+            "Symbol.prototype.@@toPrimitive" | "Date.prototype.[Symbol.toPrimitive]" => {
+                "[Symbol.toPrimitive]"
+            }
             "[[content.legacyProtoGet]]" => "get __proto__",
             "[[content.legacyProtoSet]]" => "set __proto__",
             _ => builtin.rsplit('.').next().expect("nonempty builtin name"),

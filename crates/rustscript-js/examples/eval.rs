@@ -84,6 +84,7 @@ fn normalized(value: &JsValue) -> Value {
     match value {
         JsValue::Undefined => json!({"type":"undefined"}),
         JsValue::Null => json!({"type":"null"}),
+        JsValue::Symbol(_) => json!({"type":"symbol"}),
         JsValue::Boolean(value) => json!({"type":"boolean","value":value}),
         JsValue::String(units) => json!({"type":"string","units":units.as_ref()}),
         JsValue::Number(value) => {

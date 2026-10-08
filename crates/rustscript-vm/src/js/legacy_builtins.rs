@@ -153,7 +153,7 @@ impl JsRuntime {
                 JsValue::string(text)
             }
             "[[legacy.escapeInit]]" | "[[legacy.unescapeInit]]" => {
-                let input = self.to_units(&input)?;
+                let input = self.coerce_units(&input)?;
                 self.object(
                     ObjectKind::LegacyString(Box::new(StringTransform {
                         input,

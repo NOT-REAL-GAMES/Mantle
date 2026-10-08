@@ -20,7 +20,7 @@ impl JsRuntime {
         let JsValue::Object(id) = object else {
             return None;
         };
-        let property = self.own_descriptor(*id, &key(name)).ok()??;
+        let property = self.own_descriptor(*id, &pkey(name)).ok()??;
         (!property.accessor).then_some(property.value)
     }
 
@@ -88,7 +88,7 @@ impl JsRuntime {
         }
         result.prototype_depth_exceeded = current.is_some();
         for (field, destination) in [("name", &mut result.name), ("message", &mut result.message)] {
-            if let Ok(Some(property)) = self.descriptor(*id, &key(field))
+            if let Ok(Some(property)) = self.descriptor(*id, &pkey(field))
                 && !property.accessor
                 && let JsValue::String(value) = property.value
             {
@@ -144,7 +144,7 @@ mod tests {
             .unwrap()
             .properties
             .push(Property {
-                key: key("name"),
+                key: pkey("name"),
                 value: JsValue::Undefined,
                 getter: Some(JsValue::HostFunction("must-not-run".into())),
                 setter: None,

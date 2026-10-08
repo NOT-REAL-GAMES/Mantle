@@ -1068,7 +1068,7 @@ mod tests {
             ("resizableArrayBufferUtils.js", "ArrayBuffer"),
             ("testTypedArray.js", "Float64Array"),
             ("testBigIntTypedArray.js", "Int8Array"),
-            ("typeCoercion.js", "Symbol"),
+            ("typeCoercion.js", "BigInt"),
             ("wellKnownIntrinsicObjects.js", "AggregateError"),
             ("detachArrayBuffer.js", "$262.detachArrayBuffer"),
         ] {

@@ -1,4 +1,4 @@
-use super::{JsError, JsLocation, JsValue};
+use super::{JsError, JsLocation, JsValue, JsWellKnownSymbol};
 
 #[derive(Clone, Debug)]
 pub struct JsProgram {
@@ -201,12 +201,35 @@ pub enum JsInstruction {
         dst: u16,
         value: u16,
     },
+    /// Intrinsic ToPropertyKey with string-hint object coercion that may yield.
+    /// The destination retains the primitive String or Symbol identity.
+    ToPropertyKey {
+        dst: u16,
+        value: u16,
+    },
+    /// The input is already primitive; Symbol is preserved without ToString.
+    PrimitiveToPropertyKey {
+        dst: u16,
+        value: u16,
+    },
+    /// Check a reference base before its deferred property-key conversion.
+    RequireObjectCoercible {
+        value: u16,
+    },
+    /// A canonical ES2025 symbol, independent of mutable guest globals.
+    WellKnownSymbol {
+        dst: u16,
+        symbol: JsWellKnownSymbol,
+    },
     PrimitiveHint {
         dst: u16,
         value: u16,
         hint: u16,
     },
     ThrowTypeError {
+        message: String,
+    },
+    ThrowReferenceError {
         message: String,
     },
     EnterScope {
@@ -228,6 +251,13 @@ pub enum JsInstruction {
         dst: u16,
         function: u32,
         name: String,
+    },
+    /// Contextual SetFunctionName for an anonymous literal definition. The key
+    /// has already been converted once and retains String or Symbol identity.
+    SetFunctionName {
+        function: u16,
+        key: u16,
+        kind: JsClassMethodKind,
     },
     DefineAccessor {
         object: u16,
@@ -364,6 +394,7 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     })?;
                 }
                 JsInstruction::Constant { dst, .. }
+                | JsInstruction::WellKnownSymbol { dst, .. }
                 | JsInstruction::GetName { dst, .. }
                 | JsInstruction::TypeOfName { dst, .. }
                 | JsInstruction::This { dst }
@@ -421,6 +452,8 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 }
                 JsInstruction::Move { dst, src }
                 | JsInstruction::PrimitiveToString { dst, value: src }
+                | JsInstruction::ToPropertyKey { dst, value: src }
+                | JsInstruction::PrimitiveToPropertyKey { dst, value: src }
                 | JsInstruction::ToString { dst, value: src } => registers.extend([*dst, *src]),
                 JsInstruction::DeleteName { dst, .. } => {
                     if function.strict {
@@ -441,11 +474,17 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     registers.extend([*src, *enabled]);
                 }
                 JsInstruction::SetName { src, .. }
+                | JsInstruction::RequireObjectCoercible { value: src }
                 | JsInstruction::InitializeName { src, .. }
                 | JsInstruction::Return { value: src }
                 | JsInstruction::Throw { value: src } => registers.push(*src),
+                JsInstruction::ThrowTypeError { message }
+                | JsInstruction::ThrowReferenceError { message } => {
+                    if message.len() > 4096 {
+                        return Err(fail("intrinsic error message exceeds 4096 bytes"));
+                    }
+                }
                 JsInstruction::DeclareName { .. }
-                | JsInstruction::ThrowTypeError { .. }
                 | JsInstruction::PopCatch
                 | JsInstruction::EndFinally
                 | JsInstruction::EnterScope { .. }
@@ -466,6 +505,9 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 JsInstruction::GetProperty { dst, object, key }
                 | JsInstruction::DeleteProperty { dst, object, key } => {
                     registers.extend([*dst, *object, *key])
+                }
+                JsInstruction::SetFunctionName { function, key, .. } => {
+                    registers.extend([*function, *key])
                 }
                 JsInstruction::PrimitiveHint { dst, value, hint } => {
                     registers.extend([*dst, *value, *hint])

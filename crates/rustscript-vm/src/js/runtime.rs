@@ -32,18 +32,26 @@ mod inspection;
 mod json;
 #[path = "legacy_builtins.rs"]
 mod legacy_builtins;
+#[path = "math_coercion.rs"]
+mod math_coercion;
 #[path = "regexp_compile.rs"]
 mod regexp_compile;
 #[path = "string_html.rs"]
 mod string_html;
 #[path = "strings_exotic.rs"]
 mod strings_exotic;
+#[path = "symbol_coercion.rs"]
+mod symbol_coercion;
+#[path = "symbol_protocol_guards.rs"]
+mod symbol_protocol_guards;
+#[path = "symbols.rs"]
+mod symbols;
 pub use inspection::JsExceptionInfo;
 
 const MAX_HEAP: usize = 32 * 1024 * 1024;
 const MAX_PROGRAMS: usize = 256;
 static NEXT_REALM: AtomicU64 = AtomicU64::new(1);
-type Key = Vec<u16>;
+type Key = JsPropertyKey;
 
 #[derive(Clone, Debug)]
 pub struct JsLimits {
@@ -134,6 +142,39 @@ pub trait JsHost {
     fn keys(&mut self, _object: u64) -> Result<Vec<Vec<u16>>, JsException> {
         Ok(Vec::new())
     }
+    fn get_key(&mut self, object: u64, key: &JsPropertyKey) -> Result<JsValue, JsException> {
+        match key.as_string() {
+            Some(name) => self.get(object, name),
+            None => Err(JsException::unsupported(
+                "native host Symbol properties are unavailable",
+            )),
+        }
+    }
+    fn set_key(
+        &mut self,
+        object: u64,
+        key: &JsPropertyKey,
+        value: JsValue,
+    ) -> Result<(), JsException> {
+        match key.as_string() {
+            Some(name) => self.set(object, name, value),
+            None => Err(JsException::unsupported(
+                "native host Symbol properties are unavailable",
+            )),
+        }
+    }
+    fn delete_key(&mut self, object: u64, key: &JsPropertyKey) -> Result<bool, JsException> {
+        match key.as_string() {
+            Some(name) => self.delete(object, name),
+            None => Err(JsException::unsupported(
+                "native host Symbol properties are unavailable",
+            )),
+        }
+    }
+    fn own_keys(&mut self, object: u64) -> Result<Vec<JsPropertyKey>, JsException> {
+        self.keys(object)
+            .map(|keys| keys.into_iter().map(JsPropertyKey::String).collect())
+    }
     fn roots(&self) -> Vec<JsValue> {
         Vec::new()
     }
@@ -201,7 +242,6 @@ struct Property {
 #[derive(Clone, Debug)]
 enum ObjectKind {
     Ordinary,
-    Namespace(&'static str),
     Json(Box<json::JsonState>),
     LegacyString(Box<legacy_builtins::StringTransform>),
     HtmlString(Box<string_html::HtmlString>),
@@ -401,6 +441,8 @@ pub struct JsRuntime {
     string_prototype: u64,
     number_prototype: u64,
     boolean_prototype: u64,
+    symbol_prototype: u64,
+    symbol_agent: symbols::SymbolAgent,
     date_prototype: u64,
     regex_prototype: u64,
     error_prototypes: BTreeMap<String, u64>,
@@ -454,6 +496,8 @@ impl JsRuntime {
             string_prototype: 0,
             number_prototype: 0,
             boolean_prototype: 0,
+            symbol_prototype: 0,
+            symbol_agent: symbols::SymbolAgent::default(),
             date_prototype: 0,
             regex_prototype: 0,
             error_prototypes: BTreeMap::new(),
@@ -528,7 +572,7 @@ impl JsRuntime {
             if let Ok(object) = self.get_object(*id) {
                 let _ = object;
                 let field = |name: &str| {
-                    self.descriptor(*id, &key(name))
+                    self.descriptor(*id, &pkey(name))
                         .ok()
                         .flatten()
                         .and_then(|property| property.value.as_string())
@@ -583,7 +627,7 @@ impl JsRuntime {
     /// Read the global object record without confusing a lexical declaration
     /// with a window property or executing a guest getter in the native shell.
     pub fn inspect_global_property(&self, name: &str) -> JsValue {
-        self.descriptor(self.global_object, &key(name))
+        self.descriptor(self.global_object, &pkey(name))
             .ok()
             .flatten()
             .map_or(JsValue::Undefined, |property| property.value)
@@ -915,7 +959,7 @@ impl JsRuntime {
         };
         let properties = if let Some((length, writable)) = length {
             vec![Property {
-                key: key("length"),
+                key: pkey("length"),
                 value: JsValue::Number(length),
                 getter: None,
                 setter: None,
@@ -966,8 +1010,9 @@ impl JsRuntime {
             _ => Err(JsError::Internal("stale or foreign object identity".into())),
         }
     }
-    fn own_set(&mut self, id: u64, name: Key, value: JsValue) -> Result<(), JsError> {
-        self.charge_bytes(name.len() * 2 + value_bytes(&value) + 96)?;
+    fn own_set(&mut self, id: u64, name: impl Into<Key>, value: JsValue) -> Result<(), JsError> {
+        let name = name.into();
+        self.charge_bytes(name.owned_bytes() + value_bytes(&value) + 96)?;
         let object = self.get_object_mut(id)?;
         if let Some(property) = object
             .properties
@@ -988,7 +1033,7 @@ impl JsRuntime {
             });
         }
         if let ObjectKind::Array(length) = &mut object.kind
-            && let Some(index) = array_index(&name)
+            && let Some(index) = property_index(&name)
         {
             *length = (*length).max(index + 1);
             let value = JsValue::Number(f64::from(*length));
@@ -1055,7 +1100,7 @@ impl JsRuntime {
         if let Some((_, binding)) = self.lexical_binding(environment, name) {
             return binding.value;
         }
-        self.descriptor(self.global_object, &key(name))
+        self.descriptor(self.global_object, &pkey(name))
             .ok()
             .flatten()
             .map(|property| property.value)
@@ -1264,9 +1309,10 @@ impl JsRuntime {
         if !strict && kind != FrameKind::Arrow {
             this = match this {
                 JsValue::Undefined | JsValue::Null => JsValue::Object(self.global_object),
-                JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_) => {
-                    self.box_value(this)?
-                }
+                JsValue::String(_)
+                | JsValue::Number(_)
+                | JsValue::Boolean(_)
+                | JsValue::Symbol(_) => self.box_value(this)?,
                 value => value,
             };
         }
@@ -1456,23 +1502,73 @@ impl JsRuntime {
                         InvocationResult::Frame => {}
                     }
                 } else {
-                    let text = self.to_units(&operand)?;
+                    let text = self.coerce_units(&operand)?;
                     self.put(dst, JsValue::String(text))?;
                 }
             }
+            JsInstruction::RequireObjectCoercible { value } => {
+                if matches!(self.reg(value), JsValue::Null | JsValue::Undefined) {
+                    return Err(JsException::type_error(
+                        "cannot read a property of null or undefined",
+                    )
+                    .into());
+                }
+            }
+            JsInstruction::WellKnownSymbol { dst, symbol } => {
+                self.put(dst, JsValue::Symbol(symbol.symbol()))?;
+            }
+            JsInstruction::ToPropertyKey { dst, value } => {
+                let operand = self.reg(value);
+                if is_object(&operand) {
+                    let converter = self.primitive_function()?;
+                    let function = self.property_key_function()?;
+                    match self.invoke(
+                        function,
+                        JsValue::Undefined,
+                        vec![operand, converter],
+                        Some(dst),
+                        false,
+                        host,
+                    )? {
+                        InvocationResult::Value(value) => self.put(dst, value)?,
+                        InvocationResult::Frame => {}
+                    }
+                } else {
+                    let value = self.coerce_property_key(&operand)?.to_value();
+                    self.put(dst, value)?;
+                }
+            }
+            JsInstruction::PrimitiveToPropertyKey { dst, value } => {
+                let input = self.reg(value);
+                if is_object(&input) {
+                    return Err(JsException::unsupported(
+                        "primitive property-key instruction received an object",
+                    )
+                    .into());
+                }
+                let value = self.coerce_property_key(&input)?.to_value();
+                self.put(dst, value)?;
+            }
+            JsInstruction::ThrowReferenceError { message } => {
+                return Err(JsException::new("ReferenceError", message).into());
+            }
             JsInstruction::PrimitiveToString { dst, value } => {
-                let text = self.to_key(&self.reg(value))?;
+                let input = self.reg(value);
+                if is_object(&input) {
+                    return Err(JsException::unsupported(
+                        "primitive string instruction received an object",
+                    )
+                    .into());
+                }
+                let text = self.coerce_string_key(&input)?;
                 self.put(dst, JsValue::utf16(text))?;
             }
-            JsInstruction::PrimitiveHint { dst, value, hint } => {
-                let value = self.reg(value);
-                let mut hint = self.reg(hint);
-                if hint == JsValue::string("default")
-                    && matches!(value,JsValue::Object(id) if self.get_object(id).is_ok_and(|object|matches!(object.kind,ObjectKind::Date(_))))
-                {
-                    hint = JsValue::string("string");
-                }
-                self.put(dst, hint)?;
+            JsInstruction::PrimitiveHint {
+                dst,
+                value: _,
+                hint,
+            } => {
+                self.put(dst, self.reg(hint))?;
             }
             JsInstruction::ThrowTypeError { message } => {
                 return Err(JsException::type_error(message).into());
@@ -1496,7 +1592,7 @@ impl JsRuntime {
                 if self.lexical_binding(environment, &name).is_some() {
                     self.set_name(environment, name, value)?;
                 } else {
-                    let key = key(&name);
+                    let key = pkey(&name);
                     let property = self.descriptor(self.global_object, &key)?;
                     if property.is_none() && strict {
                         return Err(JsException::new(
@@ -1721,6 +1817,15 @@ impl JsRuntime {
                 self.set_name(environment, name, value.clone())?;
                 self.put(dst, value)?;
             }
+            JsInstruction::SetFunctionName {
+                function,
+                key,
+                kind,
+            } => {
+                let function = self.reg(function);
+                let key = self.coerce_property_key(&self.reg(key))?;
+                self.set_literal_function_name(function, key, kind)?;
+            }
             JsInstruction::DefineAccessor {
                 object,
                 key: property,
@@ -1730,15 +1835,15 @@ impl JsRuntime {
                 let JsValue::Object(object) = self.reg(object) else {
                     return Err(JsException::type_error("accessor target must be an object").into());
                 };
-                let key = self.to_key(&self.reg(property))?;
+                let key = self.coerce_property_key(&self.reg(property))?;
                 let getter = getter.map(|r| self.reg(r));
                 let setter = setter.map(|r| self.reg(r));
                 self.define_accessor(object, key, getter, setter)?;
             }
             JsInstruction::GetProperty { dst, object, key } => {
                 let object = self.reg(object);
-                let key = self.to_key(&self.reg(key))?;
-                if let Some(getter) = self.accessor(&object, &key, true)? {
+                let key = self.coerce_property_key(&self.reg(key))?;
+                if let Some(getter) = self.property_accessor(&object, &key, true, host)? {
                     match self.invoke(getter, object, Vec::new(), Some(dst), false, host)? {
                         InvocationResult::Value(value) => self.put(dst, value)?,
                         InvocationResult::Frame => {}
@@ -1752,25 +1857,22 @@ impl JsRuntime {
                 let JsValue::Object(id) = self.reg(object) else {
                     return Err(JsException::type_error("literal target is not object").into());
                 };
-                let name = self.to_key(&self.reg(key))?;
+                let name = self.coerce_property_key(&self.reg(key))?;
                 let value = self.reg(value);
-                self.get_object_mut(id)?
-                    .properties
-                    .retain(|p| p.key != name);
-                self.own_set(id, name, value)?;
+                self.literal_data(id, name, value, true)?;
             }
             JsInstruction::SetProperty { object, key, value } => {
                 let object = self.reg(object);
-                let key = self.to_key(&self.reg(key))?;
+                let key = self.coerce_property_key(&self.reg(key))?;
                 let value = self.reg(value);
-                if let Some(setter) = self.accessor(&object, &key, false)? {
+                if let Some(setter) = self.property_accessor(&object, &key, false, host)? {
                     self.invoke(setter, object, vec![value], None, false, host)?;
                 } else {
                     self.set(&object, key, value, host)?;
                 }
             }
             JsInstruction::DeleteProperty { dst, object, key } => {
-                let key = self.to_key(&self.reg(key))?;
+                let key = self.coerce_property_key(&self.reg(key))?;
                 let value = self.delete(&self.reg(object), &key, host)?;
                 let frame = self.frames.last().expect("frame");
                 if !value
@@ -1823,6 +1925,13 @@ impl JsRuntime {
             } => {
                 let left = self.reg(left);
                 let right = self.reg(right);
+                if matches!(op, JsBinaryOp::In) && is_object(&left) {
+                    match self.in_property_conversion(left, right, dst, host)? {
+                        InvocationResult::Value(value) => self.put(dst, value)?,
+                        InvocationResult::Frame => {}
+                    }
+                    return Ok(());
+                }
                 let convert = match op {
                     JsBinaryOp::StrictEqual
                     | JsBinaryOp::StrictNotEqual
@@ -2038,11 +2147,11 @@ impl JsRuntime {
         }
         // An absent or inherited global property deletes successfully, without
         // invoking its getter. Declared script globals retain their attributes.
-        let property = key(name);
-        self.charge_bytes(property.len() * 2)?;
+        let property = pkey(name);
+        self.charge_bytes(property.owned_bytes())?;
         self.charge(
             (self.get_object(self.global_object)?.properties.len() as u64)
-                .saturating_mul(1 + property.len() as u64),
+                .saturating_mul(1 + property.owned_bytes() as u64 / 2),
         )?;
         self.delete(&JsValue::Object(self.global_object), &property, host)
     }
@@ -2058,7 +2167,7 @@ impl JsRuntime {
             binding.value.ok_or_else(|| {
                 JsException::new("ReferenceError", format!("{name} is not initialized"))
             })?
-        } else if let Some(property) = self.descriptor(self.global_object, &key(name))? {
+        } else if let Some(property) = self.descriptor(self.global_object, &pkey(name))? {
             if let Some(getter) = property.getter {
                 // Reserve the maximum typeof result before starting a suspended
                 // getter; its continuation must not lose heap accounting.
@@ -2414,12 +2523,19 @@ impl JsRuntime {
         }
         value.type_of()
     }
-    fn primitive(&self, value: &JsValue) -> ResultValue {
+    fn primitive(&mut self, value: &JsValue) -> ResultValue {
         if let JsValue::Object(id) = value {
+            self.guard_synchronous_primitive(value)?;
             let object = self.get_object(*id)?;
             match &object.kind {
                 ObjectKind::Boxed(value) => return Ok(value.clone()),
                 ObjectKind::Date(value) => return Ok(JsValue::Number(*value)),
+                ObjectKind::Builtin(_) | ObjectKind::Bound { .. } => {
+                    // These kinds use the same native-function representation
+                    // as Function.prototype.toString. Guest source is not
+                    // substituted; its conversion remains explicitly gated.
+                    return Ok(JsValue::string("function () { [native code] }"));
+                }
                 _ => {}
             }
             if object
@@ -2427,21 +2543,46 @@ impl JsRuntime {
                 .iter()
                 .any(|p| p.key == key("valueOf") || p.key == key("toString"))
             {
-                return Err(JsException::type_error("user-defined primitive conversion requires an explicit method call in this compatibility milestone").into());
+                return Err(JsException::unsupported("user-defined primitive conversion in this synchronous builtin requires yielding conversion").into());
             }
             if matches!(object.kind, ObjectKind::Array(_)) {
                 return self.array_primitive(*id, &mut BTreeSet::new());
             }
-            return Ok(JsValue::string("[object Object]"));
+            let fallback = if matches!(object.kind, ObjectKind::Arguments { .. }) {
+                "Arguments"
+            } else {
+                "Object"
+            };
+            // The guard has admitted ordinary intrinsic conversion. A data
+            // @@toStringTag needs no guest call; only String tags replace the
+            // builtin tag, and setter-only accessors read as undefined.
+            let tag = self.synchronous_conversion_descriptor(
+                *id,
+                &Key::Symbol(JsWellKnownSymbol::ToStringTag.symbol()),
+            )?;
+            if let Some(property) = tag
+                && !property.accessor
+                && let JsValue::String(tag) = property.value
+            {
+                let length = tag.len().saturating_add(9);
+                self.charge_category(length as u64, ChargeKind::String)?;
+                self.charge_bytes(length.saturating_mul(2).saturating_add(32))?;
+                let mut text = Vec::with_capacity(length);
+                text.extend(key("[object "));
+                text.extend_from_slice(&tag);
+                text.push(93);
+                return Ok(JsValue::utf16(text));
+            }
+            return Ok(JsValue::string(format!("[object {fallback}]")));
         }
         if matches!(value, JsValue::HostObject(_)) {
             return Err(
-                JsException::type_error("native object has no primitive conversion").into(),
+                JsException::unsupported("native object primitive conversion in this synchronous builtin requires yielding conversion").into(),
             );
         }
         Ok(value.clone())
     }
-    fn array_primitive(&self, id: u64, visited: &mut BTreeSet<u64>) -> ResultValue {
+    fn array_primitive(&mut self, id: u64, visited: &mut BTreeSet<u64>) -> ResultValue {
         if !visited.insert(id) {
             return Ok(JsValue::utf16(Vec::new()));
         }
@@ -2462,7 +2603,7 @@ impl JsRuntime {
             if index > 0 {
                 text.push(44);
             }
-            let property = self.descriptor(id, &key(&index.to_string()))?;
+            let property = self.descriptor(id, &pkey(&index.to_string()))?;
             if let Some(property) = property {
                 if property.getter.is_some() {
                     return Err(JsException::type_error(
@@ -2474,15 +2615,16 @@ impl JsRuntime {
                 if !matches!(value, JsValue::Null | JsValue::Undefined) {
                     let units = if let JsValue::Object(nested) = &value {
                         if matches!(self.get_object(*nested)?.kind, ObjectKind::Array(_)) {
+                            self.guard_synchronous_primitive(&value)?;
                             match self.array_primitive(*nested, visited)? {
                                 JsValue::String(units) => units.to_vec(),
                                 _ => unreachable!(),
                             }
                         } else {
-                            self.to_key(&value)?
+                            self.coerce_string_key(&value)?
                         }
                     } else {
-                        self.to_key(&value)?
+                        self.coerce_string_key(&value)?
                     };
                     text.extend(units);
                     if text.len() * 2 > self.limits.heap_bytes / 2 {
@@ -2509,6 +2651,9 @@ impl JsRuntime {
                 }
             }
             JsValue::Number(v) => v,
+            JsValue::Symbol(_) => {
+                return Err(JsException::type_error("cannot convert a Symbol to a number").into());
+            }
             JsValue::String(v) => {
                 self.charge_category(v.len() as u64, ChargeKind::String)?;
                 parse_number(&String::from_utf16_lossy(&v))
@@ -2516,25 +2661,35 @@ impl JsRuntime {
             _ => f64::NAN,
         })
     }
-    fn to_units(&self, value: &JsValue) -> Result<Arc<[u16]>, Fault> {
+    fn coerce_units(&mut self, value: &JsValue) -> Result<Arc<[u16]>, Fault> {
         Ok(match self.primitive(value)? {
             JsValue::Undefined => key("undefined").into(),
             JsValue::Null => key("null").into(),
             JsValue::Boolean(v) => key(if v { "true" } else { "false" }).into(),
             JsValue::Number(v) => key(&number_string(v)).into(),
             JsValue::String(v) => v,
+            JsValue::Symbol(_) => {
+                return Err(JsException::type_error("cannot convert a Symbol to a string").into());
+            }
             JsValue::HostFunction(_) => key("function () { [native code] }").into(),
             _ => unreachable!(),
         })
     }
-    fn to_key(&self, value: &JsValue) -> Result<Key, Fault> {
-        self.to_units(value).map(|text| text.to_vec())
+    fn coerce_string_key(&mut self, value: &JsValue) -> Result<Vec<u16>, Fault> {
+        self.coerce_units(value).map(|text| text.to_vec())
+    }
+    fn coerce_property_key(&mut self, value: &JsValue) -> Result<Key, Fault> {
+        match self.primitive(value)? {
+            JsValue::Symbol(symbol) => Ok(Key::Symbol(symbol)),
+            primitive => self.coerce_string_key(&primitive).map(Key::String),
+        }
     }
     fn box_value(&mut self, value: JsValue) -> ResultValue {
         let prototype = match &value {
             JsValue::String(_) => self.string_prototype,
             JsValue::Number(_) => self.number_prototype,
             JsValue::Boolean(_) => self.boolean_prototype,
+            JsValue::Symbol(_) => self.symbol_prototype,
             _ => return Ok(value),
         };
         self.object(ObjectKind::Boxed(value), Some(prototype))
@@ -2564,17 +2719,18 @@ impl JsRuntime {
                 if !is_object(&right) {
                     return Err(JsException::type_error("right side of in is not an object").into());
                 }
-                let name = self.to_key(&left)?;
+                let name = self.coerce_property_key(&left)?;
                 return boolean(self.has(&right, &name, host)?);
             }
             O::InstanceOf => {
+                self.guard_symbol_instanceof(&right, host)?;
                 if self.type_of(&right) != "function" {
                     return Err(JsException::type_error(
                         "right side of instanceof is not callable",
                     )
                     .into());
                 }
-                let JsValue::Object(prototype) = self.get(&right, &key("prototype"), host)? else {
+                let JsValue::Object(prototype) = self.get(&right, &pkey("prototype"), host)? else {
                     return Err(
                         JsException::type_error("constructor prototype is not an object").into(),
                     );
@@ -2600,8 +2756,8 @@ impl JsRuntime {
         if matches!(op, O::Add)
             && (matches!(left, JsValue::String(_)) || matches!(right, JsValue::String(_)))
         {
-            let mut text = self.to_key(&left)?;
-            let rhs = self.to_key(&right)?;
+            let mut text = self.coerce_string_key(&left)?;
+            let rhs = self.coerce_string_key(&right)?;
             self.charge_category((text.len() + rhs.len()) as u64, ChargeKind::String)?;
             self.charge_bytes((text.len() + rhs.len()) * 2)?;
             text.extend(rhs);
@@ -2656,20 +2812,24 @@ impl JsRuntime {
             return Ok(strict_equal(left, right));
         }
         match (left, right) {
+            (JsValue::Symbol(_), JsValue::Boolean(_))
+            | (JsValue::Boolean(_), JsValue::Symbol(_)) => Ok(false),
             (JsValue::Number(_), JsValue::String(_))
             | (JsValue::String(_), JsValue::Number(_))
             | (JsValue::Boolean(_), _)
             | (_, JsValue::Boolean(_)) => Ok(self.number_value(left)? == self.number_value(right)?),
-            (JsValue::Object(_), JsValue::String(_) | JsValue::Number(_)) => {
-                self.loose_equal(&self.primitive(left)?, right)
+            (JsValue::Object(_), JsValue::String(_) | JsValue::Number(_) | JsValue::Symbol(_)) => {
+                let primitive = self.primitive(left)?;
+                self.loose_equal(&primitive, right)
             }
-            (JsValue::String(_) | JsValue::Number(_), JsValue::Object(_)) => {
-                self.loose_equal(left, &self.primitive(right)?)
+            (JsValue::String(_) | JsValue::Number(_) | JsValue::Symbol(_), JsValue::Object(_)) => {
+                let primitive = self.primitive(right)?;
+                self.loose_equal(left, &primitive)
             }
             _ => Ok(false),
         }
     }
-    fn descriptor(&self, mut id: u64, name: &[u16]) -> Result<Option<Property>, JsError> {
+    fn descriptor(&self, mut id: u64, name: &Key) -> Result<Option<Property>, JsError> {
         for _ in 0..128 {
             let object = self.get_object(id)?;
             if let Some(property) = Self::object_own_descriptor(object, name) {
@@ -2685,12 +2845,12 @@ impl JsRuntime {
     fn accessor(
         &self,
         value: &JsValue,
-        name: &[u16],
+        name: &Key,
         getter: bool,
     ) -> Result<Option<JsValue>, JsError> {
         if let JsValue::String(text) = value
             && (name == key("length")
-                || array_index(name).is_some_and(|index| (index as usize) < text.len()))
+                || property_index(name).is_some_and(|index| (index as usize) < text.len()))
         {
             return Ok(None);
         }
@@ -2699,6 +2859,7 @@ impl JsRuntime {
             JsValue::String(_) => Some(self.string_prototype),
             JsValue::Number(_) => Some(self.number_prototype),
             JsValue::Boolean(_) => Some(self.boolean_prototype),
+            JsValue::Symbol(_) => Some(self.symbol_prototype),
             JsValue::HostFunction(_) => Some(self.function_prototype),
             _ => None,
         };
@@ -2716,11 +2877,12 @@ impl JsRuntime {
     fn define_accessor(
         &mut self,
         object: u64,
-        name: Key,
+        name: impl Into<Key>,
         getter: Option<JsValue>,
         setter: Option<JsValue>,
     ) -> Result<(), JsError> {
-        self.charge_bytes(name.len() * 2 + 128)?;
+        let name = name.into();
+        self.charge_bytes(name.owned_bytes() + 128)?;
         let object = self.get_object_mut(object)?;
         if let Some(property) = object
             .properties
@@ -2750,16 +2912,22 @@ impl JsRuntime {
         }
         Ok(())
     }
-    fn get(&mut self, value: &JsValue, name: &[u16], host: &mut impl JsHost) -> ResultValue {
-        self.charge(1 + name.len() as u64 / 16)?;
+    fn get(&mut self, value: &JsValue, name: &Key, host: &mut impl JsHost) -> ResultValue {
+        self.charge(1 + name.owned_bytes() as u64 / 32)?;
         match value {
             JsValue::Null | JsValue::Undefined => {
                 Err(JsException::type_error("cannot read a property of null or undefined").into())
             }
             JsValue::HostObject(id) => {
-                let result = host.get(*id, name);
+                let result = host.get_key(*id, name);
                 let value = self.finish_host(host, result)?;
                 if matches!(value, JsValue::Undefined) {
+                    let result = host.own_keys(*id);
+                    let keys = self.finish_host(host, result)?;
+                    self.charge(keys.len() as u64)?;
+                    if keys.iter().any(|key| key == name) {
+                        return Ok(value);
+                    }
                     self.get(&JsValue::Object(self.object_prototype), name, host)
                 } else {
                     Ok(value)
@@ -2774,7 +2942,7 @@ impl JsRuntime {
                     environment,
                     mapped,
                 } = &object.kind
-                    && let Some(binding) = array_index(name).and_then(|index| mapped.get(&index))
+                    && let Some(binding) = property_index(name).and_then(|index| mapped.get(&index))
                 {
                     return Ok(self
                         .name(*environment, binding)
@@ -2789,7 +2957,7 @@ impl JsRuntime {
                     if name == key("length") {
                         return Ok(JsValue::Number(text.len() as f64));
                     }
-                    if let Some(index) = array_index(name)
+                    if let Some(index) = property_index(name)
                         && let Some(unit) = text.get(index as usize)
                     {
                         return Ok(JsValue::utf16(vec![*unit]));
@@ -2797,7 +2965,7 @@ impl JsRuntime {
                 }
                 if let Some(property) = self.descriptor(*id, name)? {
                     if property.getter.is_some() {
-                        return Err(JsException::type_error(
+                        return Err(JsException::unsupported(
                             "accessor invocation from this native builtin is not yet supported",
                         )
                         .into());
@@ -2810,7 +2978,7 @@ impl JsRuntime {
                 if name == key("length") {
                     return Ok(JsValue::Number(text.len() as f64));
                 }
-                if let Some(index) = array_index(name)
+                if let Some(index) = property_index(name)
                     && let Some(unit) = text.get(index as usize)
                 {
                     return Ok(JsValue::utf16(vec![*unit]));
@@ -2819,14 +2987,10 @@ impl JsRuntime {
             }
             JsValue::Number(_) => self.get(&JsValue::Object(self.number_prototype), name, host),
             JsValue::Boolean(_) => self.get(&JsValue::Object(self.boolean_prototype), name, host),
+            JsValue::Symbol(_) => self.get(&JsValue::Object(self.symbol_prototype), name, host),
         }
     }
-    fn has(
-        &mut self,
-        value: &JsValue,
-        name: &[u16],
-        host: &mut impl JsHost,
-    ) -> Result<bool, Fault> {
+    fn has(&mut self, value: &JsValue, name: &Key, host: &mut impl JsHost) -> Result<bool, Fault> {
         match value {
             JsValue::Object(id) => {
                 let object = self.get_object(*id)?;
@@ -2837,16 +3001,20 @@ impl JsRuntime {
             }
             JsValue::HostObject(id) => {
                 // Host descriptors may expose a present property whose value is undefined.
-                let result = host.keys(*id);
+                let result = host.own_keys(*id);
                 let keys = self.finish_host(host, result)?;
+                self.charge(keys.len() as u64)?;
                 if keys.iter().any(|key| key == name) {
                     return Ok(true);
                 }
-                let result = host.get(*id, name);
-                Ok(!matches!(
-                    self.finish_host(host, result)?,
-                    JsValue::Undefined
-                ))
+                let result = host.get_key(*id, name);
+                if !matches!(self.finish_host(host, result)?, JsValue::Undefined) {
+                    return Ok(true);
+                }
+                Ok(matches!(name, Key::Symbol(_))
+                    && self
+                        .synchronous_conversion_descriptor(self.object_prototype, name)?
+                        .is_some())
             }
             JsValue::HostFunction(_) => {
                 Ok(self.descriptor(self.function_prototype, name)?.is_some())
@@ -2857,7 +3025,7 @@ impl JsRuntime {
     fn set(
         &mut self,
         value: &JsValue,
-        name: Key,
+        name: impl Into<Key>,
         new_value: JsValue,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
@@ -2869,11 +3037,12 @@ impl JsRuntime {
     fn set_with_throw(
         &mut self,
         value: &JsValue,
-        name: Key,
+        name: impl Into<Key>,
         new_value: JsValue,
         host: &mut impl JsHost,
         strict: bool,
     ) -> Result<(), Fault> {
+        let name = name.into();
         self.charge(1)?;
         match value {
             JsValue::Object(id) => {
@@ -2908,7 +3077,7 @@ impl JsRuntime {
                     mapped,
                 } = &self.get_object(*id)?.kind
                 {
-                    array_index(&name)
+                    property_index(&name)
                         .and_then(|index| mapped.get(&index))
                         .map(|binding| (*environment, binding.clone()))
                 } else {
@@ -2921,7 +3090,21 @@ impl JsRuntime {
                 Ok(())
             }
             JsValue::HostObject(id) => {
-                let result = host.set(*id, &name, new_value);
+                if let Some(property) = self.host_symbol_inherited(*id, &name, host)?
+                    && (property.accessor || !property.writable)
+                {
+                    if property.setter.is_some() {
+                        return Err(JsException::unsupported(
+                            "native builtin Symbol setter requires yielding invocation",
+                        )
+                        .into());
+                    }
+                    if strict {
+                        return Err(JsException::type_error("property is read-only").into());
+                    }
+                    return Ok(());
+                }
+                let result = host.set_key(*id, &name, new_value);
                 self.finish_host(host, result)
             }
             JsValue::Null | JsValue::Undefined => {
@@ -2939,7 +3122,7 @@ impl JsRuntime {
     fn delete(
         &mut self,
         value: &JsValue,
-        name: &[u16],
+        name: &Key,
         host: &mut impl JsHost,
     ) -> Result<bool, Fault> {
         match value {
@@ -2953,21 +3136,21 @@ impl JsRuntime {
                 let object = self.get_object_mut(*id)?;
                 object.properties.retain(|p| p.key != name);
                 if let ObjectKind::Arguments { mapped, .. } = &mut object.kind
-                    && let Some(index) = array_index(name)
+                    && let Some(index) = property_index(name)
                 {
                     mapped.remove(&index);
                 }
                 Ok(true)
             }
             JsValue::HostObject(id) => {
-                let result = host.delete(*id, name);
+                let result = host.delete_key(*id, name);
                 self.finish_host(host, result)
             }
             JsValue::Null | JsValue::Undefined => {
                 Err(JsException::type_error("cannot delete a property of null or undefined").into())
             }
             JsValue::String(text) => Ok(name != key("length")
-                && !array_index(name).is_some_and(|index| (index as usize) < text.len())),
+                && !property_index(name).is_some_and(|index| (index as usize) < text.len())),
             _ => Ok(true),
         }
     }
@@ -2976,7 +3159,7 @@ impl JsRuntime {
         value: &JsValue,
         inherited: bool,
         host: &mut impl JsHost,
-    ) -> Result<Vec<Key>, Fault> {
+    ) -> Result<Vec<Vec<u16>>, Fault> {
         let mut result = Vec::new();
         let mut seen = BTreeSet::new();
         match value {
@@ -2985,6 +3168,7 @@ impl JsRuntime {
                 for _ in 0..128 {
                     let Some(current) = id else { break };
                     for (name, enumerable) in self.own_keys(current)? {
+                        let Key::String(name) = name else { continue };
                         if seen.insert(name.clone()) && enumerable {
                             result.push(name);
                         }
@@ -3000,10 +3184,17 @@ impl JsRuntime {
                 }
             }
             JsValue::HostObject(id) => {
-                let outcome = host.keys(*id);
-                result = self.finish_host(host, outcome)?;
+                let outcome = host.own_keys(*id);
+                result = self
+                    .finish_host(host, outcome)?
+                    .into_iter()
+                    .filter_map(|name| match name {
+                        Key::String(text) => Some(text),
+                        Key::Symbol(_) => None,
+                    })
+                    .collect();
             }
-            JsValue::String(_) => {
+            JsValue::String(_) | JsValue::Number(_) | JsValue::Boolean(_) | JsValue::Symbol(_) => {
                 let object = self.box_value(value.clone())?;
                 return self.keys(&object, inherited, host);
             }
@@ -3019,7 +3210,7 @@ impl JsRuntime {
         name: &str,
         host: &mut impl JsHost,
     ) -> Result<JsValue, JsError> {
-        self.get(object, &key(name), host)
+        self.get(object, &pkey(name), host)
             .map_err(|fault| match fault {
                 Fault::Fatal(error) => error,
                 Fault::Native(error) => JsError::Internal(error.to_string()),
@@ -3348,7 +3539,7 @@ impl JsRuntime {
                 self.method(id, method, &format!("{constructor}.{method}"))?;
             }
         }
-        let math = self.object(ObjectKind::Namespace("Math"), Some(self.object_prototype))?;
+        let math = self.object(ObjectKind::Ordinary, Some(self.object_prototype))?;
         let math_id = as_id(math.clone());
         for name in [
             "abs", "floor", "ceil", "round", "trunc", "sqrt", "pow", "min", "max", "random", "sin",
@@ -3371,6 +3562,8 @@ impl JsRuntime {
         self.install_html_strings()?;
         self.install_content_prototype_accessors()?;
         self.finish_intrinsic_metadata()?;
+        self.initialize_symbols()?;
+        self.initialize_symbol_protocols()?;
         self.collect();
         Ok(())
     }
@@ -3383,6 +3576,30 @@ impl JsRuntime {
         construct: bool,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
+        self.guard_symbol_builtin(name, &this, &args, host)?;
+        if Self::is_math_builtin(name) {
+            return self.call_math_builtin(name, args, destination, host);
+        }
+        if Self::is_symbol_builtin(name) {
+            return self.call_symbol_builtin(name, this, args, destination, construct, host);
+        }
+        if name == "Date.prototype.[Symbol.toPrimitive]" {
+            return self.call_date_primitive(this, args, destination, host);
+        }
+        if name == "Object.prototype.toString" {
+            return self.object_to_string(this, destination, host);
+        }
+        if matches!(
+            name,
+            "Object.prototype.hasOwnProperty"
+                | "Object.prototype.propertyIsEnumerable"
+                | "Object.getOwnPropertyDescriptor"
+        ) && args
+            .get(usize::from(name == "Object.getOwnPropertyDescriptor"))
+            .is_some_and(is_object)
+        {
+            return self.property_builtin_conversion(name, this, args, destination, host);
+        }
         if Self::is_dynamic_function_builtin(name) {
             return self.call_dynamic_function_builtin(name, args, host);
         }
@@ -3513,8 +3730,12 @@ impl JsRuntime {
             "String" => {
                 let value = if args.is_empty() {
                     JsValue::utf16(Vec::new())
+                } else if let JsValue::Symbol(symbol) = arg(0)
+                    && !construct
+                {
+                    self.symbol_descriptive_string(&symbol)?
                 } else {
-                    JsValue::utf16(self.to_units(&arg(0))?)
+                    JsValue::utf16(self.coerce_units(&arg(0))?)
                 };
                 if construct {
                     self.box_value(value)?
@@ -3552,7 +3773,7 @@ impl JsRuntime {
                     let flags = if matches!(arg(1), JsValue::Undefined) {
                         key(&regex.flags())
                     } else {
-                        self.to_key(&arg(1))?
+                        self.coerce_string_key(&arg(1))?
                     };
                     return Ok(InvocationResult::Value(
                         self.new_regex(regex.source, flags)?,
@@ -3561,17 +3782,17 @@ impl JsRuntime {
                 let source = if matches!(arg(0), JsValue::Undefined) {
                     Vec::new()
                 } else {
-                    self.to_key(&arg(0))?
+                    self.coerce_string_key(&arg(0))?
                 };
                 let flags = if matches!(arg(1), JsValue::Undefined) {
                     Vec::new()
                 } else {
-                    self.to_key(&arg(1))?
+                    self.coerce_string_key(&arg(1))?
                 };
                 self.new_regex(source, flags)?
             }
             "RegExp.prototype.exec" | "RegExp.prototype.test" => {
-                let text = self.to_units(&arg(0))?;
+                let text = self.coerce_units(&arg(0))?;
                 let matched = self.regex_exec(&this, &text)?;
                 if name.ends_with("test") {
                     JsValue::Boolean(matched.is_some())
@@ -3593,7 +3814,7 @@ impl JsRuntime {
                 JsValue::utf16(text)
             }
             "encodeURI" | "encodeURIComponent" | "decodeURI" | "decodeURIComponent" => {
-                let text = self.to_key(&arg(0))?;
+                let text = self.coerce_string_key(&arg(0))?;
                 self.charge_category(text.len() as u64, ChargeKind::String)?;
                 JsValue::utf16(uri_transform(&text, name)?)
             }
@@ -3612,7 +3833,18 @@ impl JsRuntime {
                             self.charge_category(text.len() as u64, ChargeKind::String)?;
                             super::date::parse(&String::from_utf16_lossy(&text))?
                         }
-                        value => super::date::clip(self.number_value(&value)?),
+                        value => {
+                            // ES2025 21.4.2.1, 4.b: a Date input supplies its
+                            // internal timestamp without consulting conversion
+                            // hooks, even if its prototype has been replaced.
+                            if let JsValue::Object(id) = &value
+                                && let ObjectKind::Date(millis) = self.get_object(*id)?.kind
+                            {
+                                super::date::clip(millis)
+                            } else {
+                                super::date::clip(self.number_value(&value)?)
+                            }
+                        }
                     }
                 } else {
                     let parts = args
@@ -3634,7 +3866,7 @@ impl JsRuntime {
                 JsValue::Number(super::date::construct(&parts, false)?)
             }
             "Date.parse" => {
-                let text = self.to_units(&arg(0))?;
+                let text = self.coerce_units(&arg(0))?;
                 self.charge_category(text.len() as u64, ChargeKind::String)?;
                 JsValue::Number(super::date::parse(&String::from_utf16_lossy(&text))?)
             }
@@ -3679,7 +3911,7 @@ impl JsRuntime {
                 let message = if matches!(arg(0), JsValue::Undefined) {
                     String::new()
                 } else {
-                    let text = self.to_units(&arg(0))?;
+                    let text = self.coerce_units(&arg(0))?;
                     self.charge_category(text.len() as u64, ChargeKind::String)?;
                     String::from_utf16_lossy(&text)
                 };
@@ -3695,7 +3927,7 @@ impl JsRuntime {
                 matches!(arg(0),JsValue::Number(n) if n.is_finite() && n.fract()==0.0),
             ),
             "parseInt" => {
-                let units = self.to_units(&arg(0))?;
+                let units = self.coerce_units(&arg(0))?;
                 self.charge_category(units.len() as u64, ChargeKind::String)?;
                 let text = String::from_utf16_lossy(&units).trim_start().to_owned();
                 let radix = if args.len() > 1 {
@@ -3706,7 +3938,7 @@ impl JsRuntime {
                 JsValue::Number(parse_int(&text, radix))
             }
             "parseFloat" => {
-                let units = self.to_units(&arg(0))?;
+                let units = self.coerce_units(&arg(0))?;
                 self.charge_category(units.len() as u64, ChargeKind::String)?;
                 let text = String::from_utf16_lossy(&units).trim_start().to_owned();
                 JsValue::Number(parse_float(&text))
@@ -3743,45 +3975,21 @@ impl JsRuntime {
                 self.enqueue_microtask(arg(0), JsValue::Undefined, Vec::new())?;
                 JsValue::Undefined
             }
-            "Object.prototype.toString" => JsValue::string(match &this {
-                JsValue::Undefined => "[object Undefined]",
-                JsValue::Null => "[object Null]",
-                JsValue::String(_) => "[object String]",
-                JsValue::Number(_) => "[object Number]",
-                JsValue::Boolean(_) => "[object Boolean]",
-                JsValue::Object(id) => match self.get_object(*id)?.kind {
-                    ObjectKind::Array(_) => "[object Array]",
-                    ObjectKind::Function { .. }
-                    | ObjectKind::Builtin(_)
-                    | ObjectKind::Bound { .. } => "[object Function]",
-                    ObjectKind::Date(_) => "[object Date]",
-                    ObjectKind::Boxed(JsValue::String(_)) => "[object String]",
-                    ObjectKind::Boxed(JsValue::Number(_)) => "[object Number]",
-                    ObjectKind::Boxed(JsValue::Boolean(_)) => "[object Boolean]",
-                    ObjectKind::Arguments { .. } => "[object Arguments]",
-                    ObjectKind::RegExp(_) => "[object RegExp]",
-                    ObjectKind::Error => "[object Error]",
-                    ObjectKind::Namespace("Math") => "[object Math]",
-                    ObjectKind::Namespace("JSON") => "[object JSON]",
-                    _ => "[object Object]",
-                },
-                _ => "[object Object]",
-            }),
             "Error.prototype.toString" => {
                 if !is_object(&this) {
                     return Err(JsException::type_error("Error receiver is not an object").into());
                 }
-                let name = self.get(&this, &key("name"), host)?;
-                let message = self.get(&this, &key("message"), host)?;
+                let name = self.get(&this, &pkey("name"), host)?;
+                let message = self.get(&this, &pkey("message"), host)?;
                 let mut name = if matches!(name, JsValue::Undefined) {
                     key("Error")
                 } else {
-                    self.to_key(&name)?
+                    self.coerce_string_key(&name)?
                 };
                 let message = if matches!(message, JsValue::Undefined) {
                     Vec::new()
                 } else {
-                    self.to_key(&message)?
+                    self.coerce_string_key(&message)?
                 };
                 if name.is_empty() {
                     JsValue::utf16(message)
@@ -3795,17 +4003,23 @@ impl JsRuntime {
             }
             "Object.prototype.valueOf" => self.box_value(this)?,
             "Object.prototype.hasOwnProperty" | "Object.prototype.propertyIsEnumerable" => {
-                let property = self.to_key(&arg(0))?;
+                let property = self.coerce_property_key(&arg(0))?;
+                if matches!(this, JsValue::Null | JsValue::Undefined) {
+                    return Err(JsException::type_error(
+                        "cannot convert null or undefined to object",
+                    )
+                    .into());
+                }
                 let found = match &this {
                     JsValue::Object(id) => self
                         .own_descriptor(*id, &property)?
                         .is_some_and(|p| name.ends_with("hasOwnProperty") || p.enumerable),
                     JsValue::HostObject(id) => {
-                        let result = host.keys(*id);
+                        let result = host.own_keys(*id);
                         self.finish_host(host, result)?.contains(&property)
                     }
                     JsValue::String(text) => {
-                        array_index(&property).is_some_and(|i| (i as usize) < text.len())
+                        property_index(&property).is_some_and(|i| (i as usize) < text.len())
                             || property == key("length") && name.ends_with("hasOwnProperty")
                     }
                     _ => false,
@@ -3829,6 +4043,9 @@ impl JsRuntime {
                 }
                 JsValue::Boolean(found)
             }
+            "Object.getOwnPropertySymbols" | "Reflect.ownKeys" => {
+                self.symbol_own_keys(name, arg(0), host)?
+            }
             "Object.keys" | "Object.getOwnPropertyNames" => {
                 if matches!(arg(0), JsValue::Null | JsValue::Undefined) {
                     return Err(JsException::type_error(
@@ -3839,7 +4056,13 @@ impl JsRuntime {
                 let keys = if name.ends_with("getOwnPropertyNames")
                     && let JsValue::Object(id) = arg(0)
                 {
-                    self.own_keys(id)?.into_iter().map(|(key, _)| key).collect()
+                    self.own_keys(id)?
+                        .into_iter()
+                        .filter_map(|(key, _)| match key {
+                            Key::String(text) => Some(text),
+                            Key::Symbol(_) => None,
+                        })
+                        .collect()
                 } else {
                     self.keys(&arg(0), false, host)?
                 };
@@ -3857,10 +4080,11 @@ impl JsRuntime {
             }
             "Object.setPrototypeOf" => self.content_set_prototype(arg(0), arg(1))?,
             "Object.getOwnPropertyDescriptor" => {
-                let JsValue::Object(id) = arg(0) else {
+                let target = self.box_value(arg(0))?;
+                let JsValue::Object(id) = target else {
                     return Err(JsException::type_error("object required").into());
                 };
-                let property = self.to_key(&arg(1))?;
+                let property = self.coerce_property_key(&arg(1))?;
                 let descriptor = self.own_descriptor(id, &property)?;
                 if let Some(mut property) = descriptor {
                     if let ObjectKind::Arguments {
@@ -3868,7 +4092,7 @@ impl JsRuntime {
                         mapped,
                     } = &self.get_object(id)?.kind
                         && let Some(binding) =
-                            array_index(&property.key).and_then(|index| mapped.get(&index))
+                            property_index(&property.key).and_then(|index| mapped.get(&index))
                     {
                         property.value = self
                             .name(*environment, binding)
@@ -4000,9 +4224,30 @@ impl JsRuntime {
             _ if name.starts_with("String.prototype.") => {
                 self.string_builtin(name, this, args, host)?
             }
-            "Number.prototype.valueOf" | "Boolean.prototype.valueOf" => self.primitive(&this)?,
+            "Number.prototype.valueOf" | "Boolean.prototype.valueOf" => {
+                let value = if let JsValue::Object(id) = &this {
+                    match &self.get_object(*id)?.kind {
+                        ObjectKind::Boxed(value) => value.clone(),
+                        _ => JsValue::Undefined,
+                    }
+                } else {
+                    this
+                };
+                if (name.starts_with("Number") && matches!(value, JsValue::Number(_)))
+                    || (name.starts_with("Boolean") && matches!(value, JsValue::Boolean(_)))
+                {
+                    value
+                } else {
+                    return Err(
+                        JsException::type_error("incompatible primitive wrapper receiver").into(),
+                    );
+                }
+            }
             "Number.prototype.toString" => {
-                let value = self.number_value(&this)?;
+                let value = self
+                    .branded_primitive(&this, "number")?
+                    .as_number()
+                    .expect("Number brand");
                 let radix = if matches!(arg(0), JsValue::Undefined) {
                     10
                 } else {
@@ -4059,7 +4304,10 @@ impl JsRuntime {
                 }
             }
             "Number.prototype.toFixed" => {
-                let value = self.number_value(&this)?;
+                let value = self
+                    .branded_primitive(&this, "number")?
+                    .as_number()
+                    .expect("Number brand");
                 let digits = if matches!(arg(0), JsValue::Undefined) {
                     0
                 } else {
@@ -4071,7 +4319,7 @@ impl JsRuntime {
                 JsValue::string(format!("{:.*}", digits as usize, value))
             }
             "Boolean.prototype.toString" => {
-                JsValue::string(if self.primitive(&this)?.is_truthy() {
+                JsValue::string(if self.branded_primitive(&this, "boolean")?.is_truthy() {
                     "true"
                 } else {
                     "false"
@@ -4095,10 +4343,10 @@ impl JsRuntime {
         if !is_object(&descriptor) {
             return Err(JsException::type_error("property descriptor is not object").into());
         }
-        let has_value = self.has(&descriptor, &key("value"), host)?;
-        let has_writable = self.has(&descriptor, &key("writable"), host)?;
-        let has_get = self.has(&descriptor, &key("get"), host)?;
-        let has_set = self.has(&descriptor, &key("set"), host)?;
+        let has_value = self.has(&descriptor, &pkey("value"), host)?;
+        let has_writable = self.has(&descriptor, &pkey("writable"), host)?;
+        let has_get = self.has(&descriptor, &pkey("get"), host)?;
+        let has_set = self.has(&descriptor, &pkey("set"), host)?;
         if (has_get || has_set) && (has_value || has_writable) {
             return Err(JsException::type_error("mixed accessor and data descriptor").into());
         }
@@ -4130,14 +4378,14 @@ impl JsRuntime {
             property.writable = false;
         }
         if has_value {
-            property.value = self.get(&descriptor, &key("value"), host)?
+            property.value = self.get(&descriptor, &pkey("value"), host)?
         }
         if has_writable {
-            property.writable = self.get(&descriptor, &key("writable"), host)?.is_truthy()
+            property.writable = self.get(&descriptor, &pkey("writable"), host)?.is_truthy()
         }
         for (field, is_get) in [("get", true), ("set", false)] {
-            if self.has(&descriptor, &key(field), host)? {
-                let value = self.get(&descriptor, &key(field), host)?;
+            if self.has(&descriptor, &pkey(field), host)? {
+                let value = self.get(&descriptor, &pkey(field), host)?;
                 let value = if matches!(value, JsValue::Undefined) {
                     None
                 } else if self.type_of(&value) == "function" {
@@ -4152,12 +4400,14 @@ impl JsRuntime {
                 }
             }
         }
-        if self.has(&descriptor, &key("enumerable"), host)? {
-            property.enumerable = self.get(&descriptor, &key("enumerable"), host)?.is_truthy()
+        if self.has(&descriptor, &pkey("enumerable"), host)? {
+            property.enumerable = self
+                .get(&descriptor, &pkey("enumerable"), host)?
+                .is_truthy()
         }
-        if self.has(&descriptor, &key("configurable"), host)? {
+        if self.has(&descriptor, &pkey("configurable"), host)? {
             property.configurable = self
-                .get(&descriptor, &key("configurable"), host)?
+                .get(&descriptor, &pkey("configurable"), host)?
                 .is_truthy()
         }
         let is_array = matches!(self.get_object(id)?.kind, ObjectKind::Array(_));
@@ -4194,13 +4444,13 @@ impl JsRuntime {
         if is_array {
             self.array_index_writable(id, &name, true)?;
         }
-        self.charge_bytes(property.key.len() * 2 + value_bytes(&property.value) + 128)?;
+        self.charge_bytes(property.key.owned_bytes() + value_bytes(&property.value) + 128)?;
         let mapping = if let ObjectKind::Arguments {
             environment,
             mapped,
         } = &self.get_object(id)?.kind
         {
-            array_index(&name)
+            property_index(&name)
                 .and_then(|index| mapped.get(&index))
                 .map(|binding| (*environment, binding.clone()))
         } else {
@@ -4217,7 +4467,7 @@ impl JsRuntime {
             }
             if (has_get || has_set || !property.writable)
                 && let ObjectKind::Arguments { mapped, .. } = &mut self.get_object_mut(id)?.kind
-                && let Some(index) = array_index(&name)
+                && let Some(index) = property_index(&name)
             {
                 mapped.remove(&index);
             }
@@ -4229,7 +4479,7 @@ impl JsRuntime {
             object.properties.push(property);
         }
         if let ObjectKind::Array(length) = &mut object.kind
-            && let Some(index) = array_index(&name)
+            && let Some(index) = property_index(&name)
         {
             *length = (*length).max(index + 1);
             let value = JsValue::Number(f64::from(*length));
@@ -4243,7 +4493,7 @@ impl JsRuntime {
         Ok(())
     }
     fn array_length(&mut self, value: &JsValue, host: &mut impl JsHost) -> Result<usize, Fault> {
-        let length = self.get(value, &key("length"), host)?;
+        let length = self.get(value, &pkey("length"), host)?;
         let length = self.number_value(&length)?;
         if !length.is_finite() || length < 0.0 {
             return Ok(0);
@@ -4265,12 +4515,20 @@ impl JsRuntime {
         self.charge(length as u64)?;
         self.charge_bytes(length * std::mem::size_of::<JsValue>())?;
         (0..length)
-            .map(|i| self.get(value, &key(&i.to_string()), host))
+            .map(|i| self.get(value, &pkey(&i.to_string()), host))
             .collect()
     }
     fn math(&mut self, name: &str, args: &[JsValue]) -> ResultValue {
-        let a = self.number_value(args.first().unwrap_or(&JsValue::Undefined))?;
-        let b = self.number_value(args.get(1).unwrap_or(&JsValue::Undefined))?;
+        let a = if matches!(name, "Math.random" | "Math.min" | "Math.max") {
+            f64::NAN
+        } else {
+            self.number_value(args.first().unwrap_or(&JsValue::Undefined))?
+        };
+        let b = if matches!(name, "Math.pow" | "Math.atan2") {
+            self.number_value(args.get(1).unwrap_or(&JsValue::Undefined))?
+        } else {
+            f64::NAN
+        };
         let value = match name {
             "Math.abs" => a.abs(),
             "Math.floor" => a.floor(),
@@ -4367,7 +4625,7 @@ impl JsRuntime {
                     self.array_put(&this, key("length"), JsValue::Number(0.0), host)?;
                     JsValue::Undefined
                 } else {
-                    let property = key(&(length - 1).to_string());
+                    let property = pkey(&(length - 1).to_string());
                     let value = self.get(&this, &property, host)?;
                     self.array_delete(&this, &property, host)?;
                     self.array_put(
@@ -4383,11 +4641,11 @@ impl JsRuntime {
                 let value = if length == 0 {
                     JsValue::Undefined
                 } else {
-                    self.get(&this, &key("0"), host)?
+                    self.get(&this, &pkey("0"), host)?
                 };
                 for index in 1..length {
-                    let source = key(&index.to_string());
-                    let target = key(&(index - 1).to_string());
+                    let source = pkey(&index.to_string());
+                    let target = pkey(&(index - 1).to_string());
                     if self.has(&this, &source, host)? {
                         let value = self.get(&this, &source, host)?;
                         self.array_put(&this, target, value, host)?
@@ -4396,7 +4654,7 @@ impl JsRuntime {
                     }
                 }
                 if length > 0 {
-                    self.array_delete(&this, &key(&(length - 1).to_string()), host)?;
+                    self.array_delete(&this, &pkey(&(length - 1).to_string()), host)?;
                 }
                 self.array_put(
                     &this,
@@ -4408,8 +4666,8 @@ impl JsRuntime {
             }
             "Array.prototype.unshift" => {
                 for index in (0..length).rev() {
-                    let source = key(&index.to_string());
-                    let target = key(&(index + args.len()).to_string());
+                    let source = pkey(&index.to_string());
+                    let target = pkey(&(index + args.len()).to_string());
                     if self.has(&this, &source, host)? {
                         let value = self.get(&this, &source, host)?;
                         self.array_put(&this, target, value, host)?
@@ -4433,16 +4691,16 @@ impl JsRuntime {
                     if name.ends_with("toString") || matches!(arg(0), JsValue::Undefined) {
                         key(",")
                     } else {
-                        self.to_key(&arg(0))?
+                        self.coerce_string_key(&arg(0))?
                     };
                 let mut text = Vec::new();
                 for i in 0..length {
                     if i > 0 {
                         text.extend(&separator)
                     }
-                    let value = self.get(&this, &key(&i.to_string()), host)?;
+                    let value = self.get(&this, &pkey(&i.to_string()), host)?;
                     if !matches!(value, JsValue::Null | JsValue::Undefined) {
-                        text.extend(self.to_key(&value)?)
+                        text.extend(self.coerce_string_key(&value)?)
                     }
                     self.charge_bytes(text.len() * 2 / length.max(1) + separator.len() * 2)?;
                 }
@@ -4455,9 +4713,10 @@ impl JsRuntime {
                 } else {
                     relative_index(self.number_value(&arg(1))?, length)
                 };
+                self.guard_array_species(&this, host)?;
                 let mut items = Vec::new();
                 for i in start..end.max(start) {
-                    let k = key(&i.to_string());
+                    let k = pkey(&i.to_string());
                     items.push(if self.has(&this, &k, host)? {
                         Some(self.get(&this, &k, host)?)
                     } else {
@@ -4469,6 +4728,7 @@ impl JsRuntime {
             "Array.prototype.concat" => {
                 let mut items = Vec::new();
                 for value in std::iter::once(this.clone()).chain(args) {
+                    self.guard_concat_spreadability(&value, host)?;
                     let array = if let JsValue::Object(id) = value {
                         matches!(self.get_object(id)?.kind, ObjectKind::Array(_))
                     } else {
@@ -4477,7 +4737,7 @@ impl JsRuntime {
                     if array {
                         let len = self.array_length(&value, host)?;
                         for i in 0..len {
-                            let k = key(&i.to_string());
+                            let k = pkey(&i.to_string());
                             items.push(if self.has(&value, &k, host)? {
                                 Some(self.get(&value, &k, host)?)
                             } else {
@@ -4498,7 +4758,7 @@ impl JsRuntime {
                 };
                 let mut found = false;
                 for index in from..length {
-                    let value = self.get(&this, &key(&index.to_string()), host)?;
+                    let value = self.get(&this, &pkey(&index.to_string()), host)?;
                     if strict_equal(&value, &arg(0))
                         || matches!((&value,arg(0)),(JsValue::Number(a),JsValue::Number(b))if a.is_nan()&&b.is_nan())
                     {
@@ -4511,8 +4771,8 @@ impl JsRuntime {
             "Array.prototype.reverse" => {
                 for left in 0..length / 2 {
                     let right = length - left - 1;
-                    let lk = key(&left.to_string());
-                    let rk = key(&right.to_string());
+                    let lk = pkey(&left.to_string());
+                    let rk = pkey(&right.to_string());
                     let lv = if self.has(&this, &lk, host)? {
                         Some(self.get(&this, &lk, host)?)
                     } else {
@@ -4546,9 +4806,10 @@ impl JsRuntime {
                         .min((length - start) as f64) as usize
                 };
                 let added = args.len().saturating_sub(2);
+                self.guard_array_species(&this, host)?;
                 let mut old = Vec::new();
                 for i in 0..length {
-                    let k = key(&i.to_string());
+                    let k = pkey(&i.to_string());
                     old.push(if self.has(&this, &k, host)? {
                         Some(self.get(&this, &k, host)?)
                     } else {
@@ -4566,11 +4827,11 @@ impl JsRuntime {
                     if let Some(value) = value {
                         self.array_put(&this, key(&i.to_string()), value, host)?
                     } else {
-                        self.array_delete(&this, &key(&i.to_string()), host)?;
+                        self.array_delete(&this, &pkey(&i.to_string()), host)?;
                     }
                 }
                 for i in length - delete + added..length {
-                    self.array_delete(&this, &key(&i.to_string()), host)?;
+                    self.array_delete(&this, &pkey(&i.to_string()), host)?;
                 }
                 self.array_put(
                     &this,
@@ -4668,10 +4929,16 @@ impl JsRuntime {
         args: Vec<JsValue>,
         _host: &mut impl JsHost,
     ) -> ResultValue {
+        if matches!(
+            name,
+            "String.prototype.toString" | "String.prototype.valueOf"
+        ) {
+            return self.branded_primitive(&this, "string");
+        }
         if matches!(this, JsValue::Null | JsValue::Undefined) {
             return Err(JsException::type_error("string receiver is null").into());
         }
-        let text = self.to_units(&this)?;
+        let text = self.coerce_units(&this)?;
         let length = text.len();
         self.charge_category(length as u64, ChargeKind::String)?;
         let arg = |i: usize| args.get(i).cloned().unwrap_or(JsValue::Undefined);
@@ -4694,7 +4961,7 @@ impl JsRuntime {
                 let source = if matches!(arg(0), JsValue::Undefined) {
                     Vec::new()
                 } else {
-                    self.to_key(&arg(0))?
+                    self.coerce_string_key(&arg(0))?
                 };
                 self.new_regex(source, Vec::new())?
             };
@@ -4778,12 +5045,6 @@ impl JsRuntime {
             return self.array(parts).map_err(Into::into);
         }
         let value = match name {
-            "String.prototype.toString" | "String.prototype.valueOf" => {
-                if !matches!(self.primitive(&this)?, JsValue::String(_)) {
-                    return Err(JsException::type_error("String receiver required").into());
-                }
-                JsValue::utf16(text)
-            }
             "String.prototype.charAt"
             | "String.prototype.charCodeAt"
             | "String.prototype.codePointAt" => {
@@ -4850,7 +5111,7 @@ impl JsRuntime {
             | "String.prototype.includes"
             | "String.prototype.startsWith"
             | "String.prototype.endsWith" => {
-                let pattern = self.to_key(&arg(0))?;
+                let pattern = self.coerce_string_key(&arg(0))?;
                 let position = if matches!(arg(1), JsValue::Undefined) {
                     if name.ends_with("lastIndexOf") || name.ends_with("endsWith") {
                         length
@@ -4894,7 +5155,7 @@ impl JsRuntime {
                     if matches!(arg(0), JsValue::Undefined) {
                         pieces.push(Some(JsValue::utf16(text)))
                     } else {
-                        let delimiter = self.to_key(&arg(0))?;
+                        let delimiter = self.coerce_string_key(&arg(0))?;
                         if delimiter.is_empty() {
                             pieces.extend(
                                 text.iter()
@@ -4964,7 +5225,7 @@ impl JsRuntime {
             "String.prototype.concat" => {
                 let mut text = text.to_vec();
                 for value in args {
-                    text.extend(self.to_key(&value)?);
+                    text.extend(self.coerce_string_key(&value)?);
                     self.charge_bytes(text.len() * 2)?
                 }
                 JsValue::utf16(text)
@@ -4989,7 +5250,7 @@ impl JsRuntime {
                         JsException::type_error("replacement callback dispatch invariant").into(),
                     );
                 }
-                let replacement = self.to_key(&arg(1))?;
+                let replacement = self.coerce_string_key(&arg(1))?;
                 let matches = self.replacement_matches(&arg(0), &text)?;
                 let mut output = Vec::new();
                 let mut cursor = 0;
@@ -5073,13 +5334,15 @@ impl JsRuntime {
             self.string_prototype,
             self.number_prototype,
             self.boolean_prototype,
+            self.symbol_prototype,
             self.date_prototype,
             self.regex_prototype,
         ];
         pending.extend(self.error_prototypes.values().copied());
         pending.extend(self.restricted_thrower);
         pending.extend(self.module_environments.iter().copied());
-        let mut bytes = std::mem::size_of_val(&self.helper_programs)
+        let mut bytes = self.symbol_agent.owned_bytes()
+            + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();
         let visit = |value: &JsValue, pending: &mut Vec<u64>, bytes: &mut usize| {
             *bytes = bytes.saturating_add(value_bytes(value));
@@ -5280,7 +5543,8 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::DeclareName { name }
                 | JsInstruction::NamedClosure { name, .. } => name.capacity(),
                 JsInstruction::Class { name, .. } => name.capacity(),
-                JsInstruction::ThrowTypeError { message } => message.capacity(),
+                JsInstruction::ThrowTypeError { message }
+                | JsInstruction::ThrowReferenceError { message } => message.capacity(),
                 JsInstruction::EnterScope { names } | JsInstruction::CloneScope { names } => {
                     names_bytes(names)
                 }
@@ -5306,10 +5570,15 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::ForwardSuper { .. }
                 | JsInstruction::ToString { .. }
                 | JsInstruction::PrimitiveToString { .. }
+                | JsInstruction::ToPropertyKey { .. }
+                | JsInstruction::PrimitiveToPropertyKey { .. }
                 | JsInstruction::PrimitiveHint { .. }
+                | JsInstruction::RequireObjectCoercible { .. }
+                | JsInstruction::WellKnownSymbol { .. }
                 | JsInstruction::ExitScope
                 | JsInstruction::Object { .. }
                 | JsInstruction::Closure { .. }
+                | JsInstruction::SetFunctionName { .. }
                 | JsInstruction::DefineAccessor { .. }
                 | JsInstruction::DefineDataProperty { .. }
                 | JsInstruction::GetProperty { .. }
@@ -5335,8 +5604,14 @@ fn program_bytes(program: &JsProgram) -> usize {
     bytes
 }
 
-fn key(text: &str) -> Key {
+fn key(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
+}
+fn pkey(text: &str) -> Key {
+    Key::String(key(text))
+}
+fn property_index(name: &Key) -> Option<u32> {
+    name.as_string().and_then(array_index)
 }
 // Shared string payloads are conservatively charged per live reference; this
 // can overcount, but never hides retained text behind cheap Arc clones.
@@ -5345,6 +5620,7 @@ fn value_bytes(value: &JsValue) -> usize {
         + match value {
             JsValue::String(text) => text.len() * 2 + 2 * std::mem::size_of::<usize>(),
             JsValue::HostFunction(name) => name.capacity(),
+            JsValue::Symbol(symbol) => symbol.owned_bytes(),
             _ => 0,
         }
 }
@@ -5374,7 +5650,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                     .properties
                     .iter()
                     .map(|p| {
-                        p.key.capacity() * 2
+                        p.key.owned_bytes()
                             + value_bytes(&p.value)
                             + p.getter.as_ref().map_or(0, value_bytes)
                             + p.setter.as_ref().map_or(0, value_bytes)
@@ -5733,7 +6009,7 @@ impl JsRuntime {
             }
             Ok(result)
         } else {
-            let pattern = self.to_key(pattern)?;
+            let pattern = self.coerce_string_key(pattern)?;
             Ok(self
                 .find_units(text, &pattern, 0, false)?
                 .map_or_else(Vec::new, |start| {
@@ -5752,7 +6028,7 @@ impl JsRuntime {
         destination: Option<u16>,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
-        let text = self.to_units(&this)?;
+        let text = self.coerce_units(&this)?;
         let pattern = args.first().cloned().unwrap_or(JsValue::Undefined);
         let callback = args.get(1).cloned().unwrap_or(JsValue::Undefined);
         let matches = self.replacement_matches(&pattern, &text)?;
@@ -6145,153 +6421,5 @@ impl JsRuntime {
             code,
             5,
         )
-    }
-    fn primitive_function(&mut self) -> Result<JsValue, JsError> {
-        let name = "[[ToPrimitive]]";
-        if let Some(value) = self.cached_helper(name) {
-            return Ok(value);
-        }
-        use JsBinaryOp as B;
-        use JsConstant as C;
-        use JsInstruction as I;
-        let mut code = vec![
-            I::GetName {
-                dst: 0,
-                name: "value".into(),
-            },
-            I::GetName {
-                dst: 1,
-                name: "hint".into(),
-            },
-            I::Constant {
-                dst: 2,
-                value: C::String(key("object")),
-            },
-            I::Constant {
-                dst: 3,
-                value: C::String(key("function")),
-            },
-            I::Constant {
-                dst: 4,
-                value: C::Null,
-            },
-            I::Constant {
-                dst: 5,
-                value: C::Undefined,
-            },
-        ];
-        fn return_if_primitive(code: &mut Vec<I>, value: u16) {
-            code.push(I::Unary {
-                dst: 8,
-                op: JsUnaryOp::TypeOf,
-                value,
-            });
-            code.push(I::Binary {
-                dst: 9,
-                op: B::StrictNotEqual,
-                left: 8,
-                right: 2,
-            });
-            code.push(I::Binary {
-                dst: 10,
-                op: B::StrictNotEqual,
-                left: 8,
-                right: 3,
-            });
-            code.push(I::Binary {
-                dst: 9,
-                op: B::BitAnd,
-                left: 9,
-                right: 10,
-            });
-            let jump = code.len();
-            code.push(I::JumpIfFalse {
-                condition: 9,
-                target: jump + 2,
-            });
-            code.push(I::Return { value });
-            code.push(I::Binary {
-                dst: 9,
-                op: B::StrictEqual,
-                left: value,
-                right: 4,
-            });
-            let jump = code.len();
-            code.push(I::JumpIfFalse {
-                condition: 9,
-                target: jump + 2,
-            });
-            code.push(I::Return { value });
-        }
-        return_if_primitive(&mut code, 0);
-        code.push(I::PrimitiveHint {
-            dst: 1,
-            value: 0,
-            hint: 1,
-        });
-        code.push(I::Constant {
-            dst: 6,
-            value: C::String(key("valueOf")),
-        });
-        code.push(I::Constant {
-            dst: 7,
-            value: C::String(key("toString")),
-        });
-        code.push(I::Constant {
-            dst: 8,
-            value: C::String(key("string")),
-        });
-        code.push(I::Binary {
-            dst: 9,
-            op: B::StrictEqual,
-            left: 1,
-            right: 8,
-        });
-        let skip = code.len();
-        code.push(I::JumpIfFalse {
-            condition: 9,
-            target: skip + 4,
-        });
-        code.push(I::Move { dst: 8, src: 6 });
-        code.push(I::Move { dst: 6, src: 7 });
-        code.push(I::Move { dst: 7, src: 8 });
-        for method in [6, 7] {
-            code.push(I::GetProperty {
-                dst: 11,
-                object: 0,
-                key: method,
-            });
-            code.push(I::Unary {
-                dst: 8,
-                op: JsUnaryOp::TypeOf,
-                value: 11,
-            });
-            code.push(I::Binary {
-                dst: 9,
-                op: B::StrictEqual,
-                left: 8,
-                right: 3,
-            });
-            let skip = code.len();
-            code.push(I::JumpIfFalse {
-                condition: 9,
-                target: 0,
-            });
-            code.push(I::Call {
-                dst: 11,
-                callee: 11,
-                this: 0,
-                args: Vec::new(),
-            });
-            return_if_primitive(&mut code, 11);
-            let target = code.len();
-            if let I::JumpIfFalse { target: slot, .. } = &mut code[skip] {
-                *slot = target
-            }
-        }
-        code.push(I::ThrowTypeError {
-            message: "cannot convert object to primitive value".into(),
-        });
-        self.save_helper(name.into(), vec!["value".into(), "hint".into()], code, 12)
     }
 }

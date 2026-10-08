@@ -50,7 +50,7 @@ impl JsRuntime {
         if variable != self.global_env {
             self.set_name(variable, name, value)?;
         } else {
-            let name = key(&name);
+            let name = pkey(&name);
             let global = JsValue::Object(self.global_object);
             if let Some(setter) = self
                 .descriptor(self.global_object, &name)?

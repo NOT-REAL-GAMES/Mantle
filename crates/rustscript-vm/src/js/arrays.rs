@@ -19,12 +19,12 @@ impl JsRuntime {
     pub(super) fn array_index_writable(
         &self,
         id: u64,
-        name: &[u16],
+        name: &Key,
         throw: bool,
     ) -> Result<bool, Fault> {
         let object = self.get_object(id)?;
         if let ObjectKind::Array(length) = object.kind
-            && array_index(name).is_some_and(|index| index >= length)
+            && property_index(name).is_some_and(|index| index >= length)
             && !object
                 .properties
                 .iter()
@@ -66,7 +66,7 @@ impl JsRuntime {
                 .properties
                 .iter()
                 .filter(|p| !p.configurable)
-                .filter_map(|p| array_index(&p.key))
+                .filter_map(|p| property_index(&p.key))
                 .filter(|index| *index >= requested)
                 .max()
         } else {
@@ -78,7 +78,7 @@ impl JsRuntime {
         if length < old_length {
             object
                 .properties
-                .retain(|p| array_index(&p.key).is_none_or(|index| index < length));
+                .retain(|p| property_index(&p.key).is_none_or(|index| index < length));
         }
         object.kind = ObjectKind::Array(length);
         *object
@@ -120,7 +120,7 @@ impl JsRuntime {
     pub(super) fn array_put(
         &mut self,
         object: &JsValue,
-        name: Key,
+        name: impl Into<Key>,
         value: JsValue,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
@@ -131,7 +131,7 @@ impl JsRuntime {
     pub(super) fn array_delete(
         &mut self,
         object: &JsValue,
-        name: &[u16],
+        name: &Key,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
         if !self.delete(object, name, host)? {

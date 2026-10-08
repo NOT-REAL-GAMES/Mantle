@@ -1,9 +1,133 @@
 # Mantle implementation status
 
-Date: 2026-10-07. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
+Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
-## Date and Function ES2025 continuation
+## Symbol and property-key ES2025 foundation
+
+The compatibility VM now implements opaque Symbol identities, UTF-16 descriptions,
+the bounded agent registry, wrappers, Symbol prototype methods and all thirteen
+well-known Symbol values. String and Symbol keys remain distinct throughout
+objects, descriptors, arrays, computed object/class members, super access and
+native DOM expandos. Own-key ordering and string-only enumeration are preserved;
+Object.getOwnPropertySymbols and Reflect.ownKeys expose symbol keys. Assign,
+descriptor processing and JSON handle Symbols according to their key/value roles.
+
+ToPropertyKey and ToPrimitive run through yielding VM continuations, including
+observable Symbol.toPrimitive and Symbol.toStringTag getters, receivers, throws
+and source locations. Computed references preserve ES2025 evaluation order and
+once-only coercion; duplicate literal keys retain their original ordering.
+Native inherited Symbol accessors, readonly properties, own-undefined shadowing
+and membership checks share the appropriate object semantics. Registry metadata,
+keys and host expandos remain charged under existing limits.
+
+The existing Math methods now use intrinsic yielding numeric conversions and
+consume exactly their specified arguments: unary methods one, pow/atan2 two,
+random none, and min/max all arguments before checking NaN. Branded primitive
+methods do not accidentally invoke user coercion hooks. This does not add wider
+Math coverage.
+
+Exposing well-known Symbols does not complete their consuming protocols.
+Iterators, custom instanceof, species/concat and RegExp protocols remain deferred;
+consulted custom hooks in guarded paths retain sticky unsupported evidence.
+Older synchronous builtin paths explicitly reject guest conversions they cannot
+yet resume. Proxy, collections, BigInt, broader Reflect/intrinsic subclassing,
+async execution and related-realm host services remain incomplete. No corpus,
+harness, denominator, parser quota or VM resource budget was changed.
+
+Portable verification passes **774 Rust tests and 820 Node checks**, formatting,
+Clippy, the WASM build and standalone native probe. Additional native regressions cover inherited-Symbol membership.
+The first full run exposed Date-copy, data-tag and native-function guard
+regressions; six new tests cover their fixes, and all eight unchanged upstream
+strict/sloppy variants now pass in a separately recorded Debug CLI check. The standalone
+probe is not evidence of page-WASM execution. Initial failed attempts, fixed
+Clippy diagnostics and source-review findings are retained with the evidence.
+
+The unchanged focused Release run completes **2,609 executions / 2,539 unique
+variants**: **2,101 pass / 140 fail / 298 unsupported**, with no harness, resource,
+timeout, internal or protocol outcomes. All **1,749 previous passes are retained**;
+**344 fail-to-pass and 8 unsupported-to-pass** transitions add 352 passes.
+Another 38 failures reach explicit unsupported paths. Two formerly unsupported
+super-delete cases now compile and fail at the older intrinsic-subclassing gap;
+they are retained as failures. Overlapping selections agree in all 70 variants.
+Exact case IDs and original source hashes match the previous macOS report.
+
+The direct Symbol family is **132 pass / 42 unsupported / 6 fail**. Its six
+failures are three tests in strict/sloppy modes that reach missing Proxy,
+default species getters or RegExp subclassing. Date setters improve from
+362 to **380 pass / 32 unsupported / zero fail**; their former 18 missing-Symbol
+failures pass. Remaining reflection failures include Proxy, absent builtin
+descriptors and the older primitive-string getOwnPropertyNames length omission.
+These focused results overlap and are not a full conformance score.
+
+The corrected full **macOS Release, offscreen GPU** live run completes
+**80,410/80,410** variants: **32,926 pass / 8,599 fail / 38,623 unsupported /
+94 harness / 168 resource**, with **zero timeout, internal, verification or
+protocol errors**. Against the previous Mac checkpoint, **920 failures and
+8 unsupported cases become passes**; **755 failures become unsupported**, and
+2 unsupported cases now reach an intrinsic-subclassing failure. All focused
+CLI variant categories agree with the final native report. There are **78,709
+unchanged outcomes** and a net gain of **912 passes**.
+
+The **14 previous passes now marked unsupported** expose preexisting incomplete
+behavior: two splice/getter cases, six guest-function source conversions and six
+replace/split callback conversions. Earlier shortcuts produced matching results
+or TypeErrors without performing the required operations. These outcomes remain
+nonpasses; the errors are not suppressed. The eight actual guard regressions
+found in the initial full run all pass after correction. That initial complete
+report and its measurements remain under `initial-native/`.
+
+**Two additional resource outcomes remain optimization blockers** at the
+unchanged two-second active-work job ceiling: strict
+`Array/prototype/sort/stability-2048-elements.js` and sloppy
+`decodeURI/S15.1.3.1_A2.1_T1.js`. Baseline maximum job times were 1.200 and 1.849
+seconds; the current runs stop at 2.000001 seconds. Aggregate counters and passing
+opposite modes do not establish a timing-only explanation. No limit was raised,
+case removed or resource error relabeled as unsupported. Detailed previous/current
+statistics and the initial run's differing near-limit failures are preserved.
+
+All nine live-suite native checks pass, including progress, nonpass filtering,
+pagination and GPU readback; the completed capture was inspected. Streaming
+validation confirms ordered IDs, original source hashes, negative metadata,
+run identity, count conservation, package integrity and complete report EOF.
+This verifies evidence integrity, not independent semantic correctness. The run
+reports **284,965,928 microseconds active work**, **3,682,423 bytes peak VM heap**,
+**2,771,357 bytes peak native source buffers**, **11,937,857 bytes retained
+UI diagnostics** and a **90,124,759-byte** complete disk report. Source buffers
+return to zero. The generic null/undefined property error remains on **376 other
+nonpassing variants** (previously 320), as more tests reach further missing APIs;
+it is not a single error that can safely be disabled. The screenshot's original
+missing legacy built-ins were fixed in earlier checkpoints.
+
+All five corrected Apple builds pass: CLI macOS and Xcode macOS/iOS Debug and
+Release, serially with one compiler job and existing caches. Both macOS builds
+pass **194 ordinary assertions plus native button dispatch and 15 live HTML5test
+checks**. The paired iPhone remains connected but requires its passcode, so
+**current physical-device execution is pending**. The latest Release app was
+installed successfully without launch; installation does not establish runtime
+acceptance. No simulator was started or new manual-input acceptance claimed.
+Existing Xcode-generated project/scheme files retain their saved hashes.
+
+Release logical bundles, including the authenticated compressed suite and license,
+are **18,906,753 bytes CLI / 21,736,000 bytes Xcode macOS / 21,602,551 bytes iPhone**
+(**18.03 / 20.73 / 20.60 MiB**), all below 64 MiB, with no stale plain/ES5 package.
+The final offscreen measurements pass all eight targets: median launch-to-first-
+submission **204.01 ms** (previous 220.18), range **197.56–1,172.30 ms**, retaining
+the long sample; blank/counter post-idle physical footprint **35.08 / 40.41 MiB**
+(previous 35.28 / 39.41); idle CPU **0.068% / 0.138%** of one core over 30 seconds
+(previous 0.093% / 0.143%). Idle GPU submissions remain **2/3**, VM frame calls
+**1/3**. Owned textures remain **12,443,201 / 13,491,777 bytes**, buffers
+**832 / 66,112 bytes**; swapchain bytes are excluded. These are offscreen
+measurements after tests/builds, not visible presentation or iPhone timing.
+
+Evidence, failed initial attempts, reviews, focused/full comparisons and current
+measurements are under `artifacts/test262-es2025/symbols/`. `source.patch` and
+`source-reproduction.json` preserve an exactly replayed temporary-index source
+tree excluding the existing Xcode edits. The Symbol/key foundation is implemented;
+ES2025 parity, current physical execution, full browser compatibility and worldwide
+iOS distribution remain separate incomplete gates.
+
+## Previous Date and Function checkpoint (`3d61f0c`)
 
 All sixteen Date setters now perform yielding intrinsic `ToNumber`, preserving
 receiver validation, the specified original-date snapshot, optional argument

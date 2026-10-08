@@ -1,6 +1,8 @@
 //! JSON work is invocation-local and driven by verified bytecode. Native steps
 //! never call guest code: reads, coercions and callbacks return to VM frames.
 use super::*;
+// JSON property lists and source/output buffers contain strings only.
+type Key = Vec<u16>;
 
 #[path = "json_parse.rs"]
 mod parse;
@@ -133,7 +135,7 @@ impl JsonState {
 
 impl JsRuntime {
     pub(super) fn install_json(&mut self) -> Result<(), JsError> {
-        let object = self.object(ObjectKind::Namespace("JSON"), Some(self.object_prototype))?;
+        let object = self.object(ObjectKind::Ordinary, Some(self.object_prototype))?;
         let JsValue::Object(id) = object else {
             unreachable!()
         };
@@ -382,7 +384,7 @@ impl JsRuntime {
         for name in ["writable", "enumerable", "configurable"] {
             self.own_set(id, key(name), JsValue::Boolean(true))?;
         }
-        match self.define_descriptor(value.clone(), name, descriptor, host) {
+        match self.define_descriptor(value.clone(), name.into(), descriptor, host) {
             Ok(()) => Ok(()),
             Err(Fault::Native(error)) if error.name == "TypeError" => Ok(()),
             Err(error) => Err(error),

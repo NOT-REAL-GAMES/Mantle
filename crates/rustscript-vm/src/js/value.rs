@@ -1,5 +1,208 @@
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static NEXT_SYMBOL: AtomicU64 = AtomicU64::new(1);
+
+/// An opaque primitive identity. Descriptions never participate in equality.
+/// Metadata contains no guest references; keys and values retain it directly.
+#[derive(Clone)]
+pub struct JsSymbol(Arc<SymbolRecord>);
+
+struct SymbolRecord {
+    identity: u64,
+    description: Option<Arc<[u16]>>,
+}
+
+impl JsSymbol {
+    pub(crate) fn new(description: Option<Arc<[u16]>>) -> Self {
+        let identity = NEXT_SYMBOL
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+            .expect("symbol identity space exhausted");
+        Self(Arc::new(SymbolRecord {
+            identity,
+            description,
+        }))
+    }
+    pub fn description(&self) -> Option<&[u16]> {
+        self.0.description.as_deref()
+    }
+    /// Conservative retained metadata charge, including shared allocation headers.
+    pub fn owned_bytes(&self) -> usize {
+        Self::allocation_bytes(self.description().map_or(0, |text| text.len()))
+    }
+    pub(crate) fn allocation_bytes(description_units: usize) -> usize {
+        (std::mem::size_of::<SymbolRecord>() + 4 * std::mem::size_of::<usize>())
+            .saturating_add(description_units.saturating_mul(2))
+    }
+}
+impl PartialEq for JsSymbol {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.identity == other.0.identity
+    }
+}
+impl Eq for JsSymbol {}
+impl PartialOrd for JsSymbol {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+impl Ord for JsSymbol {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.identity.cmp(&other.0.identity)
+    }
+}
+impl Hash for JsSymbol {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.identity.hash(state);
+    }
+}
+impl fmt::Debug for JsSymbol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("Symbol(")?;
+        if let Some(description) = self.description() {
+            let end = description.len().min(80);
+            write!(f, "{}", String::from_utf16_lossy(&description[..end]))?;
+            if end != description.len() {
+                f.write_str("…")?;
+            }
+        }
+        f.write_str(")")
+    }
+}
+
+/// The thirteen well-known symbols in the frozen ES2025 edition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(usize)]
+pub enum JsWellKnownSymbol {
+    AsyncIterator,
+    HasInstance,
+    IsConcatSpreadable,
+    Iterator,
+    Match,
+    MatchAll,
+    Replace,
+    Search,
+    Species,
+    Split,
+    ToPrimitive,
+    ToStringTag,
+    Unscopables,
+}
+impl JsWellKnownSymbol {
+    pub const ALL: [Self; 13] = [
+        Self::AsyncIterator,
+        Self::HasInstance,
+        Self::IsConcatSpreadable,
+        Self::Iterator,
+        Self::Match,
+        Self::MatchAll,
+        Self::Replace,
+        Self::Search,
+        Self::Species,
+        Self::Split,
+        Self::ToPrimitive,
+        Self::ToStringTag,
+        Self::Unscopables,
+    ];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AsyncIterator => "asyncIterator",
+            Self::HasInstance => "hasInstance",
+            Self::IsConcatSpreadable => "isConcatSpreadable",
+            Self::Iterator => "iterator",
+            Self::Match => "match",
+            Self::MatchAll => "matchAll",
+            Self::Replace => "replace",
+            Self::Search => "search",
+            Self::Species => "species",
+            Self::Split => "split",
+            Self::ToPrimitive => "toPrimitive",
+            Self::ToStringTag => "toStringTag",
+            Self::Unscopables => "unscopables",
+        }
+    }
+    /// Canonical across agents and realms; this fixed table cannot grow with guests.
+    pub fn symbol(self) -> JsSymbol {
+        static SYMBOLS: OnceLock<[JsSymbol; 13]> = OnceLock::new();
+        SYMBOLS.get_or_init(|| {
+            Self::ALL.map(|kind| {
+                JsSymbol::new(Some(
+                    format!("Symbol.{}", kind.name())
+                        .encode_utf16()
+                        .collect::<Vec<_>>()
+                        .into(),
+                ))
+            })
+        })[self as usize]
+            .clone()
+    }
+}
+
+/// A property name retains its type. A Symbol never aliases a string, even when
+/// its description resembles an array index or a built-in property name.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum JsPropertyKey {
+    String(Vec<u16>),
+    Symbol(JsSymbol),
+}
+impl JsPropertyKey {
+    pub fn as_string(&self) -> Option<&[u16]> {
+        match self {
+            Self::String(text) => Some(text),
+            Self::Symbol(_) => None,
+        }
+    }
+    pub fn to_value(&self) -> JsValue {
+        match self {
+            Self::String(text) => JsValue::utf16(text.clone()),
+            Self::Symbol(symbol) => JsValue::Symbol(symbol.clone()),
+        }
+    }
+    pub fn owned_bytes(&self) -> usize {
+        match self {
+            Self::String(text) => text.capacity() * 2,
+            Self::Symbol(s) => s.owned_bytes(),
+        }
+    }
+}
+impl From<Vec<u16>> for JsPropertyKey {
+    fn from(value: Vec<u16>) -> Self {
+        Self::String(value)
+    }
+}
+impl From<&[u16]> for JsPropertyKey {
+    fn from(value: &[u16]) -> Self {
+        Self::String(value.to_vec())
+    }
+}
+impl From<&Vec<u16>> for JsPropertyKey {
+    fn from(value: &Vec<u16>) -> Self {
+        Self::String(value.clone())
+    }
+}
+impl PartialEq<Vec<u16>> for JsPropertyKey {
+    fn eq(&self, value: &Vec<u16>) -> bool {
+        self.as_string() == Some(value.as_slice())
+    }
+}
+impl PartialEq<Vec<u16>> for &JsPropertyKey {
+    fn eq(&self, value: &Vec<u16>) -> bool {
+        self.as_string() == Some(value.as_slice())
+    }
+}
+impl PartialEq<&[u16]> for JsPropertyKey {
+    fn eq(&self, value: &&[u16]) -> bool {
+        self.as_string() == Some(*value)
+    }
+}
+impl PartialEq<&JsPropertyKey> for JsPropertyKey {
+    fn eq(&self, value: &&JsPropertyKey) -> bool {
+        self == *value
+    }
+}
 
 /// A JavaScript value. Strings contain UTF-16 code units, including lone surrogates.
 /// Object identities are scoped to one runtime; foreign identities are rejected.
@@ -10,6 +213,7 @@ pub enum JsValue {
     Boolean(bool),
     Number(f64),
     String(Arc<[u16]>),
+    Symbol(JsSymbol),
     Object(u64),
     HostObject(u64),
     HostFunction(String),
@@ -49,6 +253,7 @@ impl JsValue {
             Self::Boolean(_) => "boolean",
             Self::Number(_) => "number",
             Self::String(_) => "string",
+            Self::Symbol(_) => "symbol",
             Self::HostFunction(_) => "function",
             _ => "object",
         }

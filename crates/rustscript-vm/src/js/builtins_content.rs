@@ -204,7 +204,7 @@ impl JsRuntime {
                     .into());
                 }
                 let helper = self.content_enumeration_helper()?;
-                let keys = self.builtin("[[content.keys]]")?;
+                let keys = self.builtin("[[content.stringKeys]]")?;
                 let enumerable = self.builtin("[[content.enumerable]]")?;
                 return self.invoke(
                     helper,
@@ -242,23 +242,25 @@ impl JsRuntime {
                     host,
                 );
             }
-            "[[content.keys]]" => {
+            "[[content.keys]]" | "[[content.stringKeys]]" => {
                 let keys = self.content_own_keys(&arg(0), host)?;
                 self.content_array(
                     keys.into_iter()
-                        .map(|key| Some(JsValue::utf16(key)))
+                        .filter(|key| name != "[[content.stringKeys]]" || key.as_string().is_some())
+                        .map(|key| Some(key.to_value()))
                         .collect(),
                 )?
             }
             "[[content.enumerable]]" => {
-                JsValue::Boolean(self.content_enumerable(&arg(0), &self.to_key(&arg(1))?, host)?)
+                let key = self.coerce_property_key(&arg(1))?;
+                JsValue::Boolean(self.content_enumerable(&arg(0), &key, host)?)
             }
             "[[content.assignCheck]]" => {
                 if matches!(arg(1),JsValue::String(ref value) if value.as_ref()==key("__proto__"))
                     && let JsValue::HostObject(id) = arg(0)
                 {
-                    let keys = host.keys(id);
-                    if !self.finish_host(host, keys)?.contains(&key("__proto__")) {
+                    let keys = host.own_keys(id);
+                    if !self.finish_host(host, keys)?.contains(&pkey("__proto__")) {
                         return Err(JsException::type_error(
                             "native object prototype mutation is not supported",
                         )
@@ -266,11 +268,11 @@ impl JsRuntime {
                     }
                 }
 
+                let assigned_key = self.coerce_property_key(&arg(1))?;
                 if let JsValue::Object(id) = arg(0)
                     && let ObjectKind::Boxed(JsValue::String(text)) = &self.get_object(id)?.kind
                     && (arg(1) == JsValue::string("length")
-                        || array_index(&self.to_key(&arg(1))?)
-                            .is_some_and(|i| (i as usize) < text.len()))
+                        || property_index(&assigned_key).is_some_and(|i| (i as usize) < text.len()))
                 {
                     return Err(
                         JsException::type_error("string indices and length are read-only").into(),
@@ -306,7 +308,7 @@ impl JsRuntime {
                 );
             }
             "[[content.padNeeded]]" => JsValue::Boolean(
-                content_length(self.number_value(&arg(1))?) > self.to_units(&arg(0))?.len(),
+                content_length(self.number_value(&arg(1))?) > self.coerce_units(&arg(0))?.len(),
             ),
             "[[content.padFinish]]" => {
                 self.content_pad(arg(0), arg(1), arg(2), arg(3).is_truthy())?
@@ -347,12 +349,15 @@ impl JsRuntime {
                 );
             }
             "[[content.replaceFinish]]" => {
-                let text = self.to_units(&arg(0))?;
+                let text = self.coerce_units(&arg(0))?;
                 let matches = self.content_matches(&arg(1), &text)?;
                 if self.type_of(&arg(2)) == "function" {
                     return self.content_replace_callback(text, matches, arg(2), destination, host);
                 }
-                self.content_replace_text(&text, &matches, &self.to_units(&arg(2))?)?
+                {
+                    let replacement = self.coerce_units(&arg(2))?;
+                    self.content_replace_text(&text, &matches, &replacement)?
+                }
             }
             "[[content.callbackArgs]]" => {
                 let captures = self.array_values(&arg(0), host)?;
@@ -374,7 +379,7 @@ impl JsRuntime {
         self.charge(length.saturating_mul(length.saturating_sub(1)) / 2)?;
         self.array(values)
     }
-    fn content_own_keys(
+    pub(super) fn content_own_keys(
         &mut self,
         value: &JsValue,
         host: &mut impl JsHost,
@@ -391,18 +396,22 @@ impl JsRuntime {
                 self.charge(text.len() as u64)?;
                 self.charge_bytes(text.len().saturating_mul(48))?;
                 let mut keys = (0..text.len())
-                    .map(|i| key(&i.to_string()))
+                    .map(|i| pkey(&i.to_string()))
                     .collect::<Vec<_>>();
-                keys.push(key("length"));
+                keys.push(pkey("length"));
                 keys
             }
             JsValue::HostObject(id) => {
-                let result = host.keys(*id);
+                let result = host.own_keys(*id);
                 self.finish_host(host, result)?
             }
             _ => Vec::new(),
         };
-        keys.sort_by_key(|key| array_index(key).map_or((1, 0), |i| (0, i)));
+        keys.sort_by_key(|key| {
+            property_index(key).map_or((if key.as_string().is_some() { 1 } else { 2 }, 0), |i| {
+                (0, i)
+            })
+        });
         // String exotic indices precede ordinary keys and must appear once.
         let mut seen = BTreeSet::new();
         keys.retain(|key| seen.insert(key.clone()));
@@ -411,7 +420,7 @@ impl JsRuntime {
     fn content_enumerable(
         &mut self,
         value: &JsValue,
-        name: &[u16],
+        name: &Key,
         host: &mut impl JsHost,
     ) -> Result<bool, Fault> {
         match value {
@@ -420,7 +429,7 @@ impl JsRuntime {
                 let work = object
                     .properties
                     .iter()
-                    .map(|p| 1 + p.key.len())
+                    .map(|p| 1 + p.key.owned_bytes())
                     .sum::<usize>();
                 let result = self
                     .own_descriptor(*id, name)?
@@ -429,10 +438,10 @@ impl JsRuntime {
                 Ok(result)
             }
             JsValue::String(text) => {
-                Ok(array_index(name).is_some_and(|i| (i as usize) < text.len()))
+                Ok(property_index(name).is_some_and(|i| (i as usize) < text.len()))
             }
             JsValue::HostObject(id) => {
-                let result = host.keys(*id);
+                let result = host.own_keys(*id);
                 Ok(self
                     .finish_host(host, result)?
                     .iter()
@@ -681,9 +690,9 @@ impl JsRuntime {
         padding: JsValue,
         start: bool,
     ) -> ResultValue {
-        let text = self.to_units(&text)?;
+        let text = self.coerce_units(&text)?;
         let length = content_length(self.number_value(&length)?);
-        let padding = self.to_units(&padding)?;
+        let padding = self.coerce_units(&padding)?;
         if length <= text.len() || padding.is_empty() {
             return Ok(JsValue::utf16(text));
         }
@@ -775,7 +784,7 @@ impl JsRuntime {
         };
         // Guest receiver/replacement coercion may change exec or lastIndex, so
         // validate immediately before matching rather than at method entry.
-        let exec = self.descriptor(*id, &key("exec"))?;
+        let exec = self.descriptor(*id, &pkey("exec"))?;
         if exec.is_none_or(|property| {
             property.accessor
                 || !matches!(property.value,
@@ -787,7 +796,7 @@ impl JsRuntime {
             )
             .into());
         }
-        if let Some(property) = self.descriptor(*id, &key("lastIndex"))? {
+        if let Some(property) = self.descriptor(*id, &pkey("lastIndex"))? {
             if property.accessor {
                 return Err(JsException::type_error(
                     "custom regexp lastIndex accessors in replaceAll are not supported",
@@ -807,7 +816,7 @@ impl JsRuntime {
             self.content_validate_regex_dispatch(pattern)?;
             return self.replacement_matches(pattern, text);
         }
-        let pattern = self.to_units(pattern)?;
+        let pattern = self.coerce_units(pattern)?;
         let mut matches = Vec::new();
         let mut cursor = 0;
         while cursor <= text.len() {

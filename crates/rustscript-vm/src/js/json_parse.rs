@@ -71,7 +71,7 @@ impl ParseOperation {
                 Ok(JsonAction::Primitive(self.source.clone(), "string"))
             }
             1 => {
-                let text = vm.to_units(&input)?;
+                let text = vm.coerce_units(&input)?;
                 vm.charge_bytes(text.len().saturating_mul(2))?;
                 self.parser = Some(Parser {
                     text,
@@ -544,7 +544,7 @@ impl Walk {
                     frame.keys[frame.index - 1].clone()
                 };
                 if matches!(input, JsValue::Undefined) {
-                    vm.delete(&frame.value, &name, host)?;
+                    vm.delete(&frame.value, &name.into(), host)?;
                 } else {
                     vm.json_define_data(&frame.value, name, input, host)?;
                 }

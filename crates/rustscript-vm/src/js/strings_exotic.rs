@@ -2,35 +2,31 @@
 use super::*;
 
 impl JsRuntime {
-    pub(super) fn string_index(&self, id: u64, name: &[u16]) -> Result<Option<u16>, JsError> {
+    pub(super) fn string_index(&self, id: u64, name: &Key) -> Result<Option<u16>, JsError> {
         let ObjectKind::Boxed(JsValue::String(text)) = &self.get_object(id)?.kind else {
             return Ok(None);
         };
-        Ok(array_index(name).and_then(|index| text.get(index as usize).copied()))
+        Ok(property_index(name).and_then(|index| text.get(index as usize).copied()))
     }
 
-    pub(super) fn own_descriptor(
-        &self,
-        id: u64,
-        name: &[u16],
-    ) -> Result<Option<Property>, JsError> {
+    pub(super) fn own_descriptor(&self, id: u64, name: &Key) -> Result<Option<Property>, JsError> {
         Ok(Self::object_own_descriptor(self.get_object(id)?, name))
     }
 
     // The prototype walker already holds the object. Reuse that borrow rather
     // than resolving its heap identity again for every ordinary property read.
-    pub(super) fn object_own_descriptor(object: &Object, name: &[u16]) -> Option<Property> {
+    pub(super) fn object_own_descriptor(object: &Object, name: &Key) -> Option<Property> {
         if let Some(property) = object.properties.iter().find(|p| p.key == name) {
             return Some(property.clone());
         }
         let ObjectKind::Boxed(JsValue::String(text)) = &object.kind else {
             return None;
         };
-        let unit = array_index(name)
+        let unit = property_index(name)
             .and_then(|index| text.get(index as usize))
             .copied()?;
         Some(Property {
-            key: name.to_vec(),
+            key: name.clone(),
             value: JsValue::utf16(vec![unit]),
             getter: None,
             setter: None,
@@ -54,7 +50,7 @@ impl JsRuntime {
             object
                 .properties
                 .iter()
-                .map(|p| p.key.len() * 2 + 64)
+                .map(|p| p.key.owned_bytes() + 64)
                 .sum::<usize>(),
         );
         self.charge(
@@ -63,15 +59,19 @@ impl JsRuntime {
         self.charge_bytes(bytes)?;
         let mut keys = Vec::with_capacity(count);
         for index in 0..length {
-            keys.push((key(&index.to_string()), true));
+            keys.push((pkey(&index.to_string()), true));
         }
         for property in &self.get_object(id)?.properties {
-            if !array_index(&property.key).is_some_and(|i| (i as usize) < length) {
+            if !property_index(&property.key).is_some_and(|i| (i as usize) < length) {
                 keys.push((property.key.clone(), property.enumerable));
             }
         }
         // Stable sorting retains insertion order of non-index properties.
-        keys.sort_by_key(|(name, _)| array_index(name).map_or((1, 0), |i| (0, i)));
+        keys.sort_by_key(|(name, _)| {
+            property_index(name).map_or((if name.as_string().is_some() { 1 } else { 2 }, 0), |i| {
+                (0, i)
+            })
+        });
         Ok(keys)
     }
 }

@@ -2,7 +2,9 @@
 //! no page value can address a pointer or another document's objects.
 use super::*;
 use rustscript_js::{SourceTrust, compile, compile_module};
-use rustscript_vm::js::{JsException, JsHost, JsLimits, JsRunResult, JsRuntime, JsValue};
+use rustscript_vm::js::{
+    JsException, JsHost, JsLimits, JsPropertyKey, JsRunResult, JsRuntime, JsSymbol, JsValue,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Clone)]
@@ -75,6 +77,7 @@ fn value_bytes(value: &JsValue) -> usize {
     std::mem::size_of::<JsValue>()
         + match value {
             JsValue::String(s) => s.len() * 2,
+            JsValue::Symbol(s) => s.owned_bytes(),
             JsValue::HostFunction(s) => s.len(),
             _ => 0,
         }
@@ -114,6 +117,7 @@ struct WebHost {
     style_objects: BTreeMap<u64, u64>,
     validity_objects: BTreeMap<u64, u64>,
     properties: BTreeMap<(u64, String), JsValue>,
+    symbol_properties: Vec<(u64, JsSymbol, JsValue)>,
     listeners: BTreeMap<(u64, String), Vec<Listener>>,
     timers: Vec<Timer>,
     callbacks: VecDeque<Callback>,
@@ -252,6 +256,7 @@ impl Javascript {
             style_objects: BTreeMap::new(),
             validity_objects: BTreeMap::new(),
             properties: BTreeMap::new(),
+            symbol_properties: Vec::new(),
             listeners: BTreeMap::new(),
             timers: vec![],
             callbacks: VecDeque::new(),
@@ -727,6 +732,7 @@ impl WebHost {
                 + self.style_objects.len()
                 + self.validity_objects.len()
                 + self.properties.len()
+                + self.symbol_properties.len()
                 + self.listeners.len()
                 + self.timers.len()
                 + self.callbacks.len()
@@ -761,6 +767,11 @@ impl WebHost {
                 .properties
                 .iter()
                 .map(|((_, key), v)| 64 + key.len() + value_bytes(v))
+                .sum::<usize>()
+            + self
+                .symbol_properties
+                .iter()
+                .map(|(_, symbol, value)| 64 + symbol.owned_bytes() + value_bytes(value))
                 .sum::<usize>()
             + self
                 .listeners
@@ -844,7 +855,7 @@ impl WebHost {
         value: JsValue,
     ) -> Result<(), JsException> {
         let old = self.properties.get(&(object, key.clone()));
-        if old.is_none() && self.properties.len() >= 4096 {
+        if old.is_none() && self.properties.len() + self.symbol_properties.len() >= 4096 {
             return Err(JsException::resource(
                 "native property count limit exceeded",
             ));
@@ -1385,6 +1396,11 @@ impl JsHost for WebHost {
                 self.properties
                     .values()
                     .cloned()
+                    .chain(
+                        self.symbol_properties
+                            .iter()
+                            .map(|(_, _, value)| value.clone()),
+                    )
                     .chain(
                         self.listeners
                             .values()
@@ -2082,6 +2098,102 @@ impl JsHost for WebHost {
             }
             _ => Err(error(format!("unsupported DOM method: {name}"))),
         }
+    }
+    fn get_key(&mut self, object: u64, key: &JsPropertyKey) -> Result<JsValue, JsException> {
+        match key {
+            JsPropertyKey::String(text) => self.get(object, text),
+            JsPropertyKey::Symbol(symbol) => {
+                if !self.objects.contains_key(&object) {
+                    return Err(error("stale DOM object"));
+                }
+                self.work_units.set(
+                    self.work_units
+                        .get()
+                        .saturating_add(self.symbol_properties.len() as u64 + 1),
+                );
+                Ok(self
+                    .symbol_properties
+                    .iter()
+                    .find(|(id, name, _)| *id == object && name == symbol)
+                    .map_or(JsValue::Undefined, |(_, _, value)| value.clone()))
+            }
+        }
+    }
+    fn set_key(
+        &mut self,
+        object: u64,
+        key: &JsPropertyKey,
+        value: JsValue,
+    ) -> Result<(), JsException> {
+        match key {
+            JsPropertyKey::String(text) => self.set(object, text, value),
+            JsPropertyKey::Symbol(symbol) => {
+                if !self.objects.contains_key(&object) {
+                    return Err(error("stale DOM object"));
+                }
+                self.work_units.set(
+                    self.work_units
+                        .get()
+                        .saturating_add(self.symbol_properties.len() as u64 + 1),
+                );
+                let index = self
+                    .symbol_properties
+                    .iter()
+                    .position(|(id, name, _)| *id == object && name == symbol);
+                if index.is_none() && self.properties.len() + self.symbol_properties.len() >= 4096 {
+                    return Err(JsException::resource(
+                        "native property count limit exceeded",
+                    ));
+                }
+                self.reserve_replacing(
+                    64 + symbol.owned_bytes() + value_bytes(&value),
+                    index.map_or(0, |i| {
+                        64 + self.symbol_properties[i].1.owned_bytes()
+                            + value_bytes(&self.symbol_properties[i].2)
+                    }),
+                )?;
+                if let Some(index) = index {
+                    self.symbol_properties[index].2 = value;
+                } else {
+                    self.symbol_properties.push((object, symbol.clone(), value));
+                }
+                Ok(())
+            }
+        }
+    }
+    fn delete_key(&mut self, object: u64, key: &JsPropertyKey) -> Result<bool, JsException> {
+        match key {
+            JsPropertyKey::String(text) => self.delete(object, text),
+            JsPropertyKey::Symbol(symbol) => {
+                self.work_units.set(
+                    self.work_units
+                        .get()
+                        .saturating_add(self.symbol_properties.len() as u64 + 1),
+                );
+                self.symbol_properties
+                    .retain(|(id, name, _)| *id != object || name != symbol);
+                Ok(true)
+            }
+        }
+    }
+    fn own_keys(&mut self, object: u64) -> Result<Vec<JsPropertyKey>, JsException> {
+        let mut keys = self
+            .keys(object)?
+            .into_iter()
+            .map(JsPropertyKey::String)
+            .collect::<Vec<_>>();
+        self.work_units.set(
+            self.work_units
+                .get()
+                .saturating_add(self.symbol_properties.len() as u64 + 1),
+        );
+        keys.extend(
+            self.symbol_properties
+                .iter()
+                .filter(|(id, _, _)| *id == object)
+                .map(|(_, symbol, _)| JsPropertyKey::Symbol(symbol.clone())),
+        );
+        Ok(keys)
     }
     fn get(&mut self, object: u64, key: &[u16]) -> Result<JsValue, JsException> {
         let key = property_key(key)?;
@@ -2866,6 +2978,23 @@ impl JsHost for MeasuredHost<'_, '_> {
     }
     fn construct(&mut self, name: &str, args: &[JsValue]) -> Result<JsValue, JsException> {
         self.host.construct(name, args)
+    }
+    fn get_key(&mut self, object: u64, key: &JsPropertyKey) -> Result<JsValue, JsException> {
+        self.host.get_key(object, key)
+    }
+    fn set_key(
+        &mut self,
+        object: u64,
+        key: &JsPropertyKey,
+        value: JsValue,
+    ) -> Result<(), JsException> {
+        self.host.set_key(object, key, value)
+    }
+    fn delete_key(&mut self, object: u64, key: &JsPropertyKey) -> Result<bool, JsException> {
+        self.host.delete_key(object, key)
+    }
+    fn own_keys(&mut self, object: u64) -> Result<Vec<JsPropertyKey>, JsException> {
+        self.host.own_keys(object)
     }
     fn get(&mut self, object: u64, key: &[u16]) -> Result<JsValue, JsException> {
         self.host.get(object, key)

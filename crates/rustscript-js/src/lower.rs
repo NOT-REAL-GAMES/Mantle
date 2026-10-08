@@ -44,8 +44,17 @@ struct Compiler<'s> {
 #[derive(Clone)]
 enum Place {
     Name(String),
-    Property(u16, u16),
-    Super { base: u16, receiver: u16, key: u16 },
+    Property {
+        object: u16,
+        key: u16,
+        prepared: bool,
+    },
+    Super {
+        base: u16,
+        receiver: u16,
+        key: u16,
+        prepared: bool,
+    },
 }
 
 pub(crate) fn compile(
@@ -1091,7 +1100,46 @@ impl Compiler<'_> {
         }
         Ok(())
     }
-    fn load(&mut self, f: &mut FunctionBuilder, place: &Place, span: Span) -> R<u16> {
+    fn prepare_reference(
+        &mut self,
+        f: &mut FunctionBuilder,
+        place: &mut Place,
+        span: Span,
+    ) -> R<()> {
+        let (base, key, prepared) = match place {
+            Place::Name(_) => return Ok(()),
+            Place::Property {
+                object,
+                key,
+                prepared,
+            } => (*object, *key, prepared),
+            Place::Super {
+                base,
+                key,
+                prepared,
+                ..
+            } => (*base, *key, prepared),
+        };
+        if !*prepared {
+            // ES2025 GetValue/PutValue first reject a nullish reference base,
+            // then convert and cache the referenced name. A simple assignment
+            // therefore converts after its RHS; a compound assignment converts
+            // at its earlier GetValue and reuses the same key for PutValue.
+            self.emit(f, I::RequireObjectCoercible { value: base }, span)?;
+            self.emit(
+                f,
+                I::ToPropertyKey {
+                    dst: key,
+                    value: key,
+                },
+                span,
+            )?;
+            *prepared = true;
+        }
+        Ok(())
+    }
+    fn load(&mut self, f: &mut FunctionBuilder, place: &mut Place, span: Span) -> R<u16> {
+        self.prepare_reference(f, place, span)?;
         let dst = self.reg(f, span)?;
         self.emit(
             f,
@@ -1100,7 +1148,7 @@ impl Compiler<'_> {
                     dst,
                     name: name.clone(),
                 },
-                Place::Property(object, key) => I::GetProperty {
+                Place::Property { object, key, .. } => I::GetProperty {
                     dst,
                     object: *object,
                     key: *key,
@@ -1109,6 +1157,7 @@ impl Compiler<'_> {
                     base,
                     receiver,
                     key,
+                    ..
                 } => I::SuperGet {
                     dst,
                     base: *base,
@@ -1120,16 +1169,24 @@ impl Compiler<'_> {
         )?;
         Ok(dst)
     }
-    fn store(&mut self, f: &mut FunctionBuilder, place: Place, value: u16, span: Span) -> R<()> {
+    fn store(
+        &mut self,
+        f: &mut FunctionBuilder,
+        mut place: Place,
+        value: u16,
+        span: Span,
+    ) -> R<()> {
+        self.prepare_reference(f, &mut place, span)?;
         self.emit(
             f,
             match place {
                 Place::Name(name) => I::SetName { name, src: value },
-                Place::Property(object, key) => I::SetProperty { object, key, value },
+                Place::Property { object, key, .. } => I::SetProperty { object, key, value },
                 Place::Super {
                     base,
                     receiver,
                     key,
+                    ..
                 } => I::SuperSet {
                     base,
                     receiver,
@@ -1149,14 +1206,14 @@ impl Compiler<'_> {
         match target {
             AssignmentTarget::AssignmentTargetIdentifier(v) => Ok(Place::Name(v.name.to_string())),
             AssignmentTarget::StaticMemberExpression(v) => {
-                let (place, _) = self.member_place(f, &v.object, |c, f| {
+                let (place, _) = self.member_place(f, &v.object, false, |c, f| {
                     c.text(f, v.property.name.as_str(), v.span)
                 })?;
                 Ok(place)
             }
             AssignmentTarget::ComputedMemberExpression(v) => {
                 let (place, _) =
-                    self.member_place(f, &v.object, |c, f| c.expr(f, &v.expression))?;
+                    self.member_place(f, &v.object, true, |c, f| c.expr(f, &v.expression))?;
                 Ok(place)
             }
             _ => Err(self.err(target.span(), "unsupported assignment target")),
@@ -1172,14 +1229,14 @@ impl Compiler<'_> {
                 Ok(Place::Name(v.name.to_string()))
             }
             SimpleAssignmentTarget::StaticMemberExpression(v) => {
-                let (place, _) = self.member_place(f, &v.object, |c, f| {
+                let (place, _) = self.member_place(f, &v.object, false, |c, f| {
                     c.text(f, v.property.name.as_str(), v.span)
                 })?;
                 Ok(place)
             }
             SimpleAssignmentTarget::ComputedMemberExpression(v) => {
                 let (place, _) =
-                    self.member_place(f, &v.object, |c, f| c.expr(f, &v.expression))?;
+                    self.member_place(f, &v.object, true, |c, f| c.expr(f, &v.expression))?;
                 Ok(place)
             }
             _ => Err(self.err(target.span(), "unsupported update target")),
@@ -1188,17 +1245,25 @@ impl Compiler<'_> {
     fn key(&mut self, f: &mut FunctionBuilder, key: &PropertyKey<'_>) -> R<u16> {
         match key {
             PropertyKey::StaticIdentifier(v) => self.text(f, v.name.as_str(), v.span),
-            _ => self.expr(
-                f,
-                key.as_expression()
-                    .ok_or_else(|| self.err(key.span(), "private properties are unsupported"))?,
-            ),
+            _ => {
+                let value = self.expr(
+                    f,
+                    key.as_expression().ok_or_else(|| {
+                        self.err(key.span(), "private properties are unsupported")
+                    })?,
+                )?;
+                // Literal property names are converted before their initializer
+                // or method definition, unlike a deferred member Reference.
+                self.emit(f, I::ToPropertyKey { dst: value, value }, key.span())?;
+                Ok(value)
+            }
         }
     }
     fn member_place(
         &mut self,
         f: &mut FunctionBuilder,
         object: &Expression<'_>,
+        computed: bool,
         key: impl FnOnce(&mut Self, &mut FunctionBuilder) -> R<u16>,
     ) -> R<(Place, u16)> {
         if matches!(object.get_inner_expression(), Expression::Super(_)) {
@@ -1213,13 +1278,21 @@ impl Compiler<'_> {
                     base,
                     receiver,
                     key,
+                    prepared: !computed,
                 },
                 receiver,
             ))
         } else {
             let object = self.expr(f, object)?;
             let key = key(self, f)?;
-            Ok((Place::Property(object, key), object))
+            Ok((
+                Place::Property {
+                    object,
+                    key,
+                    prepared: !computed,
+                },
+                object,
+            ))
         }
     }
     fn named_initializer(
@@ -1249,7 +1322,9 @@ impl Compiler<'_> {
                 "private class members are not supported yet",
             )
         })?;
-        self.class_strict_expression(f, expression)
+        let value = self.class_strict_expression(f, expression)?;
+        self.emit(f, I::ToPropertyKey { dst: value, value }, property.span())?;
+        Ok(value)
     }
     fn class_strict_expression(
         &mut self,
@@ -1519,7 +1594,7 @@ impl Compiler<'_> {
             Expression::TaggedTemplateExpression(_) => {
                 Err(self.err(span, "tagged templates are not implemented"))
             }
-            Expression::Identifier(v) => self.load(f, &Place::Name(v.name.to_string()), span),
+            Expression::Identifier(v) => self.load(f, &mut Place::Name(v.name.to_string()), span),
             Expression::ThisExpression(_) => {
                 let dst = self.reg(f, span)?;
                 self.emit(f, I::This { dst }, span)?;
@@ -1577,6 +1652,28 @@ impl Compiler<'_> {
                     }
                     let key = self.key(f, &p.key)?;
                     let value = self.expr(f, &p.value)?;
+                    let anonymous = match p.value.get_inner_expression() {
+                        Expression::FunctionExpression(function) => function.id.is_none(),
+                        Expression::ArrowFunctionExpression(_) => true,
+                        Expression::ClassExpression(class) => class.id.is_none(),
+                        _ => false,
+                    };
+                    if p.method || p.kind != PropertyKind::Init || anonymous {
+                        let kind = match p.kind {
+                            PropertyKind::Init => JsClassMethodKind::Method,
+                            PropertyKind::Get => JsClassMethodKind::Getter,
+                            PropertyKind::Set => JsClassMethodKind::Setter,
+                        };
+                        self.emit(
+                            f,
+                            I::SetFunctionName {
+                                function: value,
+                                key,
+                                kind,
+                            },
+                            p.span,
+                        )?;
+                    }
                     match p.kind {
                         PropertyKind::Init => {
                             self.emit(
@@ -1645,18 +1742,18 @@ impl Compiler<'_> {
                 if v.optional {
                     return Err(self.err(span, "optional chaining is unsupported"));
                 }
-                let (place, _) = self.member_place(f, &v.object, |c, f| {
+                let (mut place, _) = self.member_place(f, &v.object, false, |c, f| {
                     c.text(f, v.property.name.as_str(), span)
                 })?;
-                self.load(f, &place, span)
+                self.load(f, &mut place, span)
             }
             Expression::ComputedMemberExpression(v) => {
                 if v.optional {
                     return Err(self.err(span, "optional chaining is unsupported"));
                 }
-                let (place, _) =
-                    self.member_place(f, &v.object, |c, f| c.expr(f, &v.expression))?;
-                self.load(f, &place, span)
+                let (mut place, _) =
+                    self.member_place(f, &v.object, true, |c, f| c.expr(f, &v.expression))?;
+                self.load(f, &mut place, span)
             }
             Expression::CallExpression(v) => {
                 if v.optional {
@@ -1755,13 +1852,16 @@ impl Compiler<'_> {
                     return Ok(dst);
                 }
                 if v.operator.as_str() == "delete" {
-                    let (object, key) = match v.argument.get_inner_expression() {
-                        Expression::StaticMemberExpression(m) => (
-                            self.expr(f, &m.object)?,
-                            self.text(f, m.property.name.as_str(), span)?,
-                        ),
+                    let mut place = match v.argument.get_inner_expression() {
+                        Expression::StaticMemberExpression(m) => {
+                            self.member_place(f, &m.object, false, |c, f| {
+                                c.text(f, m.property.name.as_str(), span)
+                            })?
+                            .0
+                        }
                         Expression::ComputedMemberExpression(m) => {
-                            (self.expr(f, &m.object)?, self.expr(f, &m.expression)?)
+                            self.member_place(f, &m.object, true, |c, f| c.expr(f, &m.expression))?
+                                .0
                         }
                         Expression::Identifier(id) => {
                             let dst = self.reg(f, span)?;
@@ -1779,6 +1879,22 @@ impl Compiler<'_> {
                             self.expr(f, e)?;
                             return self.constant(f, C::Boolean(true), span);
                         }
+                    };
+                    if matches!(place, Place::Super { .. }) {
+                        // ES2025 delete rejects a super reference after key
+                        // expression evaluation, before ToObject/ToPropertyKey.
+                        self.emit(
+                            f,
+                            I::ThrowReferenceError {
+                                message: "cannot delete a super property".into(),
+                            },
+                            span,
+                        )?;
+                        return self.constant(f, C::Undefined, span);
+                    }
+                    self.prepare_reference(f, &mut place, span)?;
+                    let Place::Property { object, key, .. } = place else {
+                        unreachable!()
                     };
                     let dst = self.reg(f, span)?;
                     self.emit(f, I::DeleteProperty { dst, object, key }, span)?;
@@ -1865,9 +1981,9 @@ impl Compiler<'_> {
                 Ok(dst)
             }
             Expression::AssignmentExpression(v) => {
-                let place = self.assignment_place(f, &v.left)?;
+                let mut place = self.assignment_place(f, &v.left)?;
                 let left = if v.operator.as_str() != "=" {
-                    Some(self.load(f, &place, span)?)
+                    Some(self.load(f, &mut place, span)?)
                 } else {
                     None
                 };
@@ -1893,8 +2009,8 @@ impl Compiler<'_> {
                 Ok(value)
             }
             Expression::UpdateExpression(v) => {
-                let place = self.update_place(f, &v.argument)?;
-                let value = self.load(f, &place, span)?;
+                let mut place = self.update_place(f, &v.argument)?;
+                let value = self.load(f, &mut place, span)?;
                 let numeric = self.reg(f, span)?;
                 self.emit(
                     f,
@@ -1932,16 +2048,16 @@ impl Compiler<'_> {
         let span = e.span();
         match e.get_inner_expression() {
             Expression::StaticMemberExpression(v) => {
-                let (place, receiver) = self.member_place(f, &v.object, |c, f| {
+                let (mut place, receiver) = self.member_place(f, &v.object, false, |c, f| {
                     c.text(f, v.property.name.as_str(), span)
                 })?;
-                let callee = self.load(f, &place, span)?;
+                let callee = self.load(f, &mut place, span)?;
                 Ok((callee, receiver))
             }
             Expression::ComputedMemberExpression(v) => {
-                let (place, receiver) =
-                    self.member_place(f, &v.object, |c, f| c.expr(f, &v.expression))?;
-                let callee = self.load(f, &place, span)?;
+                let (mut place, receiver) =
+                    self.member_place(f, &v.object, true, |c, f| c.expr(f, &v.expression))?;
+                let callee = self.load(f, &mut place, span)?;
                 Ok((callee, receiver))
             }
             _ => {

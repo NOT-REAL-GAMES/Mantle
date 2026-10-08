@@ -1,0 +1,224 @@
+use rustscript_js::{SourceTrust, compile};
+use rustscript_vm::js::{JsEmptyHost, JsLimits, JsRunResult, JsRuntime, JsValue};
+
+fn run(source: &str) -> JsRuntime {
+    let program = compile(
+        "fixture:symbol-protocol-guards.js",
+        source,
+        SourceTrust::UntrustedDocument,
+    )
+    .unwrap();
+    let mut vm = JsRuntime::new(JsLimits::default());
+    vm.install(program).unwrap();
+    loop {
+        match vm.run(&mut JsEmptyHost) {
+            Ok(JsRunResult::Idle) => return vm,
+            Ok(JsRunResult::Yielded) => {}
+            Err(error) => panic!("{}", vm.describe_error(&error)),
+        }
+    }
+}
+
+#[test]
+fn unsupported_custom_string_hooks_are_catchable_and_never_called() {
+    let vm = run(r#"
+        var symbols=[Symbol.match,Symbol.search,Symbol.replace,Symbol.split],methods=['match','search','replace','split'];
+        var called=0,n=0;
+        for(var i=0;i<symbols.length;i++){
+            var value={};value[symbols[i]]=function(){called++;return 'wrong';};
+            try{'text'[methods[i]](value,'replacement');}catch(e){if(e.name==='UnsupportedError')n++;}
+        }
+        var result=n===4 && called===0;
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 4);
+}
+
+#[test]
+fn inherited_accessor_hooks_are_explicitly_unsupported_without_getter_execution() {
+    let vm = run(r#"
+        var n=0,parent={};Object.defineProperty(parent,Symbol.replace,{get:function(){n++;throw 'getter';}});
+        var result=false;
+        try{'text'.replace(Object.create(parent),'x');}catch(e){result=e.name==='UnsupportedError' && n===0;}
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 1);
+}
+
+#[test]
+fn nullish_getmethod_values_and_ordinary_inputs_keep_existing_behavior() {
+    let vm = run(r#"
+        var value=Object('a');
+        value[Symbol.replace]=null;value[Symbol.search]=undefined;
+        Object.defineProperty(value,Symbol.split,{set:function(){throw 'unused';}});
+        var result='a'.replace(value,'b')==='b' && 'a'.search(value)===0 &&
+            'a-a'.split(value).length===3 && [1].concat([2])[1]===2 &&
+            [1].map(function(x){return x+1;})[0]===2;
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 0);
+}
+
+#[test]
+fn custom_instanceof_is_checked_before_callable_rejection() {
+    let vm = run(r#"
+        var rhs={},called=false,result=false;
+        rhs[Symbol.hasInstance]=function(){called=true;return true;};
+        try{({}) instanceof rhs;}catch(e){result=e.name==='UnsupportedError' && !called;}
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 1);
+}
+
+#[test]
+fn nonobject_concat_inputs_do_not_consult_prototype_spreadability() {
+    let vm = run(r#"
+        Object.defineProperty(Number.prototype,Symbol.isConcatSpreadable,{get:function(){throw 'wrong';},configurable:true});
+        var result=[].concat(1)[0]===1;
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 0);
+}
+
+#[test]
+fn concat_spreadability_checks_each_operand_without_running_the_hook() {
+    let vm = run(r#"
+        var later={0:'x',length:1},first=[0],result=false,called=false;
+        Object.defineProperty(later,Symbol.isConcatSpreadable,{get:function(){called=true;return true;}});
+        try{first.concat(later);}catch(e){result=e.name==='UnsupportedError' && !called;}
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 1);
+}
+
+#[test]
+fn array_species_guards_only_apply_to_actual_array_result_creation() {
+    let vm = run(r#"
+        var constructor={};constructor[Symbol.species]=function(){throw 'custom';};
+        var generic={0:1,length:1,constructor:constructor};
+        var a=[1];a.constructor=constructor;var result=true,n=0;
+        var methods=['map','filter','slice','splice','concat'];
+        for(var i=0;i<methods.length;i++){
+            try{if(i<2)a[methods[i]](function(x){return x;});else a[methods[i]]();}
+            catch(e){if(e.name==='UnsupportedError')n++;}
+        }
+        result=n===5 && Array.prototype.map.call(generic,function(x){return x+1;})[0]===2 &&
+            a.every(function(x){return x===1;}) && a.some(function(x){return x===1;});
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 5);
+}
+
+#[test]
+fn custom_regexp_classification_is_not_silently_ignored() {
+    let vm = run(r#"
+        var pattern=/a/,result=true,n=0;pattern[Symbol.match]=false;
+        try{RegExp(pattern);}catch(e){if(e.name==='UnsupportedError')n++;}
+        try{'a'.startsWith(pattern);}catch(e){if(e.name==='UnsupportedError')n++;}
+        try{'a'.replaceAll(pattern,'b');}catch(e){if(e.name==='UnsupportedError')n++;}
+        result=n===3;
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 3);
+}
+
+#[test]
+fn custom_legacy_conversion_in_synchronous_string_fallback_remains_explicit() {
+    let vm = run(
+        r#"var value={toString:function(){return 'a';}},result=false;
+        value[Symbol.replace]=null;
+        try{'a'.replace(value,'b');}catch(e){result=e.name==='UnsupportedError';}"#,
+    );
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 1);
+}
+
+#[test]
+fn synchronous_ordinary_conversion_reads_data_tags_without_invoking_guest_code() {
+    let vm = run(r#"
+        var parent={},value=Object.create(parent),calls=0;
+        parent[Symbol.toStringTag]='A\uD800Z';
+        var tagged=String.prototype.trim.call(value);
+        var pattern=new RegExp(Math,'g');
+        var result=tagged==='[object A\uD800Z]' &&
+            String.prototype.trim.call(Math)==='[object Math]' &&
+            String.prototype.substring.call(Math,Math.PI,-10)==='[ob' &&
+            pattern.source==='[object Math]' && pattern.global===true;
+        value[Symbol.toStringTag]='';
+        result=result && String.prototype.trim.call(value)==='[object ]';
+        value[Symbol.toStringTag]={toString:function(){calls++;throw 'tag coercion';}};
+        result=result && String.prototype.trim.call(value)==='[object Object]';
+        value[Symbol.toStringTag]=Symbol('ignored');
+        result=result && String.prototype.trim.call(value)==='[object Object]';
+        Object.defineProperty(value,Symbol.toStringTag,{
+            set:function(){calls++;throw 'setter';},configurable:true
+        });
+        result=result && String.prototype.trim.call(value)==='[object Object]' && calls===0;
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 0);
+}
+
+#[test]
+fn synchronous_ordinary_conversion_still_rejects_observable_tag_getters() {
+    let vm = run(r#"
+        var parent={},own={},inherited=Object.create(parent),calls=0,rejected=0;
+        function tag(){calls++;throw 'getter';}
+        Object.defineProperty(own,Symbol.toStringTag,{get:tag});
+        Object.defineProperty(parent,Symbol.toStringTag,{get:tag});
+        var inputs=[own,inherited];
+        for(var i=0;i<inputs.length;i++){
+            try{String.prototype.trim.call(inputs[i]);}
+            catch(e){if(e.name==='UnsupportedError')rejected++;}
+        }
+        var result=rejected===2 && calls===0;
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 2);
+}
+
+#[test]
+fn synchronous_native_function_conversion_preserves_intrinsics_and_guards_overrides() {
+    let vm = run(r#"
+        var bound=(function guest(){}).bind(null),calls=0,rejected=0;
+        var result=isNaN(parseInt) && isNaN(isNaN) && isNaN(bound) &&
+            String.prototype.trim.call(parseInt)===Function.prototype.toString.call(parseInt) &&
+            String.prototype.trim.call(bound)===Function.prototype.toString.call(bound);
+        try{String.prototype.trim.call(function guest(){});}
+        catch(e){if(e.name==='UnsupportedError')rejected++;}
+        bound.toString=function(){calls++;return '42';};
+        try{isNaN(bound);}catch(e){if(e.name==='UnsupportedError')rejected++;}
+        Object.defineProperty(parseInt,Symbol.toPrimitive,{
+            get:function(){calls++;throw 'hook';},configurable:true
+        });
+        try{isNaN(parseInt);}catch(e){if(e.name==='UnsupportedError')rejected++;}
+        result=result && rejected===3 && calls===0;
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 3);
+}
+
+#[test]
+fn primitive_brand_methods_do_not_invoke_custom_conversion_hooks() {
+    let vm = run(r#"var n=Object(2),b=Object(true),s=Object('x'),called=0;
+        var hook=function(){called++;throw 'wrong';};
+        n[Symbol.toPrimitive]=hook;b[Symbol.toPrimitive]=hook;s[Symbol.toPrimitive]=hook;
+        var result=n.valueOf()===2 && n.toString()==='2' && n.toFixed(1)==='2.0' &&
+            b.valueOf()===true && b.toString()==='true' && s.valueOf()==='x' && s.toString()==='x' && called===0;
+        var failures=0;
+        try{Number.prototype.valueOf.call(Symbol());}catch(e){if(e instanceof TypeError)failures++;}
+        try{Boolean.prototype.valueOf.call(Symbol());}catch(e){if(e instanceof TypeError)failures++;}
+        result=result && failures===2;
+    "#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 0);
+}
+
+#[test]
+fn nested_array_sync_conversion_does_not_ignore_symbol_hooks() {
+    let vm = run(r#"var inner=[1],called=false,result=false;
+        inner[Symbol.toPrimitive]=function(){called=true;return '42';};
+        try{parseInt([inner]);}catch(e){result=e.name==='UnsupportedError' && !called;}"#);
+    assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 1);
+}

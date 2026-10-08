@@ -233,8 +233,8 @@ impl JsRuntime {
             }
             "[[array.sortCompare]]" => {
                 if arg(2).is_truthy() {
-                    let left = self.to_units(&arg(0))?;
-                    let right = self.to_units(&arg(1))?;
+                    let left = self.coerce_units(&arg(0))?;
+                    let right = self.coerce_units(&arg(1))?;
                     self.charge_category((left.len() + right.len()) as u64, ChargeKind::String)?;
                     JsValue::Boolean(left > right)
                 } else {
@@ -279,6 +279,9 @@ impl JsRuntime {
                         "array-like length exceeds bounded iteration capacity".into(),
                     )
                     .into());
+                }
+                if name == "[[array.reduceLength]]" && args.len() > 2 {
+                    self.guard_array_species(&arg(2), host)?;
                 }
                 JsValue::Number(f64::from(length))
             }
@@ -405,7 +408,7 @@ impl JsRuntime {
             .properties
             .get(index + 1)
             .ok_or_else(|| JsError::Internal("sort scratch slot is absent".into()))?;
-        if array_index(&property.key) != Some(index as u32) {
+        if property_index(&property.key) != Some(index as u32) {
             return Err(JsError::Internal("sort scratch slot is not dense".into()).into());
         }
         Ok(property.value.clone())
@@ -429,7 +432,7 @@ impl JsRuntime {
             self.charge_bytes(name.len() * 2 + value_bytes(&item) + 128)?;
             let object = self.get_object_mut(id)?;
             object.properties.push(Property {
-                key: name,
+                key: name.into(),
                 value: item,
                 getter: None,
                 setter: None,
@@ -445,7 +448,7 @@ impl JsRuntime {
                 .properties
                 .get(index + 1)
                 .ok_or_else(|| JsError::Internal("sort scratch slot is absent".into()))?;
-            if array_index(&old.key) != Some(index as u32) {
+            if property_index(&old.key) != Some(index as u32) {
                 return Err(JsError::Internal("sort scratch slot is not dense".into()).into());
             }
             self.charge_bytes(value_bytes(&item).saturating_sub(value_bytes(&old.value)))?;
@@ -717,9 +720,9 @@ impl JsRuntime {
             key: 6,
         });
         c.call(10, 3, 5, &[10, 7]);
-        c.call(10, 4, 5, &[10, 1]);
         let map = method.ends_with("map");
         let filter = method.ends_with("filter");
+        c.call(10, 4, 5, if map || filter { &[10, 1, 0] } else { &[10, 1] });
         if map || filter {
             c.emit(I::Array {
                 dst: 11,

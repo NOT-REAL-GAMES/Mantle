@@ -98,19 +98,51 @@ Ordinary class declarations and expressions support constructors, prototype and
 static methods/accessors, computed names, inheritance, lexical `super`, and
 `new.target`. Derived constructors keep their initialization state in traced VM
 contexts, including arrows retained across yields and garbage collection. Fields,
-private members, static blocks and intrinsic/native subclassing remain explicit
-unsupported cases. Accessor-based superclass prototypes are explicitly rejected
+private members and static blocks remain explicit unsupported cases. Function
+subclassing is supported; Symbol is also a valid superclass, although `new Symbol`
+and a `super()` call to Symbol throw. Other intrinsic/native subclassing remains unsupported.
+Accessor-based superclass prototypes are explicitly rejected
 until class creation can suspend for that getter. Method parameters retain the
 existing destructuring/rest/default-parameter limits. Class name inference covers
 declarations and variable initializers; assignment/property inference is incomplete.
+Computed object/class method names retain Symbol descriptions, including accessor
+prefixes, without converting the Symbol key into a string property.
+
+Symbols have opaque identities and optional UTF-16 descriptions. The foundation
+includes `Symbol`, `Symbol.for`/`keyFor`, wrappers, the description getter and
+branded conversion methods, plus all thirteen well-known ES2025 Symbols. Registry
+storage is bounded and retained for its agent lifetime; fresh runtimes start
+separate agents. Related realms and their host services remain separate work.
+String and Symbol property keys remain distinct through descriptors, accessors,
+array/string exotic rules, class/super access and native DOM expandos. Own-key
+order is integer indices, other strings, then Symbols. `Reflect.ownKeys` and
+`Object.getOwnPropertySymbols` expose Symbols; string enumeration omits them.
+Assign and descriptor processing include Symbol keys, while JSON.stringify omits
+Symbol keys and handles Symbol values according to their position and replacer.
+
+Computed references cache intrinsic `ToPropertyKey` conversions at their specified
+evaluation points. `Symbol.toPrimitive` getters/calls run through resumable VM
+frames, preserving hints, exceptions and returned Symbol identities. Implicit
+numeric/string conversions reject Symbol primitives; explicit `String(symbol)`
+produces its descriptive string. Date conversion and Object.prototype.toString
+use observable `Symbol.toPrimitive` and `Symbol.toStringTag` properties. Existing
+Math methods now use yielding numeric conversion with exact consumed arities;
+min/max convert every argument before checking NaN, and random ignores arguments.
+This does not add other Math methods or establish numeric conformance.
 
 Component helpers include `Object.entries`, `Object.values`, `Object.assign`,
 `String.padStart`/`padEnd`, and `String.replaceAll`. Guest accessors, coercions and
 replacement callbacks execute through resumable VM frames. Strings retain UTF-16
 positions and lone surrogates. The ordinary legacy `__proto__` accessor uses the
-same checked prototype mutation rules as `Object.setPrototypeOf`. Symbol hooks,
-custom regex execution in `replaceAll`, and native-object prototype mutation
-remain outside this subset; unsupported custom paths fail explicitly.
+same checked prototype mutation rules as `Object.setPrototypeOf`. Custom
+`Symbol.hasInstance`, concat spreadability, species construction and regex
+match/matchAll/search/replace/split protocols remain deferred, as do iterator protocols.
+Consulted custom hooks in the guarded builtin paths produce sticky unsupported
+evidence instead of silently using an ordinary fallback. Some older synchronous
+builtins likewise explicitly reject guest coercion hooks they cannot yet suspend
+for. Custom regex execution in `replaceAll` and native-object prototype mutation
+remain outside this subset. Exposing a well-known Symbol does not implement its
+consuming protocol, and `Reflect.ownKeys` does not imply full Reflect support.
 JavaScript strings preserve UTF-16 code units, including lone surrogates. The
 current UTF-8 DOM boundary rejects lone-surrogate keys/text explicitly instead of
 silently replacing them. Native expando values can retain UTF-16 strings.

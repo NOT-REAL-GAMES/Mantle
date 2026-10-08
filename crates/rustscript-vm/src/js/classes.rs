@@ -20,11 +20,12 @@ impl JsRuntime {
     fn class_data(
         &mut self,
         object: u64,
-        name: Key,
+        name: impl Into<Key>,
         value: JsValue,
         writable: bool,
         configurable: bool,
     ) -> Result<(), JsError> {
+        let name = name.into();
         self.own_set(object, name.clone(), value)?;
         let property = self
             .get_object_mut(object)?
@@ -50,7 +51,7 @@ impl JsRuntime {
             Some(JsValue::Null) => (Some(self.function_prototype), None),
             Some(JsValue::Object(id)) => {
                 self.require_class_constructor(JsValue::Object(id))?;
-                let prototype = self.get(&JsValue::Object(id), &key("prototype"), host)?;
+                let prototype = self.get(&JsValue::Object(id), &pkey("prototype"), host)?;
                 let prototype = match prototype {
                     JsValue::Object(id) => Some(id),
                     JsValue::Null => None,
@@ -137,7 +138,7 @@ impl JsRuntime {
         let target = if is_static {
             class
         } else {
-            let Some(property) = self.descriptor(class, &key("prototype"))? else {
+            let Some(property) = self.descriptor(class, &pkey("prototype"))? else {
                 return Err(JsError::Verification("class prototype is missing".into()).into());
             };
             let JsValue::Object(id) = property.value else {
@@ -145,7 +146,7 @@ impl JsRuntime {
             };
             id
         };
-        let name = self.to_key(&name)?;
+        let name = self.coerce_property_key(&name)?;
         if is_static && name == key("prototype") {
             return Err(
                 JsException::type_error("static class member cannot redefine prototype").into(),
@@ -174,7 +175,16 @@ impl JsRuntime {
             JsClassMethodKind::Getter => key("get "),
             JsClassMethodKind::Setter => key("set "),
         };
-        method_name.extend(&name);
+        match &name {
+            Key::String(text) => method_name.extend(text),
+            Key::Symbol(symbol) => {
+                if let Some(description) = symbol.description() {
+                    method_name.push(u16::from(b'['));
+                    method_name.extend(description);
+                    method_name.push(u16::from(b']'));
+                }
+            }
+        }
         self.class_data(id, key("name"), JsValue::utf16(method_name), false, true)?;
         let length = self.programs[program as usize].functions[function as usize]
             .params
@@ -188,10 +198,7 @@ impl JsRuntime {
         )?;
         match kind {
             JsClassMethodKind::Method => {
-                self.get_object_mut(target)?
-                    .properties
-                    .retain(|p| p.key != name);
-                self.class_data(target, name, method, true, true)?;
+                self.literal_data(target, name, method, false)?;
             }
             JsClassMethodKind::Getter | JsClassMethodKind::Setter => {
                 self.define_accessor(
@@ -251,7 +258,7 @@ impl JsRuntime {
         let (this, constructed) = if construct && class_derived != Some(true) {
             let prototype = self.get(
                 new_target.as_ref().expect("new target"),
-                &key("prototype"),
+                &pkey("prototype"),
                 host,
             )?;
             let prototype = if let JsValue::Object(id) = prototype {
@@ -333,7 +340,7 @@ impl JsRuntime {
         name: JsValue,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
-        let name = self.to_key(&name)?;
+        let name = self.coerce_property_key(&name)?;
         if let Some(getter) = self.accessor(&base, &name, true)? {
             if let InvocationResult::Value(value) =
                 self.invoke(getter, receiver, Vec::new(), Some(destination), false, host)?
@@ -354,7 +361,7 @@ impl JsRuntime {
         value: JsValue,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
-        let name = self.to_key(&name)?;
+        let name = self.coerce_property_key(&name)?;
         let JsValue::Object(base) = base else {
             return Err(JsException::type_error("super prototype is null").into());
         };
@@ -396,7 +403,7 @@ impl JsRuntime {
                 self.super_define_data(id, name, value)?;
             }
             JsValue::HostObject(id) => {
-                let result = host.set(id, &name, value);
+                let result = host.set_key(id, &name, value);
                 self.finish_host(host, result)?;
             }
             _ => return Err(JsException::type_error("super receiver is not an object").into()),
@@ -409,7 +416,7 @@ impl JsRuntime {
         let object = self.get_object(id)?;
         if let ObjectKind::Boxed(JsValue::String(text)) = &object.kind
             && (name == key("length")
-                || array_index(&name).is_some_and(|index| (index as usize) < text.len()))
+                || property_index(&name).is_some_and(|index| (index as usize) < text.len()))
         {
             return Err(JsException::type_error("string receiver property is read-only").into());
         }
@@ -423,7 +430,7 @@ impl JsRuntime {
             mapped,
         } = &object.kind
         {
-            array_index(&name)
+            property_index(&name)
                 .and_then(|index| mapped.get(&index))
                 .map(|binding| (*environment, binding.clone()))
         } else {
@@ -499,8 +506,11 @@ impl JsRuntime {
                 } => return Ok(()),
                 ObjectKind::Bound { target, .. } => candidate = target.clone(),
                 // CreateDynamicFunction now preserves newTarget and returns its
-                // callable result through the normal super continuation.
-                ObjectKind::Builtin(name) if name == "Function" => return Ok(()),
+                // callable result through the normal super continuation. Symbol is a
+                // constructor too, although its [[Construct]] always throws.
+                ObjectKind::Builtin(name) if matches!(name.as_str(), "Function" | "Symbol") => {
+                    return Ok(());
+                }
                 ObjectKind::Builtin(_) => {
                     return Err(JsException::type_error(
                         "subclassing intrinsic constructors is not implemented",

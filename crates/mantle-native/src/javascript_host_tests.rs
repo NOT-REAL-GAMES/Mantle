@@ -1431,3 +1431,92 @@ fn executing_module_url_is_included_in_native_source_accounting() {
     js.evaluated_modules.insert(executing_url.unwrap());
     assert_eq!(js.source_bytes(), before + 64 + url.len());
 }
+
+#[test]
+fn symbol_expandos_keep_identity_order_values_and_dom_names_separate() {
+    assert_eq!(
+        run_native(
+            r#"
+        var node=document.createElement('div'), a=Symbol('textContent'), b=Symbol('textContent');
+        node.textContent='native'; node[a]={value:17}; node[b]=23;
+        for(var i=0;i<1000;i++){var garbage={text:'x'.repeat(1000)};}
+        var keys=Object.getOwnPropertySymbols(node);
+        var result=node.textContent==='native' && keys.length===2 && keys[0]===a && keys[1]===b &&
+            node[a].value===17 && node[b]===23 && Object.keys(node).indexOf('Symbol(textContent)')===-1;
+        delete node[a]; node[a]=42;
+        keys=Object.getOwnPropertySymbols(node);
+        result=result && keys[0]===b && keys[1]===a && node[a]===42;
+        var threw=false;try{node.setAttribute('title',a);}catch(e){threw=e instanceof TypeError;}
+        result=result && threw;
+    "#
+        ),
+        JsValue::Boolean(true)
+    );
+}
+
+#[test]
+fn native_symbol_expandos_obey_retained_heap_and_property_limits() {
+    let mut native = host();
+    let JsValue::HostObject(node) = named(&mut native, "inner") else {
+        unreachable!()
+    };
+    let mut vm = JsRuntime::new(JsLimits::default());
+    vm.install(
+        compile(
+            "fixture:host-symbols",
+            "var symbol=Symbol('only a key');",
+            SourceTrust::TrustedFixture,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    while !vm.is_idle() {
+        vm.run(&mut rustscript_vm::js::JsEmptyHost).unwrap();
+    }
+    let JsValue::Symbol(symbol) = vm.get_global("symbol") else {
+        unreachable!()
+    };
+    let key = JsPropertyKey::Symbol(symbol);
+    native.set_key(node, &key, JsValue::Number(17.0)).unwrap();
+    let before = native.retained_bytes();
+    let error = native
+        .set_key(node, &key, JsValue::string("x".repeat(HOST_BYTES)))
+        .unwrap_err();
+    assert!(error.resource);
+    assert_eq!(native.get_key(node, &key).unwrap(), JsValue::Number(17.0));
+    assert_eq!(native.retained_bytes(), before);
+    assert!(native.own_keys(node).unwrap().contains(&key));
+    native.delete_key(node, &key).unwrap();
+    assert!(!native.own_keys(node).unwrap().contains(&key));
+    assert!(native.retained_bytes() < before);
+}
+
+#[test]
+fn undefined_symbol_expando_shadows_inherited_data() {
+    assert_eq!(
+        run_native(
+            r#"var s=Symbol('shadow'),node=document.createElement('div');
+        Object.prototype[s]=42;node[s]=undefined;var result=node[s]===undefined;
+        delete node[s];result=result && node[s]===42;"#
+        ),
+        JsValue::Boolean(true)
+    );
+}
+
+#[test]
+fn native_symbol_inherited_accessors_keep_receiver_and_readonly_rules() {
+    assert_eq!(
+        run_native(
+            r#"var s=Symbol(),r=Symbol(),node=document.createElement('div'),seen=0,receiver=false;
+        Object.defineProperty(Object.prototype,s,{get:function(){receiver=this===node;return seen;},set:function(v){receiver=this===node;seen=v;},configurable:true});
+        node[s]=42;var result=receiver && seen===42 && node[s]===42 && Object.getOwnPropertySymbols(node).length===0;
+        Object.defineProperty(Object.prototype,r,{value:17,writable:false,configurable:true});
+        node[r]=99;result=result && node[r]===17 && Object.getOwnPropertySymbols(node).length===0;
+        var threw=false;try{(function(){'use strict';node[r]=23;})();}catch(e){threw=e instanceof TypeError;}
+        result=result && threw && (s in node) && (r in node);
+        var presence=Symbol();Object.defineProperty(Object.prototype,presence,{get:function(){throw 'must not run';},configurable:true});
+        result=result && (presence in node) && !(Symbol() in node);"#
+        ),
+        JsValue::Boolean(true)
+    );
+}

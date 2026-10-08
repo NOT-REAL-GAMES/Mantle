@@ -151,7 +151,7 @@ impl JsRuntime {
                 JsValue::Object(id)
             }
             "[[descriptor.apply]]" => {
-                let property = self.to_key(&arg(1))?;
+                let property = self.coerce_property_key(&arg(1))?;
                 self.define_descriptor(arg(0), property, arg(2), host)?;
                 arg(0)
             }
@@ -293,7 +293,7 @@ impl JsRuntime {
         code.constant(9, C::Undefined);
         code.constant(10, C::String(key("string")));
         code.call(1, 3, 9, &[1, 10]);
-        code.emit(I::PrimitiveToString { dst: 1, value: 1 });
+        code.emit(I::PrimitiveToPropertyKey { dst: 1, value: 1 });
         code.call(2, 4, 9, &[2, 5, 6, 7]);
         code.call(9, 8, 9, &[0, 1, 2]);
         code.emit(I::Return { value: 0 });

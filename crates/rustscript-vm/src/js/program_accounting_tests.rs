@@ -268,3 +268,191 @@ fn stale_and_foreign_root_handles_do_not_mark_or_retain_other_entries() {
     runtime.collect();
     assert_eq!(runtime.stats.owned_heap_bytes, baseline_bytes);
 }
+
+struct SymbolBoundaryHost;
+impl JsHost for SymbolBoundaryHost {
+    fn call(&mut self, _: &str, _: &JsValue, _: &[JsValue]) -> Result<JsValue, JsException> {
+        Ok(JsValue::Undefined)
+    }
+    fn get(&mut self, _: u64, name: &[u16]) -> Result<JsValue, JsException> {
+        Ok(JsValue::utf16(name.to_vec()))
+    }
+}
+
+#[test]
+fn symbol_keys_retain_identity_and_do_not_change_array_length_or_string_enumeration() {
+    let mut runtime = JsRuntime::new(JsLimits::default());
+    let array = runtime.array(Vec::new()).unwrap();
+    let id = as_id(array.clone());
+    let first = Key::Symbol(JsSymbol::new(Some(key("0").into())));
+    let second = Key::Symbol(JsSymbol::new(Some(key("length").into())));
+    let duplicate = Key::Symbol(JsSymbol::new(Some(key("0").into())));
+    runtime
+        .own_set(id, first.clone(), JsValue::Number(10.0))
+        .unwrap();
+    runtime
+        .own_set(id, pkey("tail"), JsValue::Number(20.0))
+        .unwrap();
+    runtime
+        .own_set(id, second.clone(), JsValue::Number(30.0))
+        .unwrap();
+    runtime
+        .own_set(id, pkey("2"), JsValue::Number(40.0))
+        .unwrap();
+    runtime
+        .own_set(id, pkey("0"), JsValue::Number(50.0))
+        .unwrap();
+    runtime
+        .own_set(id, duplicate.clone(), JsValue::Number(60.0))
+        .unwrap();
+    let mut host = SymbolBoundaryHost;
+    assert_eq!(
+        runtime.get(&array, &pkey("length"), &mut host).unwrap(),
+        JsValue::Number(3.0)
+    );
+    assert_eq!(
+        runtime.get(&array, &first, &mut host).unwrap(),
+        JsValue::Number(10.0)
+    );
+    assert_eq!(
+        runtime.get(&array, &duplicate, &mut host).unwrap(),
+        JsValue::Number(60.0)
+    );
+    assert_eq!(
+        runtime
+            .own_keys(id)
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        vec![
+            pkey("0"),
+            pkey("2"),
+            pkey("length"),
+            pkey("tail"),
+            first.clone(),
+            second,
+            duplicate
+        ]
+    );
+    assert_eq!(
+        runtime.keys(&array, true, &mut host).unwrap(),
+        vec![key("0"), key("2"), key("tail")]
+    );
+    assert!(runtime.delete(&array, &first, &mut host).unwrap());
+    assert_eq!(
+        runtime.get(&array, &pkey("0"), &mut host).unwrap(),
+        JsValue::Number(50.0)
+    );
+    assert!(!runtime.has(&array, &first, &mut host).unwrap());
+}
+
+#[test]
+fn string_exotic_virtual_properties_never_alias_symbol_descriptions() {
+    let mut runtime = JsRuntime::new(JsLimits::default());
+    let string = runtime.box_value(JsValue::string("ab")).unwrap();
+    let id = as_id(string.clone());
+    let symbol = Key::Symbol(JsSymbol::new(Some(key("0").into())));
+    assert!(runtime.own_descriptor(id, &symbol).unwrap().is_none());
+    runtime
+        .own_set(id, symbol.clone(), JsValue::Number(7.0))
+        .unwrap();
+    assert_eq!(runtime.string_index(id, &symbol).unwrap(), None);
+    assert_eq!(
+        runtime
+            .own_descriptor(id, &pkey("0"))
+            .unwrap()
+            .unwrap()
+            .value,
+        JsValue::string("a")
+    );
+    assert_eq!(
+        runtime
+            .own_keys(id)
+            .unwrap()
+            .into_iter()
+            .map(|(name, _)| name)
+            .collect::<Vec<_>>(),
+        vec![pkey("0"), pkey("1"), pkey("length"), symbol.clone()]
+    );
+    assert!(
+        runtime
+            .delete(&string, &symbol, &mut SymbolBoundaryHost)
+            .unwrap()
+    );
+    assert!(
+        !runtime
+            .delete(&string, &pkey("0"), &mut SymbolBoundaryHost)
+            .unwrap()
+    );
+}
+
+#[test]
+fn symbol_key_metadata_is_charged_and_survives_collection_until_owner_dies() {
+    let mut runtime = JsRuntime::new(JsLimits::default());
+    runtime.collect();
+    let baseline = runtime.stats.owned_heap_bytes;
+    let owner = runtime.ordinary().unwrap();
+    let id = as_id(owner.clone());
+    let root = runtime.retain(owner);
+    let symbol = JsSymbol::new(Some(vec![0xd800; 4096].into()));
+    let property = Key::Symbol(symbol.clone());
+    runtime
+        .own_set(id, property.clone(), JsValue::Symbol(symbol.clone()))
+        .unwrap();
+    runtime.collect();
+    assert!(runtime.stats.owned_heap_bytes >= baseline + 2 * symbol.owned_bytes());
+    assert_eq!(
+        runtime
+            .own_descriptor(id, &property)
+            .unwrap()
+            .unwrap()
+            .value,
+        JsValue::Symbol(symbol)
+    );
+    runtime.release(root);
+    runtime.collect();
+    assert_eq!(runtime.stats.owned_heap_bytes, baseline);
+    let mut spare = Vec::with_capacity(256);
+    spare.push(65);
+    let expected = spare.capacity() * 2;
+    assert_eq!(Key::String(spare).owned_bytes(), expected);
+}
+
+#[test]
+fn symbol_primitive_conversions_and_legacy_host_boundary_are_explicit() {
+    let mut runtime = JsRuntime::new(JsLimits::default());
+    let symbol = JsValue::Symbol(JsSymbol::new(Some(key("same").into())));
+    assert!(
+        matches!(runtime.coerce_string_key(&symbol), Err(Fault::Native(error)) if error.name == "TypeError")
+    );
+    assert!(
+        matches!(runtime.number_value(&symbol), Err(Fault::Native(error)) if error.name == "TypeError")
+    );
+    assert!(
+        !runtime
+            .loose_equal(&symbol, &JsValue::Boolean(true))
+            .unwrap()
+    );
+    let property = runtime.coerce_property_key(&symbol).unwrap();
+    assert_eq!(property.to_value(), symbol);
+    let mut host = SymbolBoundaryHost;
+    assert_eq!(
+        host.get_key(0, &pkey("same")).unwrap(),
+        JsValue::string("same")
+    );
+    assert!(host.get_key(0, &property).unwrap_err().unsupported);
+    assert!(
+        host.set_key(0, &property, JsValue::Undefined)
+            .unwrap_err()
+            .unsupported
+    );
+    assert!(host.delete_key(0, &property).unwrap_err().unsupported);
+}
+
+fn as_id(value: JsValue) -> u64 {
+    let JsValue::Object(id) = value else {
+        panic!("object required");
+    };
+    id
+}

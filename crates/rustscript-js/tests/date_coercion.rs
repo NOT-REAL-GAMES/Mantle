@@ -34,6 +34,73 @@ fn check(source: &str) -> JsRuntime {
 }
 
 #[test]
+fn date_constructor_copies_internal_value_without_observing_conversion_hooks() {
+    let vm = check(
+        r#"
+    var source=new Date(1438560000000),calls=0;
+    source.toString=function(){calls++;throw 'toString';};
+    source.valueOf=function(){calls++;throw 'valueOf';};
+    var first=new Date(source);
+    Object.defineProperty(source,Symbol.toPrimitive,{
+        get:function(){calls++;throw 'symbol getter';},configurable:true
+    });
+    var second=new Date(source);
+    Object.defineProperty(source,Symbol.toPrimitive,{
+        value:function(){calls++;throw 'symbol method';},configurable:true
+    });
+    var third=new Date(source);
+    source.setTime(1);
+    var result=calls===0 && first!==source && second!==first && third!==second &&
+        first.getTime()===1438560000000 && second.getTime()===1438560000000 &&
+        third.getTime()===1438560000000 && source.getTime()===1;
+    "#,
+    );
+    assert_eq!(vm.unsupported_operations(), 0);
+}
+
+#[test]
+fn date_constructor_copies_nan_and_branded_values_after_prototype_changes() {
+    let vm = check(
+        r#"
+    var invalid=new Date(NaN),source=new Date(42),calls=0,parent={};
+    Object.setPrototypeOf(invalid,null);
+    Object.defineProperty(parent,Symbol.toPrimitive,{get:function(){calls++;throw 'hook';}});
+    Object.defineProperty(parent,'valueOf',{get:function(){calls++;throw 'valueOf';}});
+    Object.defineProperty(parent,'toString',{get:function(){calls++;throw 'toString';}});
+    Object.setPrototypeOf(source,parent);
+    var copiedInvalid=new Date(invalid),copy=new Date(source);
+    var result=copiedInvalid!==invalid && copiedInvalid.getTime()!==copiedInvalid.getTime() &&
+        copy!==source && copy.getTime()===42 && calls===0 &&
+        Object.getPrototypeOf(copy)===Date.prototype;
+    "#,
+    );
+    assert_eq!(vm.unsupported_operations(), 0);
+}
+
+#[test]
+fn date_constructor_preserves_conversion_admission_for_objects_without_date_slots() {
+    let vm = check(
+        r#"
+    var result=(new Date(Object(42))).getTime()===42,called=0,rejected=0;
+    var inherited=Object.create(new Date(123));
+    var custom={valueOf:function(){called++;return 456;}};
+    var tagged={};tagged[Symbol.toStringTag]='Date';
+    var taggedCopy=new Date(tagged);
+    result=result && taggedCopy.getTime()!==taggedCopy.getTime();
+    var inputs=[inherited,custom];
+    for(var i=0;i<inputs.length;i++){
+        try{new Date(inputs[i]);}
+        catch(e){if(e.name==='UnsupportedError')rejected++;}
+    }
+    result=result && rejected===2 && called===0;
+    "#,
+    );
+    // These ordinary objects still require the existing unsupported synchronous
+    // conversion path; inheriting a Date or its display tag is not a Date slot.
+    assert_eq!(vm.unsupported_operations(), 2);
+}
+
+#[test]
 fn all_sixteen_setters_capture_the_date_before_argument_callbacks() {
     check(&format!(
         r#"

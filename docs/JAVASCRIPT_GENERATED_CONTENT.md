@@ -9,9 +9,12 @@ Actual completed verification belongs in STATUS.md.
 ## Current increment and target
 
 The first checkpoint introduced a bounded module path, modern bindings, and
-general DOM selectors/content mutation. The next checkpoint adds ordinary classes,
+general DOM selectors/content mutation. Subsequent work added ordinary classes,
 component-oriented object/string helpers, live inline stylesheet reconciliation,
-and measured parser-guard optimization. The first
+and measured parser-guard optimization. The Symbol/key/coercion foundation now
+also supplies opaque Symbols, typed property keys, yielding primitive conversion
+and observable toStringTag behavior; it does not complete the bundle's remaining
+dependencies. The first
 acceptance target is an initially empty fixture body filled by its unchanged
 external module, then updated by an actual user event. Source compilation and
 execution must continue through the Rustscript frontend/VM, and page pixels
@@ -119,13 +122,25 @@ and rejection behavior under the same policy. Current measured outcomes are in
 STATUS.md; the original and optimized profiles must not be treated as identical
 work units or a standalone runtime-speed comparison.
 
-Runtime additions extend beyond syntax: Promise/microtasks and async suspension;
-iterators, generators and iterator closing; Set/Map and weak collections;
-Symbols and symbol property keys; BigInt and typed-array backing stores;
-Array.from/at/find/toSorted/flatMap, Object.entries/assign, and String.padStart/
-replaceAll. Existing descriptor, ordinary array/string, Date and Math code can
-be reused where its semantics match. Weak references must integrate with GC,
-not simply retain otherwise unreachable objects forever.
+Remaining runtime additions extend beyond syntax: Promise/microtasks and async
+suspension; iterators, generators and iterator closing; Set/Map and weak
+collections; BigInt and typed-array backing stores; and missing Array methods
+such as from/at/find/toSorted/flatMap. Symbols and Symbol property keys,
+Object.entries/assign, and String.padStart/replaceAll now have implementation
+paths. Symbol support includes reflection, descriptors, native expandos,
+ToPrimitive and toStringTag; existing Math methods use yielding numeric
+conversion with the specified consumed arguments. These foundations do not prove
+unchanged-bundle initialization or ES2025 conformance.
+
+Custom hasInstance, concat spreadability, species and regex
+match/matchAll/search/replace/split protocols remain deferred. Their guarded paths report
+sticky unsupported evidence when a custom hook is consulted; some synchronous
+builtins also explicitly reject coercion hooks they cannot yet suspend for.
+Exposing well-known Symbols does not provide iterator/async-iterator execution.
+Existing descriptor, ordinary array/string, Date and Math code can be reused
+where its semantics match. Weak references must integrate with GC, not simply
+retain otherwise unreachable objects forever. The audited source dependencies
+and offsets above remain historical observations of the unchanged bundle.
 
 ## Separate implementation slices and acceptance
 
@@ -146,9 +161,10 @@ not simply retain otherwise unreachable objects forever.
    with byte/time/CORS limits and honest rejection. Test delayed success,
    rejection, duplicate completion and navigation before completion. No real
    newsletter, registration or administrator requests are needed for acceptance.
-4. **Bundle initialization primitives.** Implement collections, symbols, typed
-   buffers/BigInt and the missing builtin methods with independent semantic and
-   resource tests. Implement or explicitly gate generator execution. Measure
+4. **Bundle initialization primitives.** Build on the Symbol/key foundation;
+   implement its remaining consuming protocols, collections, typed buffers/BigInt
+   and missing builtin methods with independent semantic and resource tests.
+   Implement or explicitly gate generator execution. Measure
    the unchanged bundle's compilation and initialization limits before widening
    coverage claims; do not replace it with an edited/transpiled test copy.
 5. **Styles and visible completion.** Implement constructible/adopted stylesheets

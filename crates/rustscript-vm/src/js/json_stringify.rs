@@ -56,7 +56,7 @@ impl StringifyOperation {
         list + seen + self.gap.len() * 2 + self.writer.as_ref().map_or(0, Writer::scratch_bytes)
     }
     fn append_key(&mut self, vm: &mut JsRuntime, value: JsValue) -> Result<(), Fault> {
-        let name = vm.to_key(&value)?;
+        let name = vm.coerce_string_key(&value)?;
         vm.charge(
             (name.len() as u64 + 1) * (1 + u64::from(self.seen.len().checked_ilog2().unwrap_or(0))),
         )?;
@@ -142,7 +142,7 @@ impl StringifyOperation {
                 self.stage = 7;
             }
             6 => {
-                self.space = JsValue::String(vm.to_units(&input)?);
+                self.space = JsValue::String(vm.coerce_units(&input)?);
                 self.stage = 7;
             }
             7 => {
@@ -527,7 +527,7 @@ impl Writer {
                         }
                         ValueStage::StringDone => {
                             frame.value = JsValue::String(
-                                vm.to_units(&input.take().expect("string conversion"))?,
+                                vm.coerce_units(&input.take().expect("string conversion"))?,
                             );
                             frame.stage = ValueStage::Emit;
                             None
@@ -548,7 +548,9 @@ impl Writer {
         frame: ValueFrame,
         host: &mut impl JsHost,
     ) -> Result<JsonAction, Fault> {
-        if matches!(frame.value, JsValue::Undefined) || vm.type_of(&frame.value) == "function" {
+        if matches!(frame.value, JsValue::Undefined | JsValue::Symbol(_))
+            || vm.type_of(&frame.value) == "function"
+        {
             if let Some(Frame::Container(parent)) = self.frames.last() {
                 if parent.length.is_some() {
                     self.prefix(vm, &frame.name)?;
