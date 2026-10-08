@@ -28,6 +28,19 @@ variants from the pinned compressed package. Archived ES5 results remain
 separate historical evidence. Both workflows use the same production compiler
 and VM limits. See STATUS.md for measured results and remaining blockers.
 
+The trusted frame bridge reports `native_work_active` independently of page VM
+state. A diagnostic worker may be doing CPU work while the page VM is waiting;
+the flag is true only while that worker is running, unpaused and uncancelled.
+macOS holds one `ProcessInfo` user-initiated activity allowing idle system sleep
+for that lifetime, including while its window is behind another window. Pausing,
+completion, cancellation, navigation and destruction release it. Error frames
+continue to report actual work, and the shell polls until it observes termination;
+an invalid bridge response releases the token. This changes OS scheduling
+eligibility, not VM resource limits. iOS retains its existing lifecycle pause rules.
+An unpainted terminal worker revision keeps the frame state waiting with a wake
+scheduled even after `native_work_active` becomes false, so both shells paint the
+final result before becoming idle.
+
 The web-compatibility built-ins now include UTF-16 `escape`/`unescape`,
 `Date.prototype.toUTCString` and its identical `toGMTString` alias, and bounded
 `RegExp.prototype.compile`. String/regexp argument coercion can yield through
@@ -232,9 +245,26 @@ argument list without requesting an iterator. Omitted arguments come from the
 private argument list, independently of indexed Array prototype properties.
 Private temporary lists are traced and admitted as they grow; actual loops,
 output strings and retained values consume the unchanged production budgets.
-Resource termination remains uncatchable. Custom species and concat spreadability
-protocols remain explicitly unsupported, and native final string assembly remains
+Resource termination remains uncatchable, and native final string assembly remains
 an instruction-atomic operation.
+
+`map`, `filter`, `slice`, `splice` and `concat` use resumable `ArraySpeciesCreate`.
+They read the receiver's constructor and `Symbol.species` in specification order,
+construct admitted guest/custom results with the prescribed length argument, and
+create checked own output properties. `map` and `filter` do not force a final
+length write on custom objects; `slice`, `splice` and `concat` do. A null constructor
+throws, whereas null or undefined species selects the captured intrinsic Array.
+The intrinsic species getter returns its receiver. Replacing global Array/Symbol
+bindings cannot replace internal constructors or well-known keys.
+
+`concat` consults `Symbol.isConcatSpreadable` per input, using truthiness without
+coercion and falling back to the Array brand only when the hook is undefined.
+Live length and indexed reads preserve holes, abrupt exits and safe-integer limits.
+Array subclasses preserve `newTarget` and read its prototype before argument
+validation. Other native builtin superclass support, Proxy and cross-realm object
+transfer remain explicit limitations. Ordinary guest functions now have readonly,
+configurable name/length properties and writable, nonconfigurable prototypes;
+bound-function name/length metadata remains incomplete.
 
 Short global identifier lookups convert names into fixed stack storage instead
 of repeatedly allocating property keys. Each read still checks the current own
@@ -246,7 +276,7 @@ Component helpers include `Object.entries`, `Object.values`, `Object.assign`,
 replacement callbacks execute through resumable VM frames. Strings retain UTF-16
 positions and lone surrogates. The ordinary legacy `__proto__` accessor uses the
 same checked prototype mutation rules as `Object.setPrototypeOf`. Custom
-`Symbol.hasInstance`, concat spreadability, species construction and regex
+`Symbol.hasInstance`, non-Array species construction and regex
 match/matchAll/search/replace/split protocols remain deferred.
 Consulted custom hooks in the guarded builtin paths produce sticky unsupported
 evidence instead of silently using an ordinary fallback. Some older synchronous

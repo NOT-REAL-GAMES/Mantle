@@ -139,6 +139,63 @@ private final class FPSChromeCounter {
     }
 }
 
+// Keep user-requested document work eligible to run while its window is idle.
+// This activity allows system sleep and ends as soon as the core pauses or stops.
+private final class DocumentWorkActivity {
+    private var token: NSObjectProtocol?
+    private let begin: () -> NSObjectProtocol
+    private let end: (NSObjectProtocol) -> Void
+    private(set) var acquisitions: UInt64 = 0
+    private(set) var releases: UInt64 = 0
+    var active: Bool { token != nil }
+    var statistics: [String: Any] { ["active": active, "acquisitions": acquisitions, "releases": releases] }
+
+    init(begin: @escaping () -> NSObjectProtocol = {
+        ProcessInfo.processInfo.beginActivity(options: .userInitiatedAllowingIdleSystemSleep,
+                                              reason: "Running document work")
+    }, end: @escaping (NSObjectProtocol) -> Void = { ProcessInfo.processInfo.endActivity($0) }) {
+        self.begin = begin; self.end = end
+    }
+    func update(_ frame: FrameResult?) {
+        if frame?.nativeWorkActive == true {
+            if token == nil { token = begin(); acquisitions &+= 1 }
+        } else { stop() }
+    }
+    func stop() {
+        guard let previous = token else { return }
+        token = nil
+        releases &+= 1
+        end(previous)
+    }
+    deinit { stop() }
+
+    static func runSemanticChecks() -> [[String: Any]] {
+        var checks: [[String: Any]] = []
+        func check(_ name: String, _ passed: Bool) { checks.append(["name": name, "passed": passed]) }
+        let decoder = JSONDecoder(); decoder.keyDecodingStrategy = .convertFromSnakeCase
+        func frame(_ active: Bool) -> FrameResult? {
+            try? decoder.decode(FrameResult.self, from: Data("{\"runtime_state\":\"waiting\",\"native_work_active\":\(active),\"diagnostics\":[]}".utf8))
+        }
+        var started = 0, ended = 0
+        let activity = DocumentWorkActivity(begin: { started += 1; return NSObject() }, end: { _ in ended += 1 })
+        let working = frame(true), paused = frame(false)
+        activity.update(working); activity.update(working)
+        check("native_work_activity_acquired_once_while_vm_waits", working?.runtimeState == "waiting" && activity.active && started == 1 && ended == 0)
+        activity.update(paused); activity.update(paused)
+        check("native_work_activity_ends_on_pause_or_completion", !activity.active && started == 1 && ended == 1)
+        activity.update(working)
+        let invalid = try? decoder.decode(FrameResult.self, from: Data("{\"error\":\"invalid frame\"}".utf8))
+        activity.update(invalid)
+        check("native_work_activity_releases_on_invalid_frame", invalid == nil && !activity.active && started == 2 && ended == 2)
+        activity.update(working); activity.stop(); activity.stop()
+        check("native_work_activity_revocation_is_idempotent", !activity.active && started == 3 && ended == 3)
+        var temporary: DocumentWorkActivity? = DocumentWorkActivity(begin: { started += 1; return NSObject() }, end: { _ in ended += 1 })
+        temporary?.update(working); temporary = nil
+        check("native_work_activity_destruction_releases_token", started == 4 && ended == 4)
+        return checks
+    }
+}
+
 final class Browser: NSObject, NSWindowDelegate {
     let window: NSWindow
     let address = NSTextField()
@@ -146,6 +203,7 @@ final class Browser: NSObject, NSWindowDelegate {
     let canvas = Canvas()
     let scroll = NSScrollView()
     private let fpsCounter = FPSChromeCounter()
+    private let workActivity = DocumentWorkActivity()
     private let back = NSButton(title: "←", target: nil, action: nil)
     private let forward = NSButton(title: "→", target: nil, action: nil)
     private let reload = NSButton(title: "↻", target: nil, action: nil)
@@ -226,7 +284,7 @@ final class Browser: NSObject, NSWindowDelegate {
             }
         }
     }
-    deinit { activeFetch?.cancel(); wakeTimer?.invalidate(); mantle_destroy(engine) }
+    deinit { workActivity.stop(); activeFetch?.cancel(); wakeTimer?.invalidate(); mantle_destroy(engine) }
 
     func beginSpatialFrame(viewport: CGRect, seconds: Double) throws -> Bool {
         let rect = MantleGpuRect(x: Float(viewport.minX), y: Float(viewport.minY), width: Float(viewport.width), height: Float(viewport.height))
@@ -313,7 +371,7 @@ final class Browser: NSObject, NSWindowDelegate {
     @objc private func scrollChanged(_ notification: Notification) { canvas.invalidate() }
     func gpuFailed(_ message: String) { status.stringValue = "GPU renderer: \(message)" }
     func windowDidResize(_ notification: Notification) { scheduleFrame() }
-    func windowWillClose(_ notification: Notification) { NSApp.terminate(nil) }
+    func windowWillClose(_ notification: Notification) { workActivity.stop(); mantle_cancel(engine); NSApp.terminate(nil) }
 
     private func validURL(_ url: URL) -> Bool {
         (url.scheme?.lowercased() == "https" && url.host != nil) || (url.scheme == "mantle" && url.host == "fixture")
@@ -322,6 +380,7 @@ final class Browser: NSObject, NSWindowDelegate {
         left.scheme?.lowercased() == right.scheme?.lowercased() && left.host?.lowercased() == right.host?.lowercased() && (left.port ?? 443) == (right.port ?? 443)
     }
     func navigate(_ value: String, recordHistory: Bool = true) {
+        workActivity.stop()
         generation += 1
         let current = generation
         mantle_cancel(engine)
@@ -525,6 +584,7 @@ final class Browser: NSObject, NSWindowDelegate {
         return image
     }
     private func showError(_ message: String, url: String) {
+        workActivity.stop()
         loading = false
         let escaped = message.replacingOccurrences(of: "&", with: "&amp;").replacingOccurrences(of: "<", with: "&lt;").replacingOccurrences(of: ">", with: "&gt;")
         let _: OpenResult? = decoded(mantle_open(engine, "mantle://fixture/error/", "<html><head><title>Unable to load page</title></head><body><h1>Unable to load page</h1><p>\(escaped)</p></body></html>"))
@@ -552,7 +612,9 @@ final class Browser: NSObject, NSWindowDelegate {
         if let screen = window.screen {
             _ = mantle_environment(engine, Double(screen.frame.width), Double(screen.frame.height), Double(window.backingScaleFactor))
         }
-        guard let result: FrameResult = decoded(mantle_frame_styled(engine, Float(viewport.width), Float(viewport.height), measureStyledText)) else {
+        let frame: FrameResult? = decoded(mantle_frame_styled(engine, Float(viewport.width), Float(viewport.height), measureStyledText))
+        workActivity.update(frame)
+        guard let result = frame else {
             status.stringValue = "Invalid renderer response"
             return
         }
@@ -578,8 +640,12 @@ final class Browser: NSObject, NSWindowDelegate {
             window.title = scene.title.isEmpty ? "Mantle" : "\(scene.title) — Mantle"
         }
         refreshStatus()
+        // Native work can outlive a rejected viewport/frame request. Observe
+        // its terminal state even when the page VM is waiting or has an error.
+        let delay = result.nativeWorkActive ? (result.nextWakeMs ?? 100)
+            : (result.runtimeState == "waiting" ? result.nextWakeMs : nil)
         if result.runtimeState == "runnable" { scheduleFrame() }
-        else if result.runtimeState == "waiting", let delay = result.nextWakeMs {
+        else if let delay {
             wakeTimer = Timer.scheduledTimer(withTimeInterval: max(0.001, delay / 1000), repeats: false) { [weak self] _ in self?.scheduleFrame() }
         }
         if !loading, readyPaintMs == nil { canvas.invalidate() }
@@ -646,6 +712,7 @@ final class Browser: NSObject, NSWindowDelegate {
             } catch { tests.append(["name": "gpu_tiles_skinny_png_within_pixel_budget", "passed": false, "error": error.localizedDescription]) }
         } else { tests.append(["name": "gpu_tiles_skinny_png_within_pixel_budget", "passed": false]) }
         tests.append(["name": "source_rejects_nul_before_c_abi", "passed": sourceText(Data("console.log(1);\0invalid suffix".utf8)) == nil])
+        tests.append(contentsOf: DocumentWorkActivity.runSemanticChecks())
         tests.append(contentsOf: GPUTextInput.runSemanticChecks())
         tests.append(contentsOf: htmlDecodingChecks())
         tests.append(contentsOf: javaScriptMIMEChecks())
@@ -1437,6 +1504,10 @@ final class Browser: NSObject, NSWindowDelegate {
             shouldStop: { self.selfTestFinished })
         guard !selfTestFinished else { return }
         test262Evidence = result?.evidence
+        // The fixture checks wait for the terminal frame and paint; its worker
+        // activity must already be released before evidence and idle handling.
+        tests.append(["name": "test262_native_work_activity_lifetime", "passed": workActivity.acquisitions > 0 && !workActivity.active && workActivity.acquisitions == workActivity.releases,
+                      "details": workActivity.statistics])
         exportEvidence("test262")
         finishSelfTest()
     }
@@ -1469,7 +1540,7 @@ final class Browser: NSObject, NSWindowDelegate {
         }
         let directory = reportDirectory()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let result: [String: Any] = ["tests": tests, "test262": test262Evidence ?? [:], "firstPaintMs": firstPaintMs ?? -1, "readyPaintMs": readyPaintMs ?? -1, "firstPaintUnixSeconds": firstPaintUnixSeconds ?? 0, "readyPaintUnixSeconds": readyPaintUnixSeconds ?? 0, "startupMeasurement": "Swift entry to first submitted GPU frame, excluding loader time; submission is not physical display presentation", "physicalFootprintBytes": footprint() ?? 0, "frameCalls": frameCount, "resources": resourceEvidence, "javascript": javascriptStatistics, "gpu": canvas.statistics, "physicalUserInteractionVerified": false, "nativeWindowActionsVerified": !CommandLine.arguments.contains("--offscreen-test") && readyPaintMs != nil && tests.allSatisfy { ($0["passed"] as? Bool) ?? ($0["dispatched"] as? Bool) ?? false }, "nativeSurfaceSubmissionVerified": !CommandLine.arguments.contains("--offscreen-test") && readyPaintMs != nil, "offscreenOnly": CommandLine.arguments.contains("--offscreen-test"), "runtime": "Mantle document-owned Rustscript VM", "renderer": "wgpu 29.0.4 / Metal; CoreText glyph atlas"]
+        let result: [String: Any] = ["tests": tests, "test262": test262Evidence ?? [:], "nativeWorkActivity": workActivity.statistics, "firstPaintMs": firstPaintMs ?? -1, "readyPaintMs": readyPaintMs ?? -1, "firstPaintUnixSeconds": firstPaintUnixSeconds ?? 0, "readyPaintUnixSeconds": readyPaintUnixSeconds ?? 0, "startupMeasurement": "Swift entry to first submitted GPU frame, excluding loader time; submission is not physical display presentation", "physicalFootprintBytes": footprint() ?? 0, "frameCalls": frameCount, "resources": resourceEvidence, "javascript": javascriptStatistics, "gpu": canvas.statistics, "physicalUserInteractionVerified": false, "nativeWindowActionsVerified": !CommandLine.arguments.contains("--offscreen-test") && readyPaintMs != nil && tests.allSatisfy { ($0["passed"] as? Bool) ?? ($0["dispatched"] as? Bool) ?? false }, "nativeSurfaceSubmissionVerified": !CommandLine.arguments.contains("--offscreen-test") && readyPaintMs != nil, "offscreenOnly": CommandLine.arguments.contains("--offscreen-test"), "runtime": "Mantle document-owned Rustscript VM", "renderer": "wgpu 29.0.4 / Metal; CoreText glyph atlas"]
         if let data = try? JSONSerialization.data(withJSONObject: result, options: [.prettyPrinted, .sortedKeys]) { try? data.write(to: directory.appendingPathComponent("self-test.json")) }
         let failed = tests.contains { ($0["passed"] as? Bool) == false || ($0["dispatched"] as? Bool) == false }
         if failed { exit(1) }

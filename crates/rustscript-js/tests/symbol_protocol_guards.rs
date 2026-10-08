@@ -81,32 +81,33 @@ fn nonobject_concat_inputs_do_not_consult_prototype_spreadability() {
 }
 
 #[test]
-fn concat_spreadability_checks_each_operand_without_running_the_hook() {
+fn concat_spreadability_reads_each_operand_hook_and_spreads_its_live_values() {
     let vm = run(r#"
-        var later={0:'x',length:1},first=[0],result=false,called=false;
-        Object.defineProperty(later,Symbol.isConcatSpreadable,{get:function(){called=true;return true;}});
-        try{first.concat(later);}catch(e){result=e.name==='UnsupportedError' && !called;}
+        var later={0:'x',length:1},first=[0],called=0,receiver=false;
+        Object.defineProperty(later,Symbol.isConcatSpreadable,{get:function(){called++;receiver=this===later;return true;}});
+        var output=first.concat(later);
+        var result=output.length===2 && output[0]===0 && output[1]==='x' && called===1 && receiver;
     "#);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
-    assert_eq!(vm.unsupported_operations(), 1);
+    assert_eq!(vm.unsupported_operations(), 0);
 }
 
 #[test]
-fn array_species_guards_only_apply_to_actual_array_result_creation() {
+fn array_species_construction_only_applies_to_actual_array_results() {
     let vm = run(r#"
-        var constructor={};constructor[Symbol.species]=function(){throw 'custom';};
+        var marker={},called=0,constructor={};constructor[Symbol.species]=function(){called++;throw marker;};
         var generic={0:1,length:1,constructor:constructor};
         var a=[1];a.constructor=constructor;var result=true,n=0;
         var methods=['map','filter','slice','splice','concat'];
         for(var i=0;i<methods.length;i++){
             try{if(i<2)a[methods[i]](function(x){return x;});else a[methods[i]]();}
-            catch(e){if(e.name==='UnsupportedError')n++;}
+            catch(e){if(e===marker)n++;}
         }
         result=n===5 && Array.prototype.map.call(generic,function(x){return x+1;})[0]===2 &&
-            a.every(function(x){return x===1;}) && a.some(function(x){return x===1;});
+            a.every(function(x){return x===1;}) && a.some(function(x){return x===1;}) && called===5;
     "#);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
-    assert_eq!(vm.unsupported_operations(), 5);
+    assert_eq!(vm.unsupported_operations(), 0);
 }
 
 #[test]

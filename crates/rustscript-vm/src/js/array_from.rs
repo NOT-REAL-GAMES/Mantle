@@ -148,7 +148,7 @@ impl JsRuntime {
         Ok(InvocationResult::Value(value))
     }
 
-    fn array_from_is_constructor(&mut self, mut value: JsValue) -> Result<bool, Fault> {
+    pub(super) fn array_from_is_constructor(&mut self, mut value: JsValue) -> Result<bool, Fault> {
         for _ in 0..128 {
             self.charge(1)?;
             match value {

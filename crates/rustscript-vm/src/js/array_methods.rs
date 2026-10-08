@@ -129,10 +129,23 @@ impl JsRuntime {
                 let converter = self.primitive_function()?;
                 let validate = self.builtin("[[array.reduceLength]]")?;
                 let next_present = self.builtin("[[array.nextPresent]]")?;
+                let species = if name.ends_with("map") || name.ends_with("filter") {
+                    self.array_species_intrinsic()?
+                } else {
+                    JsValue::Undefined
+                };
                 return self.invoke(
                     helper,
                     JsValue::Undefined,
-                    vec![object, arg(0), arg(1), converter, validate, next_present],
+                    vec![
+                        object,
+                        arg(0),
+                        arg(1),
+                        converter,
+                        validate,
+                        next_present,
+                        species,
+                    ],
                     destination,
                     false,
                     host,
@@ -294,9 +307,6 @@ impl JsRuntime {
                     && !(name == "[[array.sortLength]]" && matches!(arg(1), JsValue::Undefined))
                 {
                     return Err(JsException::type_error("array callback is not callable").into());
-                }
-                if name == "[[array.reduceLength]]" && args.len() > 2 {
-                    self.guard_array_species(&arg(2), host)?;
                 }
                 JsValue::Number(length as f64)
             }
@@ -812,12 +822,14 @@ impl JsRuntime {
             "converter",
             "validate",
             "nextPresent",
+            "species",
         ];
         let mut c = Code::new();
         for (i, p) in params.iter().take(5).enumerate() {
             c.name(i as u16, p);
         }
         c.name(16, "nextPresent");
+        c.name(17, "species");
         c.constant(5, C::Undefined);
         c.constant(6, C::String(key("length")));
         c.constant(7, C::String(key("number")));
@@ -831,19 +843,11 @@ impl JsRuntime {
         c.call(10, 3, 5, &[10, 7]);
         let map = method.ends_with("map");
         let filter = method.ends_with("filter");
-        c.call(10, 4, 5, if map || filter { &[10, 1, 0] } else { &[10, 1] });
+        c.call(10, 4, 5, &[10, 1]);
         if map || filter {
-            c.emit(I::Array {
-                dst: 11,
-                items: vec![],
-            });
-        }
-        if map {
-            c.emit(I::SetProperty {
-                object: 11,
-                key: 6,
-                value: 10,
-            });
+            c.constant(18, C::String(key("species")));
+            c.call(11, 17, 5, &[18, 0, if map { 10 } else { 8 }]);
+            c.constant(18, C::String(key("define")));
         }
         c.emit(I::Move { dst: 12, src: 8 });
         c.emit(I::Move { dst: 13, src: 8 });
@@ -866,21 +870,13 @@ impl JsRuntime {
         c.call(15, 1, 2, &[14, 12, 0]);
         let mut skip = None;
         if map {
-            c.emit(I::DefineDataProperty {
-                object: 11,
-                key: 12,
-                value: 15,
-            });
+            c.call(19, 17, 5, &[18, 11, 12, 15]);
         } else if filter {
             skip = Some(c.emit(I::JumpIfFalse {
                 condition: 15,
                 target: 0,
             }));
-            c.emit(I::DefineDataProperty {
-                object: 11,
-                key: 13,
-                value: 14,
-            });
+            c.call(19, 17, 5, &[18, 11, 13, 14]);
             c.binary(13, B::Add, 13, 9);
         } else if method.ends_with("every") {
             let failed = c.emit(I::JumpIfFalse {
@@ -918,7 +914,7 @@ impl JsRuntime {
         } else {
             c.emit(I::Return { value: 5 });
         }
-        self.save_helper(name, params.iter().map(|p| (*p).into()).collect(), c.0, 17)
+        self.save_helper(name, params.iter().map(|p| (*p).into()).collect(), c.0, 20)
     }
 
     fn search_array_helper(&mut self, reverse: bool) -> Result<JsValue, JsError> {

@@ -16,6 +16,8 @@ mod array_from;
 mod array_like;
 #[path = "array_methods.rs"]
 mod array_methods;
+#[path = "array_species.rs"]
+mod array_species;
 #[path = "arrays.rs"]
 mod arrays;
 #[path = "builtin_metadata.rs"]
@@ -479,6 +481,8 @@ pub struct JsRuntime {
     regexp_to_string_join: u64,
     number_parse_intrinsics: [u64; 2],
     array_like_intrinsic: u64,
+    array_species_intrinsic: u64,
+    array_constructor: u64,
     error_prototypes: BTreeMap<String, u64>,
     restricted_thrower: Option<u64>,
     frames: Vec<Frame>,
@@ -547,6 +551,8 @@ impl JsRuntime {
             regexp_to_string_join: 0,
             number_parse_intrinsics: [0; 2],
             array_like_intrinsic: 0,
+            array_species_intrinsic: 0,
+            array_constructor: 0,
             error_prototypes: BTreeMap::new(),
             restricted_thrower: None,
             frames: Vec::new(),
@@ -1331,6 +1337,17 @@ impl JsRuntime {
             let length = definition.params.len();
             self.hidden(*id, "name", JsValue::string(name))?;
             self.hidden(*id, "length", JsValue::Number(length as f64))?;
+            // SetFunctionName/SetFunctionLength use readonly configurable data.
+            // MakeConstructor's own prototype is writable but nonconfigurable.
+            // Keeping this invariant also prevents impossible accessor-valued
+            // ordinary constructor prototypes from entering construction.
+            for property in &mut self.get_object_mut(*id)?.properties {
+                if property.key == key("name") || property.key == key("length") {
+                    property.writable = false;
+                } else if property.key == key("prototype") {
+                    property.configurable = false;
+                }
+            }
         }
         Ok(function_value)
     }
@@ -2734,6 +2751,12 @@ impl JsRuntime {
                 if construct && !builtin_metadata::is_constructor(&name) {
                     return Err(JsException::type_error("builtin is not a constructor").into());
                 }
+                if name == "Array"
+                    && let Some(target) = new_target.as_ref()
+                    && *target != JsValue::Object(self.array_constructor)
+                {
+                    return self.construct_array_target(target.clone(), args, destination, host);
+                }
                 if name == "Function" {
                     return self.construct_dynamic_function(
                         args,
@@ -3493,6 +3516,8 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.regexp_to_string_join))?;
         self.charge_bytes(std::mem::size_of_val(&self.number_parse_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_like_intrinsic))?;
+        self.charge_bytes(std::mem::size_of_val(&self.array_species_intrinsic))?;
+        self.charge_bytes(std::mem::size_of_val(&self.array_constructor))?;
         self.charge_bytes(std::mem::size_of_val(&self.argument_scratch))?;
         self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
         let as_id = |value| {
@@ -3814,6 +3839,7 @@ impl JsRuntime {
         self.initialize_symbols()?;
         self.initialize_symbol_protocols()?;
         self.initialize_iterators()?;
+        self.initialize_array_species()?;
         self.collect();
         Ok(())
     }
@@ -3924,6 +3950,10 @@ impl JsRuntime {
             }
             "Function.prototype.apply" => {
                 return self.call_array_like(name, this, args, destination, host);
+            }
+            "Array.get [Symbol.species]" => this,
+            "[[arraySpecies]]" => {
+                return self.call_array_species_intrinsic(args, destination, host);
             }
             "[[arrayLike]]" => {
                 return self.call_array_like_intrinsic(args, destination, host);
@@ -5377,6 +5407,12 @@ impl JsRuntime {
         if self.array_like_intrinsic != 0 {
             pending.push(self.array_like_intrinsic);
         }
+        if self.array_species_intrinsic != 0 {
+            pending.push(self.array_species_intrinsic);
+        }
+        if self.array_constructor != 0 {
+            pending.push(self.array_constructor);
+        }
         pending.extend(
             self.number_parse_intrinsics
                 .iter()
@@ -5394,6 +5430,8 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.regexp_to_string_join)
             + std::mem::size_of_val(&self.number_parse_intrinsics)
             + std::mem::size_of_val(&self.array_like_intrinsic)
+            + std::mem::size_of_val(&self.array_species_intrinsic)
+            + std::mem::size_of_val(&self.array_constructor)
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();

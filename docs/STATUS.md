@@ -3,6 +3,154 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Array species, concat spreadability and native work scheduling
+
+`map`, `filter`, `slice`, `splice` and `concat` now construct results through
+resumable Array species resolution. Constructor and species getters, custom
+construction, indexed reads and checked own-property definitions preserve
+ordering, exceptions and yields.
+`map`/`filter` do not set a custom result's final length; the other three methods
+do. Null constructors throw while nullish species uses the captured intrinsic
+Array. `concat` resolves each input's spreadability hook, preserving live reads,
+holes, UTF-16 contents and safe-integer growth checks. Array subclasses retain
+`newTarget`; ordinary function name/length/prototype descriptors were corrected
+as a construction prerequisite. Proxy, cross-realm transfer, bound-function
+name/length metadata and other native builtin subclasses remain incomplete.
+
+The trusted frame bridge separately reports actual native worker activity.
+macOS owns a scoped `ProcessInfo.userInitiatedAllowingIdleSystemSleep` activity
+while document work is running, unpaused and uncancelled. Repeated frames reuse
+one token; completion, pause, cancellation, navigation, invalid bridge responses,
+window close and destruction release it. Error frames retain factual work state,
+and the shell polls active work even when the page VM reports an error. iOS
+lifecycle pausing and all production execution/resource limits remain unchanged.
+
+A worker could finish during layout after the progress revision had painted.
+The bridge previously reported `finished` with a pending wake that both shells
+ignored, leaving the page visually running. Runtime state and wake scheduling
+now use the same pending-revision snapshot, independently of worker activity.
+A deterministic regression forces that timing window: it fails before the fix
+and passes after, then verifies that the next frame paints the terminal status
+and returns to idle. Both raw runs and the prior native attempt are preserved.
+
+A diagnostic comparison used the same executable and cached `b17adb1` Rust
+library, with only the optional activity declaration differing. The complete
+80,410-case control took **219.614 seconds wall / 173.460 seconds active**;
+the activity run took **97.314 / 82.673 seconds**. Every case retained its identity,
+source hash and outcome category: **34,339 pass / 8,064 fail / 37,872 unsupported /
+72 harness / 63 resource**. Six resource reasons changed from active-time to fuel
+exhaustion, without becoming passes. After approximately 30 seconds, control
+process QoS time was entirely background; the activity run spent about **0.000738%**
+of subsequent QoS time in background and the rest in utility. This is one serial
+diagnostic pair, not an interleaved benchmark, current-checkpoint acceptance or
+an iPhone measurement. It establishes a scheduling contribution to native
+slowdown without changing VM limits. Full raw reports and OS counters remain in
+`artifacts/test262-es2025/array-species/native-qos/`.
+
+The first local differential run preserved **162 passes / one mismatch** on each
+Node version. ES2025 and the unchanged upstream concat
+`arg-length-near-integer-limit.js` require the first indexed getter to throw when
+length equals `2^53−1`; both Node 18.16.1 and Node 24.19.0 skip it in this case.
+The exact original guest now remains a specification-based assertion with both
+reference observations recorded, and an otherwise-identical length-two control
+is a normal differential. No VM change or upstream exclusion was made for this
+discrepancy. The original sources, both Release binaries, logs and oracle rationale
+are preserved under `attempt-1/` and `oracle-review/`.
+
+The frozen upstream selection is **29 complete directories/exact own-file
+families, 3,525 sources and 6,742 variants**. It extends the earlier full Array
+selection with complete ordinary Function metadata/declaration/expression and
+bind controls. Original selection v1 and scripts remain preserved; outcomes and
+unsupported prerequisites never determine inclusion. Focused Release CLI results
+are **5,604 pass / 144 fail / 991 unsupported / two resource / one timeout**, versus
+**5,447 / 168 / 1,125 / two resource**. All 5,447 previous passes remain: **28 fail
+to pass and 129 unsupported to pass**, for 157 gains. Four other unsupported
+variants now reach the missing `Proxy` global and fail; their raw failures remain.
+
+One `unscopables-with-in-nested-fn.js#sloppy` Function-expression variant hit the
+external CLI parent wall deadline without returning VM evidence. A separate,
+unchanged diagnostic rerun returned unsupported syntax in **19 ms**; this does
+not replace the original timeout or establish its cause. The comparison helper
+initially assumed every CLI row contained VM evidence. Its original failure is
+preserved; it now validates the exact runner-owned timeout envelope and records
+absent evidence explicitly. Native rows still require protocol-v2 VM evidence.
+No successful group was rerun or outcome rewritten during verification resume.
+
+Portable checks pass **1,098 Rust tests / 2,092 Node checks**, formatting,
+workspace/target Clippy, the WASM build and standalone native probe. Two existing
+Rust ignores remain, with zero Node skips. New coverage comprises 12 VM tests,
+31 frontend tests, six native worker-lifetime/repaint tests, **163 Node differentials
+and one specification-based Node-observed check**, passing against both Node
+18.16.1 and 24.19.0. These checks do not establish the separate page-WASM gate.
+The final native-only correction rebuilt byte-identical Release JavaScript test
+executables and retained unchanged VM, frontend, runner and oracle inputs. The
+6,742-case focused and dual-Node results are therefore reused evidence, not fresh
+executions; the complete portable suite was rerun after the correction.
+
+All five Apple builds pass serially with one compiler job and existing caches.
+Both macOS configurations pass **199 fixture assertions plus native button
+dispatch**. Release HTML5test passes **15 checks**, retaining **15/588**.
+**Debug HTML5test remains blocked by the unchanged two-second active job
+budget.** Both native verification attempts failed: maximum job times were
+**2,008,195 / 2,000,294 microseconds**. The final attempt spent **1,208,245
+microseconds** in 235 garbage collections across its jobs. Missing results and
+dependent interaction failures remain failures; no budget was raised. The final
+Debug attempt also failed its GPU capture because a current frame was unavailable;
+that assertion remains failed. Four existing nonfatal AppIntents metadata warnings
+remain. Current physical iPhone runtime/touch checks are **pending while the user
+is AFK**; no readiness, installation or launch was attempted in the final
+continuation. No simulator was started.
+
+The full **macOS Release, offscreen GPU** run completes **80,410/80,410**:
+**34,524 pass / 8,012 fail / 37,739 unsupported / 72 harness / 63 resource**,
+with zero timeout, internal, verification and protocol outcomes. All **34,336**
+previous passes remain; **56 fail-to-pass, 129 unsupported-to-pass and three
+resource-to-pass** give **188 additional passes**. The four unsupported-to-fail
+transitions are the same missing-Proxy cases in the focused run. Ten native suite
+assertions pass, including progress, filtering, pagination, GPU capture and
+balanced worker activity. The completed GPU image was inspected. The activity
+token was acquired once, released once and inactive after completion.
+
+All 157 focused gains survive native execution. The additional 28 fail-to-pass
+variants cover ordinary function metadata and Array subclass/super behavior.
+The sole focused/native category difference is the preserved CLI parent timeout:
+native execution reports unsupported syntax, as did its separate CLI diagnostic.
+The three resource-to-pass variants are URI tests, including both strict variants
+that regressed in the previous checkpoint. These timing observations do not prove
+that all future native runs will stay within the deadline.
+
+This full run took **95.558 seconds wall / 80.760 seconds active test work**.
+Peak accounted VM heap was **4,428,403 bytes**, peak source buffers **2,771,357
+bytes**, retained UI diagnostics **11,871,620 bytes**, and the full report
+**89,715,684 bytes**. Source buffers returned to zero. End-of-run process footprint
+was **174,359,584 bytes**, separate from the VM heap and the ordinary blank/demo
+performance targets.
+
+Logical installed sizes, including Test262, are **18.3243 MiB CLI / 21.0474 MiB
+macOS Xcode / 20.9151 MiB iOS**, below 64 MiB. All eight existing offscreen targets
+pass. Ten fresh processes measure **219.943 ms median launch to first GPU
+submission** (221.710 ms to ready submission), ranging **193.843–1,179.947 ms**.
+The median meets 500 ms despite the first-start outlier. Blank/demo physical
+footprints are **36.1259 / 48.3759 MiB before idle** and **34.9072 / 40.3916 MiB
+after idle**. Valid 30-second idle samples use **0.11079% / 0.05627%** of one CPU
+core. VM frame calls remain **1 / 3**, GPU submissions **2 / 3**; owned GPU textures
+are **12,443,201 / 13,491,777 bytes** and buffers **832 / 66,112 bytes**. Swapchain
+storage is excluded from these owned GPU counters. These are offscreen Metal
+measurements with caches retained, not physical display-presentation timings or
+iPhone performance evidence.
+
+Raw evidence is retained in `artifacts/test262-es2025/array-species/`, including
+all original failed attempts, unchanged focused outcomes, native reports,
+dependency/build hashes and performance samples. The verification coordinator
+initially stopped on the additional failed Debug capture; its original helper,
+logs and reports are archived under `pending-frame-gate-before/`. Independent
+Release checks continued without rerunning completed fixtures or rewriting their
+outcomes. The overall native verification still exits **1** for the Debug gate.
+Browser-runtime, Apple build, physical-device, page-WASM and worldwide iOS
+distribution gates remain separately reported. This checkpoint does not establish
+full ES2025 parity. The source patch is preserved against `b17adb1`; existing
+Xcode-generated project and scheme edits remain excluded and unchanged.
+
 ## Large logical array-like lengths and resumable Array operations
 
 Generic Array operations now use ES2025 `ToLength`: truncate and clamp logical

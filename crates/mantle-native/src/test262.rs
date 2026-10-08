@@ -302,6 +302,14 @@ impl Session {
     pub(super) fn running(&self) -> bool {
         self.control.running.load(Ordering::Acquire)
     }
+    /// Native work can remain active while the page VM is waiting. Paused or
+    /// cancelled workers must not keep a shell activity assertion alive while
+    /// they wait to publish their terminal revision.
+    pub(super) fn work_active(&self) -> bool {
+        self.running()
+            && self.control.active.load(Ordering::Acquire)
+            && !self.control.cancelled.load(Ordering::Acquire)
+    }
     pub(super) fn needs_poll(&self) -> bool {
         let state = self.control.state.lock().unwrap_or_else(|p| p.into_inner());
         self.running() || state.revision != self.painted_revision
@@ -802,6 +810,244 @@ mod tests {
     }
     fn text(document: &Document, id: &str) -> String {
         document.web_text(document.find(id).unwrap()).unwrap()
+    }
+
+    fn frame(browser: &mut Browser) -> Json {
+        browser
+            .frame(960.0, 640.0, &mut |text, size, _, width| {
+                (
+                    (text.chars().count() as f32 * size * 0.5).min(width.max(1.0)),
+                    size * 1.3,
+                )
+            })
+            .unwrap()
+    }
+    fn configured_browser(directory: &Temporary) -> Browser {
+        let mut browser = Browser::new();
+        browser.open(FIXTURE, HTML).unwrap();
+        browser
+            .test262
+            .as_mut()
+            .unwrap()
+            .configure(
+                directory.0.join("missing-package.gz").to_str().unwrap(),
+                directory.0.join("reports").to_str().unwrap(),
+                "{}",
+            )
+            .unwrap();
+        browser
+    }
+    fn wait_until(mut predicate: impl FnMut() -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !predicate() {
+            assert!(
+                Instant::now() < deadline,
+                "diagnostic worker did not reach the expected state"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn wait_for_exit(control: &Control) {
+        wait_until(|| !control.running.load(Ordering::Acquire));
+    }
+    unsafe fn response_json(response: *mut c_char) -> Json {
+        let value =
+            serde_json::from_str(unsafe { CStr::from_ptr(response) }.to_str().unwrap()).unwrap();
+        unsafe { mantle_string_free(response) };
+        value
+    }
+
+    #[test]
+    fn native_work_active_tracks_real_paused_worker_without_conflating_page_waiting() {
+        // Keep this real worker before package admission, sharing the same gate
+        // as all other test/production workers. No test corpus is ever loaded.
+        let gate = RUN_GATE.lock().unwrap_or_else(|p| p.into_inner());
+        let directory = Temporary::new();
+        let mut browser = configured_browser(&directory);
+        let session = browser.test262.as_mut().unwrap();
+        session.active(false);
+        session.start();
+        let control = session.control.clone();
+        assert!(session.running());
+        assert!(!session.work_active());
+        let paused = frame(&mut browser);
+        assert_eq!(paused["runtime_state"], "waiting");
+        assert_eq!(paused["native_work_active"], false);
+        browser.test262.as_ref().unwrap().active(true);
+        let resumed = frame(&mut browser);
+        assert_eq!(resumed["runtime_state"], "waiting");
+        assert_eq!(resumed["native_work_active"], true);
+        assert_eq!(resumed["next_wake_ms"], 100.0);
+        browser.test262.as_ref().unwrap().active(false);
+        assert_eq!(frame(&mut browser)["native_work_active"], false);
+        browser.test262.as_ref().unwrap().active(true);
+        assert_eq!(frame(&mut browser)["native_work_active"], true);
+
+        // Hold the terminal publication lock so cancellation is observed while
+        // the real worker's running bit is still true. Stop must release work
+        // activity before the worker can finish; neither joins on the UI path.
+        let terminal = control.state.lock().unwrap_or_else(|p| p.into_inner());
+        std::thread::scope(|scope| {
+            let session = browser.test262.as_ref().unwrap();
+            let stop = scope.spawn(move || session.stop());
+            wait_until(|| control.cancelled.load(Ordering::Acquire));
+            assert!(session.running());
+            assert!(!session.work_active());
+            assert!(!browser.native_work_active());
+            drop(terminal);
+            stop.join().unwrap();
+        });
+        wait_for_exit(&control);
+        drop(gate);
+        let stopped = frame(&mut browser);
+        assert_eq!(stopped["runtime_state"], "finished");
+        assert_eq!(stopped["native_work_active"], false);
+        assert!(stopped["next_wake_ms"].is_null());
+        assert_eq!(
+            browser.test262.as_ref().unwrap().snapshot()["state"],
+            "cancelled"
+        );
+    }
+
+    #[test]
+    fn navigation_removes_real_native_work_even_before_old_worker_exits() {
+        let gate = RUN_GATE.lock().unwrap_or_else(|p| p.into_inner());
+        let directory = Temporary::new();
+        let mut browser = configured_browser(&directory);
+        let session = browser.test262.as_mut().unwrap();
+        session.start();
+        let control = session.control.clone();
+        assert_eq!(frame(&mut browser)["native_work_active"], true);
+        browser
+            .open("mantle://fixture/counter/index.html", "<p>New page</p>")
+            .unwrap();
+        assert!(control.cancelled.load(Ordering::Acquire));
+        assert!(browser.test262.is_none());
+        assert_eq!(frame(&mut browser)["native_work_active"], false);
+        wait_for_exit(&control);
+        drop(gate);
+    }
+
+    #[test]
+    fn missing_package_worker_terminal_and_final_repaint_release_native_work() {
+        let gate = RUN_GATE.lock().unwrap_or_else(|p| p.into_inner());
+        let directory = Temporary::new();
+        let mut browser = configured_browser(&directory);
+        let session = browser.test262.as_mut().unwrap();
+        session.start();
+        let control = session.control.clone();
+        assert_eq!(frame(&mut browser)["native_work_active"], true);
+        drop(gate);
+        wait_for_exit(&control);
+        let session = browser.test262.as_ref().unwrap();
+        assert!(!session.work_active());
+        assert!(
+            session.needs_poll(),
+            "terminal revision still needs its final repaint"
+        );
+        assert_eq!(session.snapshot()["state"], "blocked");
+        assert_eq!(session.snapshot()["completed"], 0);
+        let final_frame = frame(&mut browser);
+        assert_eq!(final_frame["native_work_active"], false);
+        assert_eq!(final_frame["runtime_state"], "finished");
+        assert!(final_frame["next_wake_ms"].is_null());
+        assert!(!browser.test262.as_ref().unwrap().needs_poll());
+        assert_eq!(frame(&mut browser)["native_work_active"], false);
+    }
+
+    #[test]
+    fn worker_finishing_during_layout_keeps_final_status_repaint_scheduled() {
+        // The old running revision is painted before layout. Releasing the
+        // real worker from the first measurement makes its final revision land
+        // deterministically between paint and the frame's polling decision.
+        let mut gate = Some(RUN_GATE.lock().unwrap_or_else(|p| p.into_inner()));
+        let directory = Temporary::new();
+        let mut browser = configured_browser(&directory);
+        browser.test262.as_mut().unwrap().start();
+        let control = browser.test262.as_ref().unwrap().control.clone();
+        let first = browser
+            .frame(960.0, 640.0, &mut |text, size, _, width| {
+                if let Some(held) = gate.take() {
+                    drop(held);
+                    wait_for_exit(&control);
+                }
+                (
+                    (text.chars().count() as f32 * size * 0.5).min(width.max(1.0)),
+                    size * 1.3,
+                )
+            })
+            .unwrap();
+        assert!(gate.is_none(), "fixture must reach text measurement");
+        assert!(!control.running.load(Ordering::Acquire));
+        assert_eq!(
+            browser.test262.as_ref().unwrap().snapshot()["state"],
+            "blocked"
+        );
+        assert_eq!(
+            text(&browser.document.as_ref().unwrap().borrow(), "t262-state"),
+            "Running on this device"
+        );
+        assert!(browser.test262.as_ref().unwrap().needs_poll());
+        assert_eq!(first["native_work_active"], false);
+        assert_eq!(first["runtime_state"], "waiting");
+        assert_eq!(first["next_wake_ms"], 100.0);
+
+        let final_frame = frame(&mut browser);
+        assert_eq!(
+            text(&browser.document.as_ref().unwrap().borrow(), "t262-state"),
+            "Run blocked · incomplete"
+        );
+        assert_eq!(final_frame["runtime_state"], "finished");
+        assert_eq!(final_frame["native_work_active"], false);
+        assert!(final_frame["next_wake_ms"].is_null());
+        assert!(!browser.test262.as_ref().unwrap().needs_poll());
+    }
+
+    #[test]
+    fn absent_and_unconfigured_diagnostic_work_report_false() {
+        let mut browser = Browser::new();
+        assert_eq!(frame(&mut browser)["native_work_active"], false);
+        browser.open(FIXTURE, HTML).unwrap();
+        assert_eq!(frame(&mut browser)["native_work_active"], false);
+        browser.test262.as_mut().unwrap().start();
+        assert_eq!(
+            browser.test262.as_ref().unwrap().snapshot()["state"],
+            "blocked"
+        );
+        let blocked = frame(&mut browser);
+        assert_eq!(blocked["native_work_active"], false);
+        assert!(blocked["next_wake_ms"].is_null());
+        browser.test262.as_ref().unwrap().active(false);
+        browser.test262.as_ref().unwrap().active(true);
+        assert_eq!(frame(&mut browser)["native_work_active"], false);
+    }
+
+    #[test]
+    fn native_frame_error_responses_also_report_actual_worker_activity() {
+        let gate = RUN_GATE.lock().unwrap_or_else(|p| p.into_inner());
+        let directory = Temporary::new();
+        let mut browser = configured_browser(&directory);
+        browser.test262.as_mut().unwrap().start();
+        let control = browser.test262.as_ref().unwrap().control.clone();
+        let handle = (&mut browser as *mut Browser).cast::<c_void>();
+        // A viewport validation error does not terminate the actual diagnostic
+        // worker. Its activity flag remains factual even on an error response.
+        let unstyled = unsafe { response_json(mantle_frame(handle, 0.0, 600.0, None)) };
+        assert_eq!(unstyled["native_work_active"], true);
+        assert_eq!(unstyled["error"], "invalid viewport dimensions");
+        let styled = unsafe { response_json(mantle_frame_styled(handle, 0.0, 600.0, None)) };
+        assert_eq!(styled["native_work_active"], true);
+        assert_eq!(styled["error"], "invalid viewport dimensions");
+        browser.test262.as_ref().unwrap().stop();
+        let stopped = unsafe { response_json(mantle_frame(handle, 0.0, 600.0, None)) };
+        assert_eq!(stopped["native_work_active"], false);
+        wait_for_exit(&control);
+        drop(gate);
+        let invalid = unsafe { response_json(mantle_frame(std::ptr::null_mut(), 1.0, 1.0, None)) };
+        assert_eq!(invalid["native_work_active"], false);
+        let invalid =
+            unsafe { response_json(mantle_frame_styled(std::ptr::null_mut(), 1.0, 1.0, None)) };
+        assert_eq!(invalid["native_work_active"], false);
     }
 
     #[test]

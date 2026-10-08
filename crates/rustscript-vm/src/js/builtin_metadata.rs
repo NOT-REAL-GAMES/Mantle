@@ -17,6 +17,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Object.prototype.toString"
         | "Object.prototype.valueOf"
         | "Function.prototype.toString"
+        | "Array.get [Symbol.species]"
         | "Array.prototype.pop"
         | "Array.prototype.shift"
         | "Array.prototype.reverse"
@@ -278,6 +279,7 @@ impl JsRuntime {
         let name = match builtin {
             "Function.prototype.empty" | "ThrowTypeError" => "",
             "Symbol.prototype.description" => "get description",
+            "Array.get [Symbol.species]" => "get [Symbol.species]",
             "Iterator.prototype.[Symbol.iterator]" | "String.prototype.[Symbol.iterator]" => {
                 "[Symbol.iterator]"
             }

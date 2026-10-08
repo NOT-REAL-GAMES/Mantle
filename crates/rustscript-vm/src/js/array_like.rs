@@ -188,11 +188,8 @@ impl Code {
     fn check_growth(&mut self, base: u16, added: u16) {
         self.native(44, "growth", &[base, added]);
     }
-    fn species(&mut self) {
-        self.native(44, "species", &[0]);
-    }
-    fn create(&mut self, dst: u16, length: u16) {
-        self.native(dst, "create", &[length]);
+    fn species(&mut self, dst: u16, length: u16) {
+        self.native(dst, "species", &[0, length]);
     }
 }
 
@@ -279,10 +276,7 @@ impl JsRuntime {
                 }
                 JsValue::Undefined
             }
-            "species" => {
-                self.guard_array_species(&arg(1), host)?;
-                JsValue::Undefined
-            }
+            "species" => return self.array_species_create(arg(1), arg(2), destination, host),
             "create" => {
                 let length = numeric(arg(1))?;
                 if !(0.0..=f64::from(u32::MAX)).contains(&length) || length.fract() != 0.0 {
@@ -298,12 +292,7 @@ impl JsRuntime {
                 self.array_from_define(arg(1), pkey(&number_string(index)), arg(3))?;
                 JsValue::Undefined
             }
-            "spreadable" => {
-                self.guard_concat_spreadability(&arg(1), host)?;
-                JsValue::Boolean(
-                    matches!(arg(1),JsValue::Object(id) if matches!(self.get_object(id)?.kind,ObjectKind::Array(_))),
-                )
-            }
+            "spreadable" => return self.array_concat_spreadable(arg(1), destination, host),
             "same" => {
                 let left = arg(1);
                 let right = arg(2);
@@ -563,8 +552,7 @@ impl JsRuntime {
         c.patch(normalized, c.at());
         c.binary(12, B::Subtract, 11, 10);
         c.native(12, "max", &[12, 5]);
-        c.species();
-        c.create(13, 12);
+        c.species(13, 12);
         c.mov(14, 5);
         let (start, done) = c.loop_if_less(10, 11);
         c.binary(15, B::In, 10, 0);
@@ -608,8 +596,7 @@ impl JsRuntime {
         c.binary(13, B::Subtract, 8, 11);
         c.check_growth(13, 12);
         c.binary(13, B::Add, 13, 12);
-        c.species();
-        c.create(14, 11);
+        c.species(14, 11);
         c.mov(15, 5);
         let (start, done) = c.loop_if_less(15, 11);
         c.binary(16, B::Add, 10, 15);
@@ -673,8 +660,7 @@ impl JsRuntime {
     fn build_concat(&self, c: &mut Code) {
         // Concat does not read this.length until after species creation and
         // IsConcatSpreadable. Non-array receivers contribute one element.
-        c.species();
-        c.create(10, 5);
+        c.species(10, 5);
         c.mov(11, 5);
         c.constant(12, C::Number(-1.0));
         let start = c.at();

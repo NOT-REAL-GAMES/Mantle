@@ -138,6 +138,7 @@ struct OpenResult: Decodable { let generation: UInt64?; let resources: [Resource
 struct FrameResult: Decodable {
     let scene: Scene?
     let runtimeState: String
+    let nativeWorkActive: Bool
     let nextWakeMs: Double?
     let diagnostics: [String]
     let resources: [Resource]?

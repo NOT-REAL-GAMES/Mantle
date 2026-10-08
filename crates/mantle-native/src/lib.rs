@@ -581,6 +581,11 @@ impl Browser {
         self.dirty.set(true);
         self.diagnostics.clear();
     }
+    fn native_work_active(&self) -> bool {
+        self.test262
+            .as_ref()
+            .is_some_and(test262::Session::work_active)
+    }
     fn frame(
         &mut self,
         width: f32,
@@ -716,12 +721,12 @@ impl Browser {
             .and_then(|js| js.next_wake())
             .or_else(|| self.host.as_ref().and_then(DocumentHost::next_wake_ms));
         if let Some(session) = &self.test262 {
-            self.state = if session.running() {
-                "waiting"
-            } else {
-                "finished"
-            };
-            if session.needs_poll() {
+            // A worker may finish after paint but during layout. Its pending
+            // terminal revision still needs a frame even though native work is
+            // already inactive; state and wake must use the same poll snapshot.
+            let needs_poll = session.needs_poll();
+            self.state = if needs_poll { "waiting" } else { "finished" };
+            if needs_poll {
                 next_wake = Some(100.0);
             }
         }
@@ -731,7 +736,7 @@ impl Browser {
             .map(|js| js.take_resources())
             .unwrap_or_default();
         Ok(
-            json!({"scene":scene,"runtime_state":self.state,"next_wake_ms":next_wake,"diagnostics":self.diagnostics,"resources":resources,"javascript_statistics":self.last_javascript_statistics}),
+            json!({"scene":scene,"runtime_state":self.state,"native_work_active":self.native_work_active(),"next_wake_ms":next_wake,"diagnostics":self.diagnostics,"resources":resources,"javascript_statistics":self.last_javascript_statistics}),
         )
     }
 }
@@ -1045,7 +1050,7 @@ pub unsafe extern "C" fn mantle_frame(
     measure: Option<Measure>,
 ) -> *mut c_char {
     let Some(browser) = (unsafe { browser(handle) }) else {
-        return string(json!({"error":"invalid native handle"}));
+        return string(json!({"error":"invalid native handle","native_work_active":false}));
     };
     let mut native_measure = |text: &str, size: f32, bold: bool, max_width: f32| {
         if let Some(callback) = measure {
@@ -1080,14 +1085,14 @@ pub unsafe extern "C" fn mantle_frame(
         Ok(Err(error)) => {
             browser.diagnostic(&error);
             string(
-                json!({"error":error,"runtime_state":"error","next_wake_ms":null,"diagnostics":browser.diagnostics,"javascript_statistics":browser.last_javascript_statistics}),
+                json!({"error":error,"runtime_state":"error","native_work_active":browser.native_work_active(),"next_wake_ms":null,"diagnostics":browser.diagnostics,"javascript_statistics":browser.last_javascript_statistics}),
             )
         }
         Err(_) => {
             browser.cancel();
             browser.state = "error";
             string(
-                json!({"error":"native frame processing failed","runtime_state":"error","diagnostics":["Native frame processing failed"],"javascript_statistics":browser.last_javascript_statistics}),
+                json!({"error":"native frame processing failed","runtime_state":"error","native_work_active":browser.native_work_active(),"diagnostics":["Native frame processing failed"],"javascript_statistics":browser.last_javascript_statistics}),
             )
         }
     }
@@ -1103,7 +1108,7 @@ pub unsafe extern "C" fn mantle_frame_styled(
     measure: Option<StyledMeasure>,
 ) -> *mut c_char {
     let Some(browser) = (unsafe { browser(handle) }) else {
-        return string(json!({"error":"invalid native handle"}));
+        return string(json!({"error":"invalid native handle","native_work_active":false}));
     };
     let mut native_measure = |text: &str, style: &TextStyle, max_width: f32| {
         if let Some(callback) = measure {
@@ -1166,14 +1171,14 @@ pub unsafe extern "C" fn mantle_frame_styled(
         Ok(Err(error)) => {
             browser.diagnostic(&error);
             string(
-                json!({"error":error,"runtime_state":"error","next_wake_ms":null,"diagnostics":browser.diagnostics,"javascript_statistics":browser.last_javascript_statistics}),
+                json!({"error":error,"runtime_state":"error","native_work_active":browser.native_work_active(),"next_wake_ms":null,"diagnostics":browser.diagnostics,"javascript_statistics":browser.last_javascript_statistics}),
             )
         }
         Err(_) => {
             browser.cancel();
             browser.state = "error";
             string(
-                json!({"error":"native styled frame processing failed","runtime_state":"error","diagnostics":["Native styled frame processing failed"],"javascript_statistics":browser.last_javascript_statistics}),
+                json!({"error":"native styled frame processing failed","runtime_state":"error","native_work_active":browser.native_work_active(),"diagnostics":["Native styled frame processing failed"],"javascript_statistics":browser.last_javascript_statistics}),
             )
         }
     }

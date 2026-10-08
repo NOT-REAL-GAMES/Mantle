@@ -505,10 +505,12 @@ impl JsRuntime {
                     ..
                 } => return Ok(()),
                 ObjectKind::Bound { target, .. } => candidate = target.clone(),
-                // CreateDynamicFunction now preserves newTarget and returns its
-                // callable result through the normal super continuation. Symbol is a
-                // constructor too, although its [[Construct]] always throws.
-                ObjectKind::Builtin(name) if matches!(name.as_str(), "Function" | "Symbol") => {
+                // Function and Array preserve newTarget and return their exotic
+                // result through the normal super continuation. Symbol's
+                // [[Construct]] always throws, as required by its intrinsic.
+                ObjectKind::Builtin(name)
+                    if matches!(name.as_str(), "Function" | "Symbol" | "Array") =>
+                {
                     return Ok(());
                 }
                 ObjectKind::Builtin(_) => {

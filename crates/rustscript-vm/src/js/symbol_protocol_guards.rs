@@ -5,11 +5,8 @@
 use super::*;
 
 impl JsRuntime {
-    /// Entry guards for already-exposed methods. Array result creation also
-    /// needs guard_array_species at its real algorithm checkpoint, after guest
-    /// length/index coercion and callback validation. Concat rechecks each input
-    /// immediately before IsConcatSpreadable, because earlier getters may mutate
-    /// a later input. Checking only here would miss such mutations.
+    /// Entry guards for protocols that still lack resumable implementations.
+    /// Array species and concat spreadability execute in their own helpers.
     pub(super) fn guard_symbol_builtin(
         &mut self,
         name: &str,
@@ -63,9 +60,8 @@ impl JsRuntime {
             "RegExp" => self.guard_is_regexp_hook(first, name, host)?,
             // Concat handles ArraySpeciesCreate after ToObject in its resumable
             // helper, before consulting each item's spreadability.
-            // map/filter/slice/splice must use guard_array_species at their
-            // actual creation checkpoint. Entry inspection would precede length
-            // and callback/index validation and could replace an earlier throw.
+            // Other result-producing Array methods also resolve species only
+            // at their specified creation checkpoint, after prior validation.
             // every/some/reduce/forEach never use ArraySpeciesCreate.
             _ => {}
         }
@@ -92,40 +88,6 @@ impl JsRuntime {
             }
         }
         Err(JsError::Resource("bound instanceof protocol depth exceeded".into()).into())
-    }
-
-    pub(super) fn guard_array_species(
-        &mut self,
-        value: &JsValue,
-        host: &mut impl JsHost,
-    ) -> Result<(), Fault> {
-        if let JsValue::Object(id) = value
-            && matches!(self.get_object(*id)?.kind, ObjectKind::Array(_))
-        {
-            self.guard_species_constructor(value, "Array species construction", host)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn guard_concat_spreadability(
-        &mut self,
-        value: &JsValue,
-        host: &mut impl JsHost,
-    ) -> Result<(), Fault> {
-        // IsConcatSpreadable returns false for primitives before looking up a
-        // property. A Symbol.isConcatSpreadable on Number.prototype is irrelevant.
-        if !is_object(value) {
-            return Ok(());
-        }
-        if let Some(property) = self.protocol_descriptor(
-            value,
-            &JsPropertyKey::Symbol(JsWellKnownSymbol::IsConcatSpreadable.symbol()),
-            host,
-        )? && Self::protocol_value_is_present(&property, false)
-        {
-            return Self::missing_symbol_protocol("Array concat @@isConcatSpreadable");
-        }
-        Ok(())
     }
 
     fn guard_is_regexp_hook(
