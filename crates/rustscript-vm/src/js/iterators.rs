@@ -93,6 +93,14 @@ impl NativeIterator {
     }
 }
 
+// Kept distinct from a guest result object: the private consumer can use the
+// already-proven data fields while public next still receives the fresh object.
+struct FastArrayNext {
+    result: JsValue,
+    value: JsValue,
+    done: bool,
+}
+
 struct Code(Vec<I>);
 impl Code {
     fn emit(&mut self, instruction: I) -> usize {
@@ -311,6 +319,144 @@ impl JsRuntime {
         self.own_set(id, key("done"), JsValue::Boolean(done))?;
         Ok(object)
     }
+    /// One bounded, callback-free element. A miss leaves the iterator entirely
+    /// unchanged so the existing helper performs all observable Gets/yields.
+    fn array_iterator_fast_next(
+        &mut self,
+        input: &JsValue,
+    ) -> Result<Option<FastArrayNext>, Fault> {
+        let iterator = self.native_iterator(input, true)?;
+        match iterator.state {
+            State::Executing => {
+                return Err(JsException::type_error("iterator is already executing").into());
+            }
+            State::Completed => {
+                self.charge(4)?;
+                return Ok(Some(FastArrayNext {
+                    result: self.iterator_result(JsValue::Undefined, true)?,
+                    value: JsValue::Undefined,
+                    done: true,
+                }));
+            }
+            State::Suspended => {}
+        }
+        let Data::Array {
+            target: JsValue::Object(target),
+            index,
+            kind,
+        } = iterator.data
+        else {
+            return Ok(None);
+        };
+        let object = self.get_object(target)?;
+        let ObjectKind::Array(length) = object.kind else {
+            return Ok(None);
+        };
+        // Array writes synchronize this slot and the nonconfigurable own data
+        // descriptor. Validate the dense layout too, so even a trusted embedder
+        // changing/reordering descriptors cannot turn the hint into semantics.
+        if !object.properties.first().is_some_and(|property| {
+            !property.accessor
+                && property.key.as_string() == Some(&[108, 101, 110, 103, 116, 104])
+                && property.value == JsValue::Number(f64::from(length))
+        }) {
+            return Ok(None);
+        }
+        let done = index >= u64::from(length);
+        let value = if done || kind == ArrayKind::Keys {
+            self.charge(4)?;
+            JsValue::Undefined
+        } else {
+            // Array indices fit in ten decimal UTF-16 units. Only probe the
+            // dense layout, never scan here: sparse/reordered slots fall back.
+            let digits = index.checked_ilog10().unwrap_or(0) as usize + 1;
+            self.charge(4 + 2 * digits as u64)?;
+            let mut text = [0u16; 10];
+            let mut n = index;
+            for place in (0..digits).rev() {
+                text[place] = u16::from(b'0') + (n % 10) as u16;
+                n /= 10;
+            }
+            let Some(slot) = usize::try_from(index).ok().and_then(|i| i.checked_add(1)) else {
+                return Ok(None);
+            };
+            let Some(property) = self.get_object(target)?.properties.get(slot) else {
+                return Ok(None);
+            };
+            if property.accessor || property.key.as_string() != Some(&text[..digits]) {
+                return Ok(None);
+            }
+            let bytes = value_bytes(&property.value);
+            let work = match &property.value {
+                JsValue::HostFunction(name) => name.len() as u64 + 1,
+                _ => 1,
+            };
+            self.charge(work)?;
+            self.charge_bytes(bytes)?;
+            // HostFunction owns a String, unlike the shared guest String/ID
+            // variants. Admit the copy before allocating, then reborrow.
+            self.get_object(target)?.properties[slot].value.clone()
+        };
+        let value = if done {
+            JsValue::Undefined
+        } else {
+            match kind {
+                ArrayKind::Keys => JsValue::Number(index as f64),
+                ArrayKind::Values => value,
+                ArrayKind::Entries => {
+                    self.array(vec![Some(JsValue::Number(index as f64)), Some(value)])?
+                }
+            }
+        };
+        // No safepoint or guest call lies between the source read, intrinsic
+        // allocations and publishing state. The caller/record roots the source;
+        // fresh pair/result objects are charged by the normal constructors.
+        let work = match &value {
+            JsValue::HostFunction(name) => name.len() as u64 + 1,
+            _ => 1,
+        };
+        self.charge(work)?;
+        self.charge_bytes(value_bytes(&value))?;
+        let result = self.iterator_result(value.clone(), done)?;
+        let ObjectKind::NativeIterator(iterator) =
+            &mut self.get_object_mut(as_id(input.clone()))?.kind
+        else {
+            unreachable!()
+        };
+        if done {
+            iterator.complete();
+        } else {
+            let Data::Array { index, .. } = &mut iterator.data else {
+                unreachable!()
+            };
+            *index += 1;
+            iterator.state = State::Suspended;
+        }
+        Ok(Some(FastArrayNext {
+            result,
+            value,
+            done,
+        }))
+    }
+
+    fn store_iterator_value(&mut self, input: &JsValue, done: bool, value: JsValue) -> ResultValue {
+        self.record(input)?;
+        self.charge_bytes(value_bytes(&value))?;
+        let ObjectKind::IteratorRecord(record) =
+            &mut self.get_object_mut(as_id(input.clone()))?.kind
+        else {
+            unreachable!()
+        };
+        record.done = done;
+        record.has_value = !done;
+        record.current = if done { JsValue::Undefined } else { value };
+        if done {
+            record.iterator = JsValue::Undefined;
+            record.next = JsValue::Undefined;
+        }
+        Ok(JsValue::Boolean(!done))
+    }
+
     pub(super) fn iterator_value(&self, value: &JsValue) -> ResultValue {
         let record = self.record(value)?;
         if record.done || !record.has_value {
@@ -369,7 +515,40 @@ impl JsRuntime {
         dst: u16,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
-        self.record(&value)?;
+        let record = self.record(&value)?;
+        if record.done {
+            self.put(dst, JsValue::Boolean(false))?;
+            return Ok(());
+        }
+        // Inspect borrowed variants before copying anything: custom next can
+        // be a HostFunction with an arbitrarily long, owning String payload.
+        let candidate = match (&record.next, &record.iterator) {
+            (JsValue::Object(next), JsValue::Object(iterator)) => Some((*next, *iterator)),
+            _ => None,
+        };
+        // Use the captured internal builtin, not a mutable name/prototype Get.
+        // Bound/custom next functions and non-native receivers retain the full
+        // yielding protocol, including result done/value accessors.
+        if let Some((next, iterator)) = candidate
+            && matches!(&self.get_object(next)?.kind, ObjectKind::Builtin(name) if name == "ArrayIterator.prototype.next")
+            && matches!(&self.get_object(iterator)?.kind, ObjectKind::NativeIterator(native) if matches!(native.data, Data::Array { .. }))
+        {
+            match self.array_iterator_fast_next(&JsValue::Object(iterator)) {
+                Ok(Some(step)) => {
+                    let available = self.store_iterator_value(&value, step.done, step.value)?;
+                    self.put(dst, available)?;
+                    return Ok(());
+                }
+                Ok(None) => {}
+                Err(fault @ (Fault::Native(_) | Fault::Exception(_))) => {
+                    // Reentrant builtin next errors have the same record-done
+                    // handling as IteratorStepValue's catch; fatal limits bypass.
+                    self.store_iterator_value(&value, true, JsValue::Undefined)?;
+                    return Err(fault);
+                }
+                Err(fault) => return Err(fault),
+            }
+        }
         let helper = self.iterator_step_helper()?;
         let read = self.iterator_intrinsic("[[iterator.read]]")?;
         let store = self.iterator_intrinsic("[[iterator.store]]")?;
@@ -484,6 +663,9 @@ impl JsRuntime {
                 );
             }
             "ArrayIterator.prototype.next" => {
+                if let Some(step) = self.array_iterator_fast_next(&this)? {
+                    return Ok(InvocationResult::Value(step.result));
+                }
                 // The brand/state check occurs before the helper catch: a
                 // reentrant attempt must not complete the already-running call.
                 let iterator = self.native_iterator(&this, true)?;
@@ -595,24 +777,7 @@ impl JsRuntime {
                 }
             }
             "[[iterator.store]]" => {
-                let record = arg(0);
-                self.record(&record)?;
-                let done = arg(1).is_truthy();
-                let value = arg(2);
-                self.charge_bytes(value_bytes(&value))?;
-                let ObjectKind::IteratorRecord(record) =
-                    &mut self.get_object_mut(as_id(record))?.kind
-                else {
-                    unreachable!()
-                };
-                record.done = done;
-                record.has_value = !done;
-                record.current = if done { JsValue::Undefined } else { value };
-                if done {
-                    record.iterator = JsValue::Undefined;
-                    record.next = JsValue::Undefined;
-                }
-                JsValue::Boolean(!done)
+                self.store_iterator_value(&arg(0), arg(1).is_truthy(), arg(2))?
             }
             "[[iterator.string]]" => {
                 let JsValue::String(text) = arg(0) else {
@@ -1244,3 +1409,7 @@ mod tests {
         assert_eq!(vm.cached_helper("[[GetIterator]]"), Some(real));
     }
 }
+
+#[cfg(test)]
+#[path = "array_iterator_fast_tests.rs"]
+mod fast_tests;

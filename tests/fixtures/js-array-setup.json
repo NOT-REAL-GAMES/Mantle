@@ -1,0 +1,564 @@
+{
+  "format": "mantle-array-setup-local-v1",
+  "reference": "ECMA-262 edition16; Node18/Node24 API controls; explicit branded-iterator state differences",
+  "cases": [
+    {
+      "group": "lookup",
+      "name": "packed reads and replacement retain descriptor attributes",
+      "source": "var result=(function(){var a=[10,20,30];a[1]=42;var d=Object.getOwnPropertyDescriptor(a,'1');return a[0]===10&&a[1]===42&&a[2]===30&&a.length===3&&d.writable&&d.enumerable&&d.configurable;})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "lookup",
+      "name": "deleted first key does not alias shifted neighbor",
+      "source": "var result=(function(){var a=[10,20,30];delete a[0];var before=a[0];a[0]=42;return before===undefined&&a[0]===42&&a[1]===20&&a[2]===30&&Object.keys(a).join(',')==='0,1,2';})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "lookup",
+      "name": "interleaved strings and nonsequential numeric insertion",
+      "source": "var result=(function(){var a=[];a.tag=9;a[4]=40;a[0]=10;a.other=8;a[2]=20;a[0]=11;return a[0]===11&&a[1]===undefined&&a[2]===20&&a[4]===40&&a.tag===9&&a.other===8&&Object.keys(a).join(',')==='0,2,4,tag,other';})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "lookup",
+      "name": "shrink and reinsertion recheck current layout",
+      "source": "var result=(function(){var a=[0,1,2,3,4];a.tag=7;a.length=1;a[3]=33;return a[1]===undefined&&a[3]===33&&a.length===4&&a.tag===7&&Object.keys(a).join(',')==='0,3,tag';})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "lookup",
+      "name": "noncanonical strings and symbols remain distinct",
+      "source": "var result=(function(){var a=[7,8],s=Symbol('0');a['-0']=10;a['00']=11;a['1e0']=12;a['1.0']=13;a[s]=14;return a[0]===7&&a[1]===8&&a['-0']===10&&a['00']===11&&a['1e0']===12&&a['1.0']===13&&a[s]===14&&a.length===2;})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "lookup",
+      "name": "highest array index and ordinary uint32 max key remain sparse",
+      "source": "var result=(function(){var a=[];a[4294967294]=7;a[4294967295]=8;a[4294967294]=9;return a.length===4294967295&&a[4294967294]===9&&a[4294967295]===8&&a[0]===undefined&&Object.keys(a).join(',')==='4294967294,4294967295';})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "lookup",
+      "name": "current accessor replaces formerly packed data",
+      "source": "var result=(function(){var a=[1,2],reads=0,writes=0;Object.defineProperty(a,'0',{get:function(){reads++;return 42;},set:function(v){writes=v;},configurable:true});a[0]=17;var x=a[0],d=Object.getOwnPropertyDescriptor(a,'0');return x===42&&reads===1&&writes===17&&a[1]===2&&typeof d.get==='function'&&typeof d.set==='function';})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "lookup",
+      "name": "readonly data retains value and reflection",
+      "source": "var result=(function(){var a=[1,2];Object.defineProperty(a,'1',{writable:false,configurable:false});var ok=Reflect.set(a,'1',9),d=Object.getOwnPropertyDescriptor(a,'1');return !ok&&a[1]===2&&!d.writable&&!d.configurable&&!Reflect.deleteProperty(a,'1');})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "lookup",
+      "name": "inherited numeric getter is visible after own deletion",
+      "source": "var result=(function(){var a=[1,2],p=Object.create(Array.prototype),n=0;Object.defineProperty(p,'0',{get:function(){n++;return 42;},configurable:true});Object.setPrototypeOf(a,p);delete a[0];return a[0]===42&&n===1&&a[1]===2&&!Object.prototype.hasOwnProperty.call(a,'0');})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "lookup",
+      "name": "boxed strings retain virtual readonly UTF16 indices",
+      "source": "var result=(function(){var s=new String('\\ud800A'),d=Object.getOwnPropertyDescriptor(s,'0');s.extra=7;return s[0].charCodeAt(0)===55296&&s[1]==='A'&&!Reflect.set(s,'0','x')&&!d.writable&&!d.configurable&&d.enumerable&&s.extra===7;})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "lookup",
+      "name": "mapped arguments use current parameter cells",
+      "source": "var result=(function(){function f(a,b){a=42;var first=arguments[0];arguments[1]=17;b=23;return first===42&&arguments[1]===23&&b===23;}return f(1,2);})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "lookup",
+      "name": "array subclass keeps ordinary indexed descriptor behavior",
+      "source": "var result=(function(){class A extends Array{}var a=new A(3);a[0]=1;a[2]=3;delete a[0];a[1]=2;return a instanceof A&&a.length===3&&a[0]===undefined&&a[1]===2&&a[2]===3;})();",
+      "guards": [
+        "Object.getOwnPropertyDescriptor",
+        "Reflect.set"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "fills holes across chunk edges with exact own data attributes",
+      "source": "var result=(function(){var a=new Array(2051),r=a.fill(7);var d=Object.getOwnPropertyDescriptor(a,'1024');return r===a&&a.length===2051&&a[0]===7&&a[1023]===7&&a[1024]===7&&a[2048]===7&&a[2050]===7&&Object.keys(a).length===2051&&d.writable&&d.enumerable&&d.configurable;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "stores object identity without coercing values",
+      "source": "var result=(function(){var hits=0,v={valueOf:function(){hits++;return 1;},toString:function(){hits++;return 'x';}},a=new Array(1030);a.fill(v);return hits===0&&a[0]===v&&a[1024]===v&&a[1029]===v;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "respects negative fractional range and omitted end",
+      "source": "var result=(function(){var a=[0,1,2,3,4];a.fill(7,-2.9);return a.join(',')==='0,1,2,7,7'&&a.fill(8,1.9,3.9)===a&&a.join(',')==='0,8,8,7,7';})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "readonly length permits indexed writes below existing length",
+      "source": "var result=(function(){var a=new Array(1030);Object.defineProperty(a,'length',{writable:false});a.fill(7);return a.length===1030&&a[0]===7&&a[1029]===7&&!Object.getOwnPropertyDescriptor(a,'length').writable;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "existing sealed elements remain writable",
+      "source": "var result=(function(){var a=[1,2,3];Object.seal(a);a.fill(7);return a.join(',')==='7,7,7'&&Object.isSealed(a);})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "nonextensible packed array allows replacements",
+      "source": "var result=(function(){var a=[1,2,3];Object.preventExtensions(a);a.fill(7,1);return a.join(',')==='1,7,7'&&!Object.isExtensible(a);})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "frozen array rejects actual nonempty write and accepts empty range",
+      "source": "var result=(function(){var a=[1,2];Object.freeze(a);var caught=false;try{a.fill(7);}catch(e){caught=e instanceof TypeError;}return caught&&a[0]===1&&a[1]===2&&a.fill(9,1,1)===a;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "sealed hole rejects without manufacturing a data property",
+      "source": "var result=(function(){var a=[1,,3];Object.seal(a);var caught=false;try{a.fill(7);}catch(e){caught=e instanceof TypeError;}return caught&&a[0]===7&&!(1 in a)&&a[2]===3;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "nonextensible hole fails after earlier writes",
+      "source": "var result=(function(){var a=[1,,3];Object.preventExtensions(a);var caught=false;try{a.fill(7);}catch(e){caught=e instanceof TypeError;}return caught&&a[0]===7&&!(1 in a)&&a[2]===3;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "readonly boundary key rejects after exactly the earlier prefix",
+      "source": "var result=(function(){var a=new Array(2050);Object.defineProperty(a,'1024',{value:9,writable:false,configurable:true});var caught=false;try{a.fill(7);}catch(e){caught=e instanceof TypeError;}return caught&&a[0]===7&&a[1023]===7&&a[1024]===9&&!Object.prototype.hasOwnProperty.call(a,'1025')&&a.length===2050;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "getter-only boundary key throws without executing getter",
+      "source": "var result=(function(){var a=new Array(2050),reads=0;Object.defineProperty(a,'1024',{get:function(){reads++;return 9;},configurable:true});var caught=false;try{a.fill(7);}catch(e){caught=e instanceof TypeError;}return caught&&reads===0&&a[1023]===7&&!Object.prototype.hasOwnProperty.call(a,'1025');})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "inherited writable data becomes own data",
+      "source": "var result=(function(){var a=new Array(1030),p=Object.create(Array.prototype);p[1024]=9;Object.setPrototypeOf(a,p);a.fill(7);return a[1024]===7&&p[1024]===9&&Object.prototype.hasOwnProperty.call(a,'1024');})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "inherited readonly data rejects at correct prefix",
+      "source": "var result=(function(){var a=new Array(1030),p=Object.create(Array.prototype);Object.defineProperty(p,'1024',{value:9,writable:false,configurable:true});Object.setPrototypeOf(a,p);var caught=false;try{a.fill(7);}catch(e){caught=e instanceof TypeError;}return caught&&a[1023]===7&&a[1024]===9&&!Object.prototype.hasOwnProperty.call(a,'1024')&&!Object.prototype.hasOwnProperty.call(a,'1025');})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "inherited setter receives original array and value",
+      "source": "var result=(function(){var a=new Array(1030),p=Object.create(Array.prototype),hit=0,ok=false;Object.defineProperty(p,'1024',{set:function(v){hit++;ok=this===a&&v===7;},configurable:true});Object.setPrototypeOf(a,p);a.fill(7);return hit===1&&ok&&a[1023]===7&&a[1025]===7&&!Object.prototype.hasOwnProperty.call(a,'1024');})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "setter can make next descriptor readonly across boundary",
+      "source": "var result=(function(){var a=new Array(2050),calls=0;Object.defineProperty(a,'1023',{set:function(v){calls++;Object.defineProperty(a,'1024',{value:9,writable:false,configurable:true});},configurable:true});var caught=false;try{a.fill(7);}catch(e){caught=e instanceof TypeError;}return caught&&calls===1&&a[1022]===7&&a[1024]===9&&!Object.prototype.hasOwnProperty.call(a,'1025');})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "setter can install a later setter without stale proof",
+      "source": "var result=(function(){var a=new Array(1030),log='';Object.defineProperty(a,'1023',{set:function(v){log+='a';Object.defineProperty(a,'1024',{set:function(w){log+='b'+w;},configurable:true});},configurable:true});a.fill(7);return log==='ab7'&&a[1022]===7&&a[1025]===7;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "setter shrinking length retains original iteration limit",
+      "source": "var result=(function(){var a=new Array(1030),calls=0;Object.defineProperty(a,'1024',{set:function(v){calls++;a.length=2;},configurable:true});a.fill(7);return calls===1&&a.length===1030&&a[0]===7&&a[1]===7&&a[2]===undefined&&a[1024]===undefined&&a[1025]===7&&a[1029]===7;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "setter extending length does not extend fill snapshot",
+      "source": "var result=(function(){var a=new Array(1030);Object.defineProperty(a,'1024',{set:function(v){a.length=3000;},configurable:true});a.fill(7);return a.length===3000&&a[1029]===7&&!Object.prototype.hasOwnProperty.call(a,'1030')&&!Object.prototype.hasOwnProperty.call(a,'2999');})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "start conversion shrinking array still uses original length",
+      "source": "var result=(function(){var a=[0,1,2,3],n=0;a.fill(7,{valueOf:function(){n++;a.length=1;return 1;}});return n===1&&a.length===4&&a.join(',')==='0,7,7,7';})();",
+      "guards": [
+        "Array.prototype.fill"
+      ],
+      "referencePolicy": "edition16-known-node18-disagreement",
+      "referenceReason": "Edition16 23.1.3.7 captures len before converting start; shrinking during start conversion does not change the original fill limit. Node18 returns false; Node24 agrees with true.",
+      "knownReferenceObservation": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    {
+      "group": "fill",
+      "name": "end conversion expansion does not change default source snapshot",
+      "source": "var result=(function(){var a=[0,1,2],log='';a.fill(7,{valueOf:function(){log+='s';return 1;}},{valueOf:function(){log+='e';a.length=6;return 5;}});return log==='se'&&a.length===6&&a[0]===0&&a[1]===7&&a[2]===7&&!(3 in a)&&!(5 in a);})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "coercion poisoning prototype is observed before writes",
+      "source": "var result=(function(){var a=new Array(3),p=Object.create(Array.prototype),calls=0;a.fill(7,{valueOf:function(){Object.defineProperty(p,'1',{set:function(v){calls+=v;},configurable:true});Object.setPrototypeOf(a,p);return 0;}});return calls===7&&a[0]===7&&!Object.prototype.hasOwnProperty.call(a,'1')&&a[2]===7;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "empty fill converts both range endpoints but does not write",
+      "source": "var result=(function(){var log='',o={length:0};var r=Array.prototype.fill.call(o,7,{valueOf:function(){log+='s';return 1;}},{valueOf:function(){log+='e';return 2;}});return r===o&&log==='se'&&!Object.prototype.hasOwnProperty.call(o,'0');})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "generic object retains own length getter and indexed setter semantics",
+      "source": "var result=(function(){var log='',o={get length(){log+='l';return 2;},set 0(v){log+='s'+v;}};Array.prototype.fill.call(o,7);return log==='ls7'&&o[1]===7&&Object.getOwnPropertyDescriptor(o,'length').get!==undefined;})();",
+      "guards": [
+        "Array.prototype.fill"
+      ]
+    },
+    {
+      "group": "fill",
+      "name": "generic typed receiver performs element numeric conversion",
+      "source": "var result=(function(){var a=new Uint8Array(4),calls=0,v={valueOf:function(){calls++;return 258;}};var r=Array.prototype.fill.call(a,v);return r===a&&calls===4&&a[0]===2&&a[3]===2;})();",
+      "guards": [
+        "Array.prototype.fill",
+        "Uint8Array"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "packed iteration and direct next preserve values and fresh results",
+      "source": "var result=(function(){var a=[10,20,30],i=a.values(),x=i.next(),y=i.next(),z=i.next(),d=i.next(),e=i.next();return x!==y&&d!==e&&x.value===10&&y.value===20&&z.value===30&&!z.done&&d.done&&e.done;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "values observe growth before completion and then stay done",
+      "source": "var result=(function(){var a=[1],i=a.values();var x=i.next();a.push(2);var y=i.next(),z=i.next();a.push(3);return x.value===1&&y.value===2&&z.done&&i.next().done;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "values observe shrink before next step",
+      "source": "var result=(function(){var a=[1,2,3],i=a.values();var x=i.next();a.length=1;var y=i.next();a[1]=9;return x.value===1&&y.done&&i.next().done;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "native step reads current packed value after loop body mutation",
+      "source": "var result=(function(){var a=[1,2,3],seen='';for(var v of a){seen+=v;if(v===1)a[1]=9;}return seen==='193';})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "deleted upcoming numeric key falls back to inherited getter",
+      "source": "var result=(function(){var a=[1,2,3],p=Object.create(Array.prototype),reads=0;Object.defineProperty(p,'1',{get:function(){reads++;return 9;},configurable:true});Object.setPrototypeOf(a,p);var seen='';for(var v of a){seen+=v;if(v===1)delete a[1];}return seen==='193'&&reads===1;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "upcoming accessor created by loop body is called once",
+      "source": "var result=(function(){var a=[1,2,3],hits=0,seen='';for(var v of a){seen+=v;if(v===1)Object.defineProperty(a,'1',{get:function(){hits++;return 9;},configurable:true});}return seen==='193'&&hits===1;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "holes are values and keys never invoke indexed getter",
+      "source": "var result=(function(){var a=new Array(2),hits=0;Object.defineProperty(a,'1',{get:function(){hits++;return 42;},configurable:true});var k=a.keys(),x=k.next(),y=k.next();var before=hits,i=a.values(),v=i.next(),w=i.next();return x.value===0&&y.value===1&&before===0&&v.value===undefined&&!v.done&&w.value===42&&hits===1;})();",
+      "guards": [
+        "Array.prototype.keys",
+        "Array.prototype.values"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "entries create independent own data pairs",
+      "source": "var result=(function(){var i=[10,20].entries(),a=i.next().value,b=i.next().value;a[1]=99;var d=Object.getOwnPropertyDescriptor(b,'0');return a!==b&&a[0]===0&&b[0]===1&&b[1]===20&&d.writable&&d.enumerable&&d.configurable;})();",
+      "guards": [
+        "Array.prototype.entries"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "entry pair definitions bypass inherited numeric setter",
+      "source": "var result=(function(){var calls=0,d=Object.create(null);d.set=function(){calls++;};d.configurable=true;Object.defineProperty(Array.prototype,'0',d);var pair;try{pair=[42].entries().next().value;}finally{delete Array.prototype[0];}return calls===0&&pair[0]===0&&pair[1]===42&&Object.prototype.hasOwnProperty.call(pair,'0');})();",
+      "guards": [
+        "Array.prototype.entries"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "iterator result fields bypass inherited setters",
+      "source": "var result=(function(){var calls=0,d=Object.create(null);d.set=function(){calls++;};d.configurable=true;Object.defineProperty(Object.prototype,'value',d);Object.defineProperty(Object.prototype,'done',d);var r;try{r=[42].values().next();}finally{delete Object.prototype.value;delete Object.prototype.done;}return calls===0&&r.value===42&&!r.done&&Object.prototype.hasOwnProperty.call(r,'value')&&Object.prototype.hasOwnProperty.call(r,'done');})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "for of caches next while direct next remains dynamic",
+      "source": "var result=(function(){var a=[1,2],i=a.values(),saved=i.next,changed=0,seen='';a[Symbol.iterator]=function(){return i;};for(var v of a){seen+=v;i.next=function(){changed++;return {value:99,done:false};};}var r=i.next();return seen==='12'&&changed===1&&r.value===99&&saved.call(i).done;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "own next getter is acquired exactly once",
+      "source": "var result=(function(){var a=[1,2],i=a.values(),next=i.next,reads=0;Object.defineProperty(i,'next',{get:function(){reads++;return next;},configurable:true});a[Symbol.iterator]=function(){return i;};var sum=0;for(var v of a){sum+=v;}return sum===3&&reads===1;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "custom next identity is not bypassed for native iterator object",
+      "source": "var result=(function(){var i=[1,2].values(),calls=0;i.next=function(){calls++;return {value:42,done:calls>1};};var sum=0;for(var v of i){sum+=v;}return sum===42&&calls===2;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "custom Array Symbol iterator is called with original receiver",
+      "source": "var result=(function(){var a=[1,2],calls=0,ok=false;a[Symbol.iterator]=function(){calls++;ok=this===a&&arguments.length===0;var n=0;return {next:function(){n++;return {value:9,done:n>2};}};};var sum=0;for(var v of a){sum+=v;}return calls===1&&ok&&sum===18;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "public next ignores supplied argument and preserves result fields",
+      "source": "var result=(function(){var hits=0,arg={valueOf:function(){hits++;return 1;}},r=[42].values().next(arg),v=Object.getOwnPropertyDescriptor(r,'value'),d=Object.getOwnPropertyDescriptor(r,'done');return r.value===42&&!r.done&&hits===0&&v.writable&&v.enumerable&&v.configurable&&d.writable&&d.enumerable&&d.configurable;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "generic values read and coerce live length each next",
+      "source": "var result=(function(){var gets=0,coerces=0,o={0:10,1:20,get length(){gets++;return {valueOf:function(){coerces++;return 2;}};}},i=Array.prototype.values.call(o);var before=gets,a=i.next(),b=i.next(),c=i.next();return before===0&&gets===3&&coerces===3&&a.value===10&&b.value===20&&c.done;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "generic getter retains receiver and can grow future length",
+      "source": "var result=(function(){var hits=0,o={length:1,get 0(){hits++;this.length=2;this[1]=9;return 7;}},i=Array.prototype.values.call(o);return i.next().value===7&&i.next().value===9&&i.next().done&&hits===1;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "typed fallback ignores shadowed public length",
+      "source": "var result=(function(){var a=new Uint8Array([3,4]),reads=0;Object.defineProperty(a,'length',{get:function(){reads++;return 0;}});var i=Array.prototype.values.call(a),x=i.next(),y=i.next(),z=i.next();return x.value===3&&y.value===4&&z.done&&reads===0;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Uint8Array"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "boxed string fallback visits UTF16 units rather than code points",
+      "source": "var result=(function(){var i=Array.prototype.values.call(new String('\\ud83d\\ude00')),a=i.next(),b=i.next();return a.value.length===1&&a.value.charCodeAt(0)===55357&&b.value.charCodeAt(0)===56832&&i.next().done;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "getter reentry rejects without completing the outer iterator",
+      "source": "var result=(function(){var i,entered=false,reentered=false,rejected=false,a=[1,2];Object.defineProperty(a,'0',{get:function(){if(entered){reentered=true;return 9;}entered=true;try{i.next();}catch(e){rejected=e instanceof TypeError;}entered=false;return 42;},configurable:true});i=a.values();var r=i.next(),s=i.next();return rejected&&!reentered&&r.value===42&&s.value===2;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ],
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "Edition16 23.1.5.1 uses CreateIteratorFromClosure; 27.5.3.2 rejects reentry and 27.5.3.1 completes abrupt iterator closures. Older V8 iterator state differs.",
+      "knownReferenceObservation": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    {
+      "group": "iterator",
+      "name": "throwing getter completes the native iterator permanently",
+      "source": "var result=(function(){var marker={},a=[1,2],calls=0;Object.defineProperty(a,'0',{get:function(){calls++;throw marker;},configurable:true});var i=a.values(),caught=false;try{i.next();}catch(e){caught=e===marker;}Object.defineProperty(a,'0',{value:9});var r=i.next();return caught&&calls===1&&r.done;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ],
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "Edition16 23.1.5.1 uses CreateIteratorFromClosure; 27.5.3.2 rejects reentry and 27.5.3.1 completes abrupt iterator closures. Older V8 iterator state differs.",
+      "knownReferenceObservation": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    {
+      "group": "iterator",
+      "name": "throwing generic length completes iterator permanently",
+      "source": "var result=(function(){var marker={},first=true,o={0:42,get length(){if(first){first=false;throw marker;}return 1;}},i=Array.prototype.values.call(o),caught=false;try{i.next();}catch(e){caught=e===marker;}return caught&&i.next().done;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ],
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "Edition16 23.1.5.1 uses CreateIteratorFromClosure; 27.5.3.2 rejects reentry and 27.5.3.1 completes abrupt iterator closures. Older V8 iterator state differs.",
+      "knownReferenceObservation": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    {
+      "group": "iterator",
+      "name": "loop break retains normal iterator close callback",
+      "source": "var result=(function(){var a=[1,2],i=a.values(),closed=0;i.return=function(){closed++;return {};};a[Symbol.iterator]=function(){return i;};var n=0;for(var v of a){n+=v;break;}return n===1&&closed===1;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "callback mutations during iterable typed construction remain live",
+      "source": "var result=(function(){var a=[1,2,3],calls=0;Object.defineProperty(a,'1',{get:function(){calls++;a[2]=9;return 7;},configurable:true});var t=new Uint8Array(a);return calls===1&&t.length===3&&t[0]===1&&t[1]===7&&t[2]===9;})();",
+      "guards": [
+        "Array.prototype.values",
+        "Uint8Array"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "complete filled setup crosses chunks before typed copy",
+      "source": "var result=(function(){var a=new Array(2051).fill(7),t=new Uint8Array(a);return t.length===2051&&t[0]===7&&t[1024]===7&&t[2050]===7;})();",
+      "guards": [
+        "Array.prototype.fill",
+        "Array.prototype.values",
+        "Uint8Array"
+      ]
+    },
+    {
+      "group": "iterator",
+      "name": "call spread consumes actual native iterator semantics",
+      "source": "var result=(function(){var a=[1,2,3];function f(x,y,z){return arguments.length===3&&x===1&&y===2&&z===3;}return f(...a);})();",
+      "guards": [
+        "Array.prototype.values",
+        "Array.prototype[Symbol.iterator]"
+      ]
+    }
+  ]
+}

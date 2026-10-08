@@ -1,4 +1,4 @@
-//! ES5 String exotic properties without allocating one heap entry per code unit.
+//! Shared own-property lookup and virtual String/typed-array properties.
 use super::*;
 
 impl JsRuntime {
@@ -19,11 +19,35 @@ impl JsRuntime {
         Ok(Self::object_own_descriptor(object, name))
     }
 
+    /// Fresh dense Arrays store length first, followed by their numeric keys.
+    /// Treat that layout only as a hint: deletion, insertion, or reordered
+    /// descriptors may invalidate the position, so require the current key to
+    /// match and otherwise retain the full search. No mutation invalidation or
+    /// additional object storage is needed. The checked addition also handles
+    /// the highest Array index on wasm32 without narrowing or wrapping.
+    pub(super) fn object_property_slot(object: &Object, name: &Key) -> Option<usize> {
+        if matches!(object.kind, ObjectKind::Array(_))
+            && let Some(slot) = property_index(name)
+                .and_then(|index| usize::try_from(index).ok())
+                .and_then(|index| index.checked_add(1))
+            && object
+                .properties
+                .get(slot)
+                .is_some_and(|property| property.key == name)
+        {
+            return Some(slot);
+        }
+        object
+            .properties
+            .iter()
+            .position(|property| property.key == name)
+    }
+
     // The prototype walker already holds the object. Reuse that borrow rather
     // than resolving its heap identity again for every ordinary property read.
     pub(super) fn object_own_descriptor(object: &Object, name: &Key) -> Option<Property> {
-        if let Some(property) = object.properties.iter().find(|p| p.key == name) {
-            return Some(property.clone());
+        if let Some(slot) = Self::object_property_slot(object, name) {
+            return Some(object.properties[slot].clone());
         }
         let ObjectKind::Boxed(JsValue::String(text)) = &object.kind else {
             return None;
@@ -82,3 +106,7 @@ impl JsRuntime {
         Ok(keys)
     }
 }
+
+#[cfg(test)]
+#[path = "array_property_tests.rs"]
+mod tests;

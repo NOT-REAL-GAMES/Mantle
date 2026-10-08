@@ -1193,12 +1193,8 @@ impl JsRuntime {
                 "typed-array elements require integer-indexed definition".into(),
             ));
         }
-        if let Some(property) = object
-            .properties
-            .iter_mut()
-            .find(|property| property.key == name)
-        {
-            property.value = value;
+        if let Some(slot) = Self::object_property_slot(object, &name) {
+            object.properties[slot].value = value;
         } else {
             object.properties.push(Property {
                 key: name.clone(),

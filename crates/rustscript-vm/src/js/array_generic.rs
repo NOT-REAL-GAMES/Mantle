@@ -8,6 +8,9 @@ use JsBinaryOp as B;
 use JsConstant as C;
 use JsInstruction as I;
 
+#[path = "array_fill.rs"]
+mod fill;
+
 fn invalid() -> JsError {
     JsError::Verification("invalid generic Array continuation".into())
 }
@@ -146,6 +149,13 @@ impl JsRuntime {
             return Err(invalid().into());
         };
         let result = match operation.as_ref() {
+            // fillChunk: only proved ordinary writes can share a native slice.
+            [102, 105, 108, 108, 67, 104, 117, 110, 107] => {
+                let (JsValue::Number(start), JsValue::Number(end)) = (arg(2), arg(3)) else {
+                    return Err(invalid().into());
+                };
+                JsValue::Number(self.array_fill_chunk(&arg(1), start, end, &arg(4))?)
+            }
             // listValue: no temporary guest Array or public mutable lookup.
             [108, 105, 115, 116, 86, 97, 108, 117, 101] => {
                 let list = arg(1);
@@ -324,8 +334,22 @@ impl JsRuntime {
         relative(c, 11);
         end_index(c, 12, 2);
         let (start, done) = c.loop_if_less(11, 12);
+        private(c, 13, 46, "fillChunk", &[0, 11, 12, 10]);
+        c.binary(14, B::StrictEqual, 13, 11);
+        let advanced = c.unless(14);
+        // An unsafe proof must not rescan the same large property vector on
+        // every slow Set. Continue ordinary observable writes for one chunk.
+        c.constant(15, C::Number(fill::CHUNK as f64));
+        c.binary(15, B::Add, 11, 15);
+        c.native(15, "min", &[15, 12]);
+        let (slow, slow_done) = c.loop_if_less(11, 15);
         c.set(0, 11, 10);
         c.increment(11);
+        c.back(slow);
+        c.patch(slow_done, c.at());
+        c.back(start);
+        c.patch(advanced, c.at());
+        c.mov(11, 13);
         c.back(start);
         c.patch(done, c.at());
         c.ret(0);

@@ -302,6 +302,29 @@ operations, cross-realm behavior and `with` name resolution remain unsupported.
 Large ordinary-array setup and typed-array construction can still exhaust the
 unchanged active-time budget; no bulk-operation speed guarantee is established.
 
+Actual Array own-property lookup first probes a checked dense-slot hint and
+requires exact current key equality; a miss performs the complete prior search.
+It does not infer absence or bypass descriptors, and adds no per-object cache.
+`fill` keeps captured length and ordered argument coercions. A private native
+operation writes at most 1,024 indices only after proving current Array length,
+writable own data and, for holes, extensibility plus safe closest prototype
+descriptors. Proofs inspect at most 32,768 properties and never survive a call.
+Uncertain/exotic/accessor cases use ordinary strict Set for the next bounded
+range, preserving callbacks and partial failures. Scan, payload and checked
+capacity costs remain admitted before mutation. This bounded operation does not
+establish universal four-millisecond preemption or increase production limits.
+
+A native Array iterator step handles one actual Array element after rechecking
+current length, key and data descriptor. Holes, accessors, generic and typed
+receivers retain the yielding helper. Internal consumer fusion requires the
+captured `next` to be the exact builtin; custom and bound methods still execute.
+Fresh result objects/entry pairs, live mutation, completion, reentry, cancellation
+and memory admission remain observable. Three local iterator probes explicitly
+retain known Node discrepancies against edition-16 generator rules; a fourth
+qualifies only Node18's shrinking-start fill bug. Every Mantle assertion still
+requires the pinned positive result. See STATUS.md for measurements and the
+remaining ten-constructor fuel failure; these changes add no new ES2025 API.
+
 `map`, `filter`, `slice`, `splice` and `concat` use resumable `ArraySpeciesCreate`.
 They read the receiver's constructor and `Symbol.species` in specification order,
 construct admitted guest/custom results with the prescribed length argument, and
