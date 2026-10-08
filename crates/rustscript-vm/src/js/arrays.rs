@@ -45,9 +45,21 @@ impl JsRuntime {
     pub(super) fn array_apply_length(
         &mut self,
         id: u64,
-        mut property: Property,
+        property: Property,
         throw: bool,
     ) -> Result<(), Fault> {
+        let applied = self.array_apply_length_result(id, property)?;
+        if !applied && throw {
+            return Err(JsException::type_error("array element is not configurable").into());
+        }
+        Ok(())
+    }
+
+    fn array_apply_length_result(
+        &mut self,
+        id: u64,
+        mut property: Property,
+    ) -> Result<bool, Fault> {
         let JsValue::Number(number) = property.value else {
             return Err(JsError::Internal("array length is not normalized".into()).into());
         };
@@ -87,10 +99,36 @@ impl JsRuntime {
             .find(|p| p.key == LENGTH)
             .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))? =
             property;
-        if blocked.is_some() && throw {
-            return Err(JsException::type_error("array element is not configurable").into());
+        Ok(blocked.is_none())
+    }
+
+    /// Receiver [[DefineOwnProperty]] after both observable ArraySetLength
+    /// numeric conversions. A conversion can mutate length or its writability,
+    /// so consult the current descriptor only at this final stage.
+    pub(super) fn array_set_normalized_length(
+        &mut self,
+        id: u64,
+        length: u32,
+    ) -> Result<bool, Fault> {
+        let object = self.get_object(id)?;
+        let ObjectKind::Array(old_length) = object.kind else {
+            return Err(
+                JsError::Verification("array length receiver is not an array".into()).into(),
+            );
+        };
+        self.charge(object.properties.len() as u64 + 1)?;
+        let mut property = self
+            .get_object(id)?
+            .properties
+            .iter()
+            .find(|property| property.key == LENGTH)
+            .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
+            .clone();
+        if !property.writable && length != old_length {
+            return Ok(false);
         }
-        Ok(())
+        property.value = JsValue::Number(f64::from(length));
+        self.array_apply_length_result(id, property)
     }
 
     pub(super) fn array_assign_length(

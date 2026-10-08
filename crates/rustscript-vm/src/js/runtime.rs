@@ -54,6 +54,10 @@ mod number_builtins;
 mod object_builtins;
 #[path = "object_spread.rs"]
 mod object_spread;
+#[path = "reflect_construct.rs"]
+mod reflect_construct;
+#[path = "reflect_properties.rs"]
+mod reflect_properties;
 #[path = "regexp_compile.rs"]
 mod regexp_compile;
 #[path = "regexp_properties.rs"]
@@ -510,6 +514,8 @@ pub struct JsRuntime {
     buffer_constructor: u64,
     view_constructor: u64,
     binary_intrinsic: u64,
+    reflect_construct_intrinsic: u64,
+    reflect_property_intrinsic: u64,
     error_prototypes: BTreeMap<String, u64>,
     restricted_thrower: Option<u64>,
     frames: Vec<Frame>,
@@ -587,6 +593,8 @@ impl JsRuntime {
             buffer_constructor: 0,
             view_constructor: 0,
             binary_intrinsic: 0,
+            reflect_construct_intrinsic: 0,
+            reflect_property_intrinsic: 0,
             error_prototypes: BTreeMap::new(),
             restricted_thrower: None,
             frames: Vec::new(),
@@ -1984,15 +1992,7 @@ impl JsRuntime {
             JsInstruction::ForwardSuper { dst } => {
                 // The default derived constructor forwards the original List,
                 // independent of any guest Arguments/Array iterator property.
-                let args = self
-                    .frames
-                    .last_mut()
-                    .expect("frame")
-                    .incoming_arguments
-                    .take()
-                    .ok_or_else(|| {
-                        JsError::Verification("default constructor argument List missing".into())
-                    })?;
+                let args = self.take_forward_arguments()?;
                 let constructor = self.super_constructor()?;
                 self.super_call(dst, constructor, args, host)?;
             }
@@ -2866,6 +2866,32 @@ impl JsRuntime {
                 if construct && !builtin_metadata::is_constructor(&name) {
                     return Err(JsException::type_error("builtin is not a constructor").into());
                 }
+                if (construct
+                    && matches!(
+                        name.as_str(),
+                        "Object" | "Number" | "String" | "Boolean" | "Date"
+                    ))
+                    || matches!(
+                        name.as_str(),
+                        "RegExp"
+                            | "Error"
+                            | "TypeError"
+                            | "ReferenceError"
+                            | "SyntaxError"
+                            | "RangeError"
+                            | "URIError"
+                            | "EvalError"
+                    )
+                {
+                    return self.call_reflected_builtin_constructor(
+                        &name,
+                        JsValue::Object(id),
+                        new_target,
+                        args,
+                        destination,
+                        host,
+                    );
+                }
                 if name == "Array"
                     && let Some(target) = new_target.as_ref()
                     && *target != JsValue::Object(self.array_constructor)
@@ -3685,6 +3711,8 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.buffer_constructor))?;
         self.charge_bytes(std::mem::size_of_val(&self.view_constructor))?;
         self.charge_bytes(std::mem::size_of_val(&self.binary_intrinsic))?;
+        self.charge_bytes(std::mem::size_of_val(&self.reflect_construct_intrinsic))?;
+        self.charge_bytes(std::mem::size_of_val(&self.reflect_property_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.argument_scratch))?;
         self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
         let as_id = |value| {
@@ -4022,6 +4050,15 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         self.guard_symbol_builtin(name, &this, &args, host)?;
+        if matches!(name, "Reflect.get" | "Reflect.set" | "[[Reflect.property]]") {
+            return self.call_reflect_property(name, args, destination, host);
+        }
+        if name == "Reflect.construct" {
+            return self.call_reflect_construct(args, destination, host);
+        }
+        if name == "[[reflectConstruct]]" {
+            return self.call_reflect_construct_intrinsic(args, destination, host);
+        }
         if name.starts_with("[[objectSpread.") {
             return self.call_object_spread_builtin(name, args);
         }
@@ -4306,34 +4343,6 @@ impl JsRuntime {
                     value
                 }
             }
-            "RegExp" => {
-                if let JsValue::Object(id) = arg(0)
-                    && let ObjectKind::RegExp(regex) = &self.get_object(id)?.kind
-                {
-                    if !construct && matches!(arg(1), JsValue::Undefined) {
-                        return Ok(InvocationResult::Value(JsValue::Object(id)));
-                    }
-                    let source = regex.source.clone();
-                    let original_flags = regex.flags();
-                    let flags = if matches!(arg(1), JsValue::Undefined) {
-                        key(&original_flags)
-                    } else {
-                        self.coerce_string_key(&arg(1))?
-                    };
-                    return Ok(InvocationResult::Value(self.new_regex(source, flags)?));
-                }
-                let source = if matches!(arg(0), JsValue::Undefined) {
-                    Vec::new()
-                } else {
-                    self.coerce_string_key(&arg(0))?
-                };
-                let flags = if matches!(arg(1), JsValue::Undefined) {
-                    Vec::new()
-                } else {
-                    self.coerce_string_key(&arg(1))?
-                };
-                self.new_regex(source, flags)?
-            }
             "RegExp.prototype.exec" | "RegExp.prototype.test" => {
                 let text = self.coerce_units(&arg(0))?;
                 let matched = self.regex_exec(&this, &text)?;
@@ -4367,42 +4376,10 @@ impl JsRuntime {
                 }
             }
             "Date" => {
-                if !construct {
-                    return Err(JsException::type_error(
-                        "Date() string formatting is not implemented",
-                    )
-                    .into());
-                }
-                let millis = if args.is_empty() {
-                    now_millis()
-                } else if args.len() == 1 {
-                    match arg(0) {
-                        JsValue::String(text) => {
-                            self.charge_category(text.len() as u64, ChargeKind::String)?;
-                            super::date::parse(&String::from_utf16_lossy(&text))?
-                        }
-                        value => {
-                            // ES2025 21.4.2.1, 4.b: a Date input supplies its
-                            // internal timestamp without consulting conversion
-                            // hooks, even if its prototype has been replaced.
-                            if let JsValue::Object(id) = &value
-                                && let ObjectKind::Date(millis) = self.get_object(*id)?.kind
-                            {
-                                super::date::clip(millis)
-                            } else {
-                                super::date::clip(self.number_value(&value)?)
-                            }
-                        }
-                    }
-                } else {
-                    let parts = args
-                        .iter()
-                        .take(7)
-                        .map(|value| self.number_value(value))
-                        .collect::<Result<Vec<_>, _>>()?;
-                    super::date::construct(&parts, true)?
-                };
-                self.object(ObjectKind::Date(millis), Some(self.date_prototype))?
+                // Construction is handled by the resumable newTarget path.
+                return Err(
+                    JsException::type_error("Date() string formatting is not implemented").into(),
+                );
             }
             "Date.now" => JsValue::Number(now_millis()),
             "Date.UTC" => {
@@ -4453,17 +4430,6 @@ impl JsRuntime {
                 };
                 let field = method.strip_prefix("Date.prototype.").expect("Date method");
                 JsValue::Number(super::date::get(value, field)?)
-            }
-            "Error" | "TypeError" | "ReferenceError" | "SyntaxError" | "RangeError"
-            | "URIError" | "EvalError" => {
-                let message = if matches!(arg(0), JsValue::Undefined) {
-                    String::new()
-                } else {
-                    let text = self.coerce_units(&arg(0))?;
-                    self.charge_category(text.len() as u64, ChargeKind::String)?;
-                    String::from_utf16_lossy(&text)
-                };
-                self.error_object(name, &message)?
             }
             "isNaN" => JsValue::Boolean(self.number_value(&arg(0))?.is_nan()),
             "isFinite" => JsValue::Boolean(self.number_value(&arg(0))?.is_finite()),
@@ -5694,6 +5660,12 @@ impl JsRuntime {
         if self.binary_intrinsic != 0 {
             pending.push(self.binary_intrinsic);
         }
+        if self.reflect_construct_intrinsic != 0 {
+            pending.push(self.reflect_construct_intrinsic);
+        }
+        if self.reflect_property_intrinsic != 0 {
+            pending.push(self.reflect_property_intrinsic);
+        }
         pending.extend(
             self.number_parse_intrinsics
                 .iter()
@@ -5726,6 +5698,8 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.buffer_constructor)
             + std::mem::size_of_val(&self.view_constructor)
             + std::mem::size_of_val(&self.binary_intrinsic)
+            + std::mem::size_of_val(&self.reflect_construct_intrinsic)
+            + std::mem::size_of_val(&self.reflect_property_intrinsic)
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();

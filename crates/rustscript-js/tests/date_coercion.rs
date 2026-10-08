@@ -78,26 +78,24 @@ fn date_constructor_copies_nan_and_branded_values_after_prototype_changes() {
 }
 
 #[test]
-fn date_constructor_preserves_conversion_admission_for_objects_without_date_slots() {
+fn date_constructor_converts_ordinary_objects_without_confusing_inherited_date_slots() {
     let vm = check(
         r#"
-    var result=(new Date(Object(42))).getTime()===42,called=0,rejected=0;
+    var called=0,hints='';
     var inherited=Object.create(new Date(123));
+    Object.defineProperty(inherited,Symbol.toPrimitive,{value:function(hint){called++;hints+=hint;return 789;}});
     var custom={valueOf:function(){called++;return 456;}};
     var tagged={};tagged[Symbol.toStringTag]='Date';
     var taggedCopy=new Date(tagged);
-    result=result && taggedCopy.getTime()!==taggedCopy.getTime();
-    var inputs=[inherited,custom];
-    for(var i=0;i<inputs.length;i++){
-        try{new Date(inputs[i]);}
-        catch(e){if(e.name==='UnsupportedError')rejected++;}
-    }
-    result=result && rejected===2 && called===0;
+    var result=(new Date(Object(42))).getTime()===42 &&
+        (new Date(inherited)).getTime()===789 &&
+        (new Date(custom)).getTime()===456 &&
+        taggedCopy.getTime()!==taggedCopy.getTime() && called===2 && hints==='default';
     "#,
     );
-    // These ordinary objects still require the existing unsupported synchronous
-    // conversion path; inheriting a Date or its display tag is not a Date slot.
-    assert_eq!(vm.unsupported_operations(), 2);
+    // Own conversion hooks run even when a Date instance supplies the prototype.
+    // A display tag alone does not supply [[DateValue]].
+    assert_eq!(vm.unsupported_operations(), 0);
 }
 
 #[test]

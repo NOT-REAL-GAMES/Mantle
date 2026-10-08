@@ -226,6 +226,32 @@ impl JsRuntime {
         new_target: Option<JsValue>,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
+        if let Some(target) = new_target.as_ref()
+            && matches!(
+                self.get_object(id)?.kind,
+                ObjectKind::Function {
+                    constructible: true,
+                    class_derived: None | Some(false),
+                    ..
+                }
+            )
+        {
+            return self.prepare_guest_constructor(id, args, target.clone(), destination, host);
+        }
+        self.invoke_guest_prepared(id, this, args, destination, new_target, None, host)
+    }
+
+    #[allow(clippy::too_many_arguments)] // Constructor continuation preserves the original invocation fields.
+    pub(super) fn invoke_guest_prepared(
+        &mut self,
+        id: u64,
+        this: JsValue,
+        args: Vec<JsValue>,
+        destination: Option<u16>,
+        new_target: Option<JsValue>,
+        prepared_this: Option<JsValue>,
+        _host: &mut impl JsHost,
+    ) -> Result<InvocationResult, Fault> {
         let ObjectKind::Function {
             program,
             function,
@@ -256,17 +282,15 @@ impl JsRuntime {
             this
         };
         let (this, constructed) = if construct && class_derived != Some(true) {
-            let prototype = self.get(
-                new_target.as_ref().expect("new target"),
-                &pkey("prototype"),
-                host,
-            )?;
-            let prototype = if let JsValue::Object(id) = prototype {
-                id
-            } else {
-                self.object_prototype
-            };
-            let object = self.object(ObjectKind::Ordinary, Some(prototype))?;
+            let object = prepared_this.ok_or_else(|| {
+                JsError::Verification("base constructor requires prepared this".into())
+            })?;
+            if !is_object(&object) {
+                return Err(JsError::Verification(
+                    "prepared constructor this is not an object".into(),
+                )
+                .into());
+            }
             (object.clone(), Some(object))
         } else if class_derived == Some(true) {
             (JsValue::Undefined, None)
@@ -341,14 +365,9 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
         let name = self.coerce_property_key(&name)?;
-        if let Some(getter) = self.accessor(&base, &name, true)? {
-            if let InvocationResult::Value(value) =
-                self.invoke(getter, receiver, Vec::new(), Some(destination), false, host)?
-            {
-                self.put(destination, value)?;
-            }
-        } else {
-            let value = self.get(&base, &name, host)?;
+        if let InvocationResult::Value(value) =
+            self.receiver_get_property(base, receiver, name, Some(destination), host)?
+        {
             self.put(destination, value)?;
         }
         Ok(())
@@ -362,100 +381,7 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
         let name = self.coerce_property_key(&name)?;
-        let JsValue::Object(base) = base else {
-            return Err(JsException::type_error("super prototype is null").into());
-        };
-        if let Some((_, index)) = self.typed_numeric(&JsValue::Object(base), &name)?
-            && receiver == JsValue::Object(base)
-        {
-            self.typed_set_call(base, index, value, None, host)?;
-            return Ok(());
-        }
-        if self.typed_set_ignored(base, &name)? {
-            return Ok(());
-        }
-        if let Some(property) = self.descriptor(base, &name)? {
-            if property.accessor {
-                let Some(setter) = property.setter else {
-                    return Err(JsException::type_error("super property has no setter").into());
-                };
-                self.invoke(setter, receiver, vec![value], None, false, host)?;
-                return Ok(());
-            }
-            if !property.writable {
-                return Err(JsException::type_error("super property is not writable").into());
-            }
-        }
-        match receiver {
-            JsValue::Object(id) => {
-                if let Some(result) =
-                    self.typed_create_data(JsValue::Object(id), &name, value.clone(), None, host)?
-                {
-                    let _ = result;
-                    return Ok(());
-                }
-                if let Some(property) = self
-                    .get_object(id)?
-                    .properties
-                    .iter()
-                    .find(|p| p.key == name)
-                    && (property.accessor || !property.writable)
-                {
-                    return Err(JsException::type_error(
-                        "super receiver property is not writable data",
-                    )
-                    .into());
-                }
-                let object = self.get_object(id)?;
-                let array_length =
-                    matches!(object.kind, ObjectKind::Array(_)) && name == key("length");
-                if !object.extensible
-                    && !array_length
-                    && !object.properties.iter().any(|p| p.key == name)
-                {
-                    return Err(JsException::type_error("super receiver is not extensible").into());
-                }
-                self.super_define_data(id, name, value)?;
-            }
-            JsValue::HostObject(id) => {
-                let result = host.set_key(id, &name, value);
-                self.finish_host(host, result)?;
-            }
-            _ => return Err(JsException::type_error("super receiver is not an object").into()),
-        }
-        Ok(())
-    }
-    /// OrdinarySetWithOwnDescriptor writes through the receiver's own property
-    /// semantics, without consulting the receiver's unrelated prototype chain.
-    fn super_define_data(&mut self, id: u64, name: Key, value: JsValue) -> Result<(), Fault> {
-        let object = self.get_object(id)?;
-        if let ObjectKind::Boxed(JsValue::String(text)) = &object.kind
-            && (name == key("length")
-                || property_index(&name).is_some_and(|index| (index as usize) < text.len()))
-        {
-            return Err(JsException::type_error("string receiver property is read-only").into());
-        }
-        if matches!(object.kind, ObjectKind::Array(_)) && name == key("length") {
-            return self.array_assign_length(id, &value, true);
-        }
-        self.array_index_writable(id, &name, true)?;
-        let object = self.get_object(id)?;
-        let mapping = if let ObjectKind::Arguments {
-            environment,
-            mapped,
-        } = &object.kind
-        {
-            property_index(&name)
-                .and_then(|index| mapped.get(&index))
-                .map(|binding| (*environment, binding.clone()))
-        } else {
-            None
-        };
-        if let Some((environment, binding)) = mapping {
-            self.set_name(environment, binding, value.clone())?;
-        }
-        self.own_set(id, name, value)?;
-        Ok(())
+        self.strict_receiver_set(base, receiver, name, value, host)
     }
     pub(super) fn bind_super_this(
         &mut self,
@@ -520,22 +446,16 @@ impl JsRuntime {
                     ..
                 } => return Ok(()),
                 ObjectKind::Bound { target, .. } => candidate = target.clone(),
-                // Function and Array preserve newTarget and return their exotic
-                // result through the normal super continuation. Symbol's
-                // [[Construct]] always throws, as required by its intrinsic.
-                ObjectKind::Builtin(name)
-                    if matches!(
-                        name.as_str(),
-                        "Function" | "Symbol" | "Array" | "ArrayBuffer" | "DataView" | "TypedArray"
-                    ) || typed_arrays::Element::from_name(name).is_some() =>
-                {
+                // Intrinsic construction preserves newTarget through the same
+                // continuation used by Reflect.construct. Symbol and abstract
+                // TypedArray have [[Construct]] methods that always throw.
+                ObjectKind::Builtin(name) if builtin_metadata::is_constructor(name) => {
                     return Ok(());
                 }
                 ObjectKind::Builtin(_) => {
-                    return Err(JsException::type_error(
-                        "subclassing intrinsic constructors is not implemented",
-                    )
-                    .into());
+                    return Err(
+                        JsException::type_error("class superclass is not a constructor").into(),
+                    );
                 }
                 _ => {
                     return Err(

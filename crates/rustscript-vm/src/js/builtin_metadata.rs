@@ -292,6 +292,8 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Object.setPrototypeOf"
         | "Object.defineProperties"
         | "Object.getOwnPropertyDescriptor"
+        | "Reflect.get"
+        | "Reflect.construct"
         | "JSON.parse"
         | "Array.prototype.slice"
         | "Array.prototype.splice"
@@ -310,6 +312,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Date.prototype.setSeconds"
         | "Date.prototype.setUTCSeconds" => 2,
         "Object.defineProperty"
+        | "Reflect.set"
         | "JSON.stringify"
         | "Date.prototype.setFullYear"
         | "Date.prototype.setUTCFullYear"

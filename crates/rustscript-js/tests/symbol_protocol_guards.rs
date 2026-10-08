@@ -111,16 +111,16 @@ fn array_species_construction_only_applies_to_actual_array_results() {
 }
 
 #[test]
-fn custom_regexp_classification_is_not_silently_ignored() {
+fn regexp_constructor_honors_classification_while_missing_string_protocols_stay_explicit() {
     let vm = run(r#"
         var pattern=/a/,result=true,n=0;pattern[Symbol.match]=false;
-        try{RegExp(pattern);}catch(e){if(e.name==='UnsupportedError')n++;}
+        var copy=RegExp(pattern);
         try{'a'.startsWith(pattern);}catch(e){if(e.name==='UnsupportedError')n++;}
         try{'a'.replaceAll(pattern,'b');}catch(e){if(e.name==='UnsupportedError')n++;}
-        result=n===3;
+        result=copy!==pattern && copy.source==='a' && copy.flags==='' && copy.test('a') && n===2;
     "#);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
-    assert_eq!(vm.unsupported_operations(), 3);
+    assert_eq!(vm.unsupported_operations(), 2);
 }
 
 #[test]

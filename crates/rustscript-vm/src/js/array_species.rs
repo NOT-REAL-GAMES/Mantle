@@ -139,6 +139,17 @@ impl JsRuntime {
                 self.array_from_define(arg(1), name, arg(3))?;
                 JsValue::Undefined
             }
+            "constructList" => {
+                let values = self.consume_constructor_list(&arg(1))?;
+                return self.invoke(
+                    JsValue::Object(self.array_constructor),
+                    JsValue::Undefined,
+                    values,
+                    destination,
+                    false,
+                    host,
+                );
+            }
             "prototype" => {
                 let JsValue::Object(id) = arg(1) else {
                     return Err(JsError::Verification(
@@ -341,23 +352,16 @@ impl JsRuntime {
     ) -> Result<InvocationResult, Fault> {
         let helper = self.array_constructor_helper()?;
         let intrinsic = self.array_species_intrinsic()?;
-        let list = self.arguments_new()?;
-        for value in args {
-            self.arguments_append(&list, value)?;
-        }
-        self.invoke(
+        let list = self.arguments_adopt(args)?;
+        let result = self.invoke(
             helper,
             JsValue::Undefined,
-            vec![
-                new_target,
-                list,
-                intrinsic,
-                JsValue::Object(self.array_constructor),
-            ],
+            vec![new_target, list.clone(), intrinsic],
             destination,
             false,
             host,
-        )
+        );
+        self.claim_constructor_list(result, list)
     }
     fn array_constructor_helper(&mut self) -> Result<JsValue, JsError> {
         let name = "[[ArrayConstructWithNewTarget]]";
@@ -368,37 +372,22 @@ impl JsRuntime {
         c.name(0, "target");
         c.name(1, "list");
         c.name(2, "intrinsic");
-        c.name(5, "array");
         c.constant(3, C::Undefined);
         c.constant(6, C::String(key("prototype").into()));
-        let cleanup = c.emit(I::PushFinally { target: 0 });
         c.emit(I::GetProperty {
             dst: 7,
             object: 0,
             key: 6,
         });
-        c.emit(I::PopFinally);
-        // CallArguments consumes the private List, so only the earlier Get
-        // needs explicit cleanup. Fatal termination drops all helper roots.
-        c.emit(I::CallArguments {
-            dst: 9,
-            callee: 5,
-            this: 3,
-            list: 1,
-        });
+        // The frame owns the adopted List while the prototype getter runs.
+        // Transfer reserves its exact receipt before disarming that owner;
+        // return/throw/fatal/cancel all release the actual backing allocation.
+        c.native(9, "constructList", &[1]);
         c.native(9, "prototype", &[9, 7]);
         c.ret(9);
-        c.patch(cleanup, c.at());
-        c.emit(I::ArgumentsDrop { list: 1 });
-        c.emit(I::EndFinally);
         self.save_helper(
             name.into(),
-            vec![
-                "target".into(),
-                "list".into(),
-                "intrinsic".into(),
-                "array".into(),
-            ],
+            vec!["target".into(), "list".into(), "intrinsic".into()],
             c.0,
             11,
         )
@@ -408,3 +397,7 @@ impl JsRuntime {
 #[cfg(test)]
 #[path = "array_species_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "array_constructor_ownership_tests.rs"]
+mod constructor_ownership_tests;

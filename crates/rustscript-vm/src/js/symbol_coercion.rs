@@ -279,6 +279,9 @@ impl JsRuntime {
             unreachable!()
         };
         self.method(id, "ownKeys", "Reflect.ownKeys")?;
+        self.method(id, "get", "Reflect.get")?;
+        self.method(id, "set", "Reflect.set")?;
+        self.method(id, "construct", "Reflect.construct")?;
         self.own_set(
             id,
             Key::Symbol(JsWellKnownSymbol::ToStringTag.symbol()),

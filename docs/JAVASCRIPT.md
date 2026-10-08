@@ -181,9 +181,10 @@ static methods/accessors, computed names, inheritance, lexical `super`, and
 `new.target`. Derived constructors keep their initialization state in traced VM
 contexts, including arrows retained across yields and garbage collection. Fields,
 private members and static blocks remain explicit unsupported cases. Function,
-Array, ArrayBuffer, DataView and Number typed-array subclassing is supported;
-Symbol is also a valid superclass, although `new Symbol` and a `super()` call to
-Symbol throw. Remaining intrinsic/native subclassing is unsupported.
+Array, ArrayBuffer, DataView, Number typed arrays, Object, primitive wrappers,
+Date, RegExp and native Error constructor subclassing is supported. Symbol and
+abstract TypedArray are valid superclasses, although their construction throws.
+Remaining intrinsic and native-function subclassing is unsupported.
 Accessor-based superclass prototypes are explicitly rejected
 until class creation can suspend for that getter. Method parameters retain the
 existing destructuring/rest/default-parameter limits. Class name inference covers
@@ -284,8 +285,11 @@ bindings cannot replace internal constructors or well-known keys.
 coercion and falling back to the Array brand only when the hook is undefined.
 Live length and indexed reads preserve holes, abrupt exits and safe-integer limits.
 Array subclasses preserve `newTarget` and read its prototype before argument
-validation. ArrayBuffer, DataView and Number typed arrays also preserve
-`newTarget`; intrinsic superclasses beyond those listed above, Proxy and cross-realm object transfer
+validation. ArrayBuffer, DataView, Number typed arrays, Object, primitive wrappers,
+Date, RegExp and native Error constructors also preserve `newTarget`, including
+default derived constructors. Symbol and abstract TypedArray can be superclasses,
+but their actual construction throws as specified. Proxy, native-function
+superclasses, custom superclass prototype accessors and cross-realm object transfer
 remain explicit limitations. Ordinary guest functions have readonly,
 configurable name/length properties and writable, nonconfigurable prototypes.
 
@@ -327,7 +331,26 @@ evidence instead of silently using an ordinary fallback. Some older synchronous
 builtins likewise explicitly reject guest coercion hooks they cannot yet suspend
 for. Custom regex execution in `replaceAll` and native-object prototype mutation
 remain outside this subset. Exposing a well-known Symbol does not implement its
-consuming protocol, and `Reflect.ownKeys` does not imply full Reflect support.
+consuming protocol.
+
+`Reflect.get`, `Reflect.set`, `Reflect.construct` and `Reflect.ownKeys` are
+implemented; the remaining Reflect methods are absent. Get and set perform
+yielding property-key conversion and preserve an explicitly supplied receiver,
+including undefined. They consult actual descriptors and exotic array, string,
+mapped-arguments and typed-array properties. Set returns false for denied writes;
+exceptions from guest setters propagate. Array-length shrinking preserves partial
+deletions and the specified rollback on a nonconfigurable element. Super-property
+access shares these receiver rules; a denied super write throws TypeError.
+
+Construction validates target and newTarget before reading the array-like
+argument list, then preserves observable prototype reads and constructor-specific
+conversion order. Temporary argument storage remains frame-owned through yields,
+exceptions and cancellation. Error messages retain UTF-16, and guest options use
+the specified inherited cause presence check. Native options without exact
+HasProperty support produce sticky unsupported evidence after message conversion.
+Native-object descriptor operations and native data receivers likewise require
+capabilities the current bridge does not provide. Date construction is supported;
+Date's ordinary calendar-string call remains unimplemented.
 
 The Object statics also include `is`, `hasOwn`, `fromEntries`, and
 `getOwnPropertyDescriptors`, with their standard names, arities and

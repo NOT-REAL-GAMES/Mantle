@@ -183,22 +183,58 @@ fn distinct_receiver_keeps_original_value_and_invalid_indices_do_not_create_prop
         );
     }
     let super_receiver = vm.ordinary().unwrap();
-    vm.super_set(
-        typed.clone(),
-        super_receiver.clone(),
-        JsValue::string("0"),
-        original.clone(),
-        &mut JsEmptyHost,
-    )
-    .unwrap();
-    vm.super_set(
-        typed,
-        super_receiver.clone(),
-        JsValue::string("1"),
-        original.clone(),
-        &mut JsEmptyHost,
-    )
-    .unwrap();
+    // SuperSet may suspend through the shared receiver-aware setter. Dispatch
+    // the actual instruction in queued jobs and finish it before reading slots.
+    let super_set = vm
+        .save_helper(
+            "test:typedExoticSuperSet".into(),
+            vec![
+                "base".into(),
+                "receiver".into(),
+                "key".into(),
+                "value".into(),
+            ],
+            vec![
+                I::GetName {
+                    dst: 0,
+                    name: "base".into(),
+                },
+                I::GetName {
+                    dst: 1,
+                    name: "receiver".into(),
+                },
+                I::GetName {
+                    dst: 2,
+                    name: "key".into(),
+                },
+                I::GetName {
+                    dst: 3,
+                    name: "value".into(),
+                },
+                I::SuperSet {
+                    base: 0,
+                    receiver: 1,
+                    key: 2,
+                    value: 3,
+                },
+                I::Return { value: 3 },
+            ],
+            4,
+        )
+        .unwrap();
+    for name in ["0", "1"] {
+        run(
+            &mut vm,
+            super_set.clone(),
+            vec![
+                typed.clone(),
+                super_receiver.clone(),
+                JsValue::string(name),
+                original.clone(),
+            ],
+        )
+        .unwrap();
+    }
     assert_eq!(
         vm.own_descriptor(oid(&super_receiver), &pkey("0"))
             .unwrap()

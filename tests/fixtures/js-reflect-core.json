@@ -1,0 +1,1532 @@
+{
+  "format": "mantle-js-reflect-core-v1",
+  "authority": "ECMA-262 edition 16; reference observations retained independently",
+  "cases": [
+    {
+      "group": "metadata",
+      "name": "get metadata and nonconstructibility",
+      "source": "var f=Reflect.get,d=Object.getOwnPropertyDescriptor(Reflect,'get'),threw=false;try{new f({x:1},'x');}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='get' && f.length===2 && d.value===f && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "set metadata and nonconstructibility",
+      "source": "var f=Reflect.set,d=Object.getOwnPropertyDescriptor(Reflect,'set'),threw=false;try{new f({},'x',1);}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='set' && f.length===3 && d.value===f && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "construct metadata and nonconstructibility",
+      "source": "var f=Reflect.construct,d=Object.getOwnPropertyDescriptor(Reflect,'construct'),threw=false;try{new f(function(){},[]);}catch(e){threw=e instanceof TypeError;}var result=typeof f==='function' && f.name==='construct' && f.length===2 && d.value===f && d.writable && !d.enumerable && d.configurable && !Object.hasOwn(f,'prototype') && threw;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "metadata",
+      "name": "Reflect object identity and tag",
+      "source": "var result=Object.getPrototypeOf(Reflect)===Object.prototype && Object.prototype.toString.call(Reflect)==='[object Reflect]' && Reflect.get!==Reflect.set && Reflect.get!==Reflect.construct;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "own and inherited data with missing value",
+      "source": "var p={a:2},o=Object.create(p);o.b=3;var result=Reflect.get(o,'a')===2 && Reflect.get(o,'b')===3 && Reflect.get(o,'missing')===undefined;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "getter uses omitted target receiver",
+      "source": "var o={x:7,get a(){return this.x;}};var result=Reflect.get(o,'a')===7;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "getter uses exact explicit receiver",
+      "source": "var p={get a(){'use strict';return this;}},o=Object.create(p),r={};var result=Reflect.get(o,'a',r)===r && Reflect.get(o,'a',undefined)===undefined && Reflect.get(o,'a',null)===null && Reflect.get(o,'a',3)===3;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "getter exception preserves identity",
+      "source": "var error={},o={get x(){throw error;}},caught;try{Reflect.get(o,'x');}catch(e){caught=e;}var result=caught===error;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "setter-only descriptor reads undefined",
+      "source": "var calls=0,o={set x(v){calls++;}};var result=Reflect.get(o,'x')===undefined && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "unbound builtin ignores call receiver",
+      "source": "var f=Reflect.get;var result=f.call(null,{x:3},'x')===3;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "symbol property and string-hint conversion",
+      "source": "var s=Symbol('key'),o={},hint='';o[s]=9;var k={};k[Symbol.toPrimitive]=function(h){hint=h;return s;};var result=Reflect.get(o,k)===9 && hint==='string';",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "property conversion mutation precedes descriptor lookup",
+      "source": "var o={x:1},k={toString:function(){Object.defineProperty(o,'x',{get:function(){return 4;}});return 'x';}};var result=Reflect.get(o,k)===4;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "property-key conversion exception",
+      "source": "var error={},k={toString:function(){throw error;}},caught;try{Reflect.get({},k);}catch(e){caught=e;}var result=caught===error;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "numeric and undefined keys",
+      "source": "var o={0:7,undefined:8};var result=Reflect.get(o,-0)===7 && Reflect.get(o)===8;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "boxed string virtual own properties",
+      "source": "var s=new String('A\ud83d\ude00');var result=Reflect.get(s,'length')===3 && Reflect.get(s,'0')==='A' && Reflect.get(s,'1').charCodeAt(0)===0xd83d && Reflect.get(s,'2').charCodeAt(0)===0xde00;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "mapped arguments read current environment",
+      "source": "function f(a){a=9;return Reflect.get(arguments,'0')===9;}var result=f(1);",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "array length and holes preserve prototypes",
+      "source": "var a=[1,,3],p=Object.create(Array.prototype);p[1]=8;Object.setPrototypeOf(a,p);var result=Reflect.get(a,'length')===3 && Reflect.get(a,'1')===8;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "typed index ignores explicit receiver slots",
+      "source": "var t=new Uint8Array([4]),r=new Uint8Array([8]);var result=Reflect.get(t,'0',r)===4;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "typed canonical invalid index blocks prototype",
+      "source": "var t=new Uint8Array(1),p=Object.create(Uint8Array.prototype);p[2]=17;p['-0']=18;Object.setPrototypeOf(t,p);var result=Reflect.get(t,'2')===undefined && Reflect.get(t,'-0')===undefined;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "typed length getter checks actual receiver brand",
+      "source": "var p=Object.getPrototypeOf(Uint8Array.prototype),t=new Uint8Array(2),threw=false;try{Reflect.get(p,'length',{});}catch(e){threw=e instanceof TypeError;}var result=Reflect.get(p,'length',t)===2 && threw;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "get rejects undefined before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.get(undefined,k);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "set rejects undefined before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.set(undefined,k,3);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "get rejects null before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.get(null,k);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "set rejects null before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.set(null,k,3);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "get rejects false before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.get(false,k);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "set rejects false before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.set(false,k,3);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "get rejects 1 before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.get(1,k);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "set rejects 1 before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.set(1,k,3);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "get rejects 'abc' before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.get('abc',k);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "set rejects 'abc' before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.set('abc',k,3);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "get",
+      "name": "get rejects Symbol('x') before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.get(Symbol('x'),k);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "set rejects Symbol('x') before key coercion",
+      "source": "var calls=0,k={toString:function(){calls++;return 'x';}},threw=false;try{Reflect.set(Symbol('x'),k,3);}catch(e){threw=e instanceof TypeError;}var result=threw && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "fresh data write returns true with ordinary attributes",
+      "source": "var o={},ok=Reflect.set(o,'x',3),d=Object.getOwnPropertyDescriptor(o,'x');var result=ok===true && d.value===3 && d.writable && d.enumerable && d.configurable;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "different receiver receives own data only",
+      "source": "var t={x:1},r={},ok=Reflect.set(t,'x',7,r);var result=ok===true && r.x===7 && t.x===1 && Object.hasOwn(r,'x');",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "receiver unrelated readonly prototype is ignored",
+      "source": "var p={};Object.defineProperty(p,'x',{value:1,writable:false});var r=Object.create(p),t={x:2};var result=Reflect.set(t,'x',9,r)===true && Object.hasOwn(r,'x') && r.x===9 && p.x===1;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "receiver own writable data attributes stay unchanged",
+      "source": "var r={};Object.defineProperty(r,'x',{value:1,writable:true,enumerable:false,configurable:false});var ok=Reflect.set({x:3},'x',5,r),d=Object.getOwnPropertyDescriptor(r,'x');var result=ok===true && d.value===5 && d.writable && !d.enumerable && !d.configurable;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "readonly target returns false without receiver getter",
+      "source": "var calls=0,t={},r={get x(){calls++;return 2;}};Object.defineProperty(t,'x',{value:1});var result=Reflect.set(t,'x',9,r)===false && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "inherited readonly target prevents receiver creation",
+      "source": "var p={};Object.defineProperty(p,'x',{value:1});var t=Object.create(p),r={};var result=Reflect.set(t,'x',4,r)===false && !Object.hasOwn(r,'x');",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "readonly receiver returns false",
+      "source": "var r={};Object.defineProperty(r,'x',{value:1});var result=Reflect.set({x:0},'x',4,r)===false && r.x===1;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "receiver own accessor is not invoked as a setter",
+      "source": "var calls=0,r={get x(){calls++;return 1;},set x(v){calls++;}};var result=Reflect.set({x:0},'x',4,r)===false && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "getter-only target returns false",
+      "source": "var calls=0,o={get x(){calls++;return 1;}};var result=Reflect.set(o,'x',2)===false && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "nonextensible receiver returns false for new property",
+      "source": "var r=Object.preventExtensions({}),t={x:1};var result=Reflect.set(t,'x',3,r)===false && !Object.hasOwn(r,'x');",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "nonextensible receiver permits existing writable property",
+      "source": "var r=Object.preventExtensions({x:1});var result=Reflect.set({x:0},'x',3,r)===true && r.x===3;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "strict caller observes false without a throw",
+      "source": "'use strict';var o=Object.freeze({x:1});var result=Reflect.set(o,'x',3)===false;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "primitive explicit receiver cannot receive ordinary data",
+      "source": "var t={x:1};var result=Reflect.set(t,'x',2,undefined)===false && Reflect.set(t,'x',2,null)===false && Reflect.set(t,'x',2,3)===false && t.x===1;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "target accessor accepts exact primitive receiver",
+      "source": "var seen=[],t={set x(v){'use strict';seen.push(this,v);return 42;}};var a=Reflect.set(t,'x',3,undefined),b=Reflect.set(t,'x',4,null),c=Reflect.set(t,'x',5,7);var result=a===true && b===true && c===true && seen.length===6 && seen[0]===undefined && seen[1]===3 && seen[2]===null && seen[3]===4 && seen[4]===7 && seen[5]===5;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "setter thrown TypeError propagates unchanged",
+      "source": "var e=new TypeError('guest'),t={set x(v){throw e;}},caught;try{Reflect.set(t,'x',1);}catch(x){caught=x;}var result=caught===e;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "symbol-key writes and coercion order",
+      "source": "var s=Symbol('x'),hint='',t={},k={};k[Symbol.toPrimitive]=function(h){hint=h;return s;};var result=Reflect.set(t,k,7)===true && t[s]===7 && hint==='string';",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "key conversion may replace target descriptor",
+      "source": "var calls=0,t={x:1},k={toString:function(){Object.defineProperty(t,'x',{set:function(v){calls+=v;}});return 'x';}};var result=Reflect.set(t,k,5)===true && calls===5;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "mapped arguments write updates parameter",
+      "source": "function f(a){var ok=Reflect.set(arguments,'0',9);return ok===true && a===9 && arguments[0]===9;}var result=f(1);",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "array index extends receiver length",
+      "source": "var a=[],ok=Reflect.set({},'3',8,a);var result=ok===true && a.length===4 && a[3]===8;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "nonwritable array length rejects extension",
+      "source": "var a=[1];Object.defineProperty(a,'length',{writable:false});var result=Reflect.set({},'1',8,a)===false && a.length===1 && !Object.hasOwn(a,'1');",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "array length assignment converts twice",
+      "source": "var calls=0,v={valueOf:function(){calls++;return 2;}},a=[1,2,3];var result=Reflect.set(a,'length',v)===true && calls===2 && a.length===2 && !Object.hasOwn(a,'2');",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "invalid array length throws RangeError",
+      "source": "var a=[1],threw=false;try{Reflect.set(a,'length',1.5);}catch(e){threw=e instanceof RangeError;}var result=threw && a.length===1;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "array shrink rolls back at nonconfigurable element",
+      "source": "var a=[0,1,2,3];Object.defineProperty(a,'2',{configurable:false});var ok=Reflect.set(a,'length',1);var result=ok===false && a.length===3 && a[2]===2 && !Object.hasOwn(a,'3');",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "readonly array length does not convert supplied value",
+      "source": "var calls=0,a=[1],v={valueOf:function(){calls++;return 0;}};Object.defineProperty(a,'length',{writable:false});var result=Reflect.set(a,'length',v)===false && calls===0 && a.length===1;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "boxed string indices and length are readonly",
+      "source": "var s=new String('abc');var result=Reflect.set(s,'0','z')===false && Reflect.set(s,'length',1)===false && Reflect.set(s,'3','d')===true && s[0]==='a' && s[3]==='d';",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "typed same-receiver numeric write converts once",
+      "source": "var n=0,t=new Uint8Array(1),v={valueOf:function(){n++;return 258;}};var result=Reflect.set(t,'0',v)===true && t[0]===2 && n===1;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "typed valid index different receiver receives unconverted value",
+      "source": "var n=0,t=new Uint8Array(1),r={},v={valueOf:function(){n++;return 7;}};var result=Reflect.set(t,'0',v,r)===true && r[0]===v && n===0 && t[0]===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "typed invalid same-receiver index still converts value",
+      "source": "var n=0,t=new Uint8Array(1),v={valueOf:function(){n++;return 7;}};var result=Reflect.set(t,'3',v)===true && n===1 && !Object.hasOwn(t,'3');",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "typed invalid different receiver ignores without conversion",
+      "source": "var n=0,t=new Uint8Array(1),r={},v={valueOf:function(){n++;return 7;}};var result=Reflect.set(t,'3',v,r)===true && n===0 && !Object.hasOwn(r,'3');",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ],
+      "referencePolicy": "edition16-known-node-disagreement",
+      "referenceReason": "Edition16 10.4.5.5 returns true before conversion for invalid numeric index with distinct receiver; known Node coercion divergence",
+      "knownReferenceObservation": {
+        "type": "boolean",
+        "value": false
+      }
+    },
+    {
+      "group": "set",
+      "name": "ordinary target with typed receiver uses typed define conversion",
+      "source": "var n=0,t={},r=new Uint8Array(1),v={valueOf:function(){n++;return 259;}};var result=Reflect.set(t,'0',v,r)===true && r[0]===3 && n===1;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "set",
+      "name": "ordinary target invalid typed receiver returns false",
+      "source": "var n=0,r=new Uint8Array(1),v={valueOf:function(){n++;return 3;}};var result=Reflect.set({},'3',v,r)===false && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "guest constructor uses arguments and newTarget",
+      "source": "function C(a,b){this.sum=a+b;this.target=new.target;}var o=Reflect.construct(C,[2,3]);var result=o.sum===5 && o.target===C && Object.getPrototypeOf(o)===C.prototype;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "distinct newTarget controls prototype but does not run",
+      "source": "var calls=0;function C(a){this.x=a;this.nt=new.target;}function N(){calls++;}var p={};N.prototype=p;var o=Reflect.construct(C,[7],N);var result=o.x===7 && o.nt===N && Object.getPrototypeOf(o)===p && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "primitive newTarget prototype falls back to Object",
+      "source": "function C(){this.x=1;}function N(){}N.prototype=3;var o=Reflect.construct(C,[],N);var result=o.x===1 && Object.getPrototypeOf(o)===Object.prototype;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "constructor explicit object return overrides allocation",
+      "source": "var r={};function C(){return r;}function N(){}var result=Reflect.construct(C,[],N)===r;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "constructor primitive return keeps created object",
+      "source": "function C(){this.x=1;return 7;}var o=Reflect.construct(C,[]);var result=o.x===1 && Object.getPrototypeOf(o)===C.prototype;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "class and inherited default derived constructor",
+      "source": "class A{constructor(v){this.v=v;this.nt=new.target;}}class B extends A{}function N(){}var o=Reflect.construct(B,[5],N);var result=o.v===5 && o.nt===N && Object.getPrototypeOf(o)===N.prototype;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "bound target unwraps same newTarget",
+      "source": "function C(a,b){this.x=a+b;this.nt=new.target;}var B=C.bind({bad:true},2),o=Reflect.construct(B,[3]);var result=o.x===5 && o.nt===C && Object.getPrototypeOf(o)===C.prototype;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "bound target preserves distinct newTarget",
+      "source": "function C(a,b){this.x=a+b;this.nt=new.target;}function N(){}var B=C.bind(null,2),o=Reflect.construct(B,[4],N);var result=o.x===6 && o.nt===N && Object.getPrototypeOf(o)===N.prototype;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "newTarget prototype getter runs once after argument gets",
+      "source": "var order='';function C(a){order+='C';this.a=a;}var N=(function(){}).bind(null),p={};Object.defineProperty(N,'prototype',{get:function(){order+='P';return p;}});var list={get length(){order+='L';return 1;},get 0(){order+='0';return 9;}};var o=Reflect.construct(C,list,N);var result=order==='L0PC' && o.a===9 && Object.getPrototypeOf(o)===p;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "prototype getter throws after list exhausted",
+      "source": "var error={},order='';function C(){order+='C';}var N=(function(){}).bind(null);Object.defineProperty(N,'prototype',{get:function(){order+='P';throw error;}});var list={get length(){order+='L';return 1;},get 0(){order+='0';return 1;}},caught;try{Reflect.construct(C,list,N);}catch(e){caught=e;}var result=caught===error && order==='L0P';",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "arraylike ignores iterator and preserves holes",
+      "source": "function C(a,b){this.a=a;this.b=b;this.n=arguments.length;}var list={length:2,1:7};list[Symbol.iterator]=function(){throw 1;};var o=Reflect.construct(C,list);var result=o.a===undefined && o.b===7 && o.n===2;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "argument length coerced and floored before indexed gets",
+      "source": "var order='';function C(a){this.a=a;this.n=arguments.length;}var list={length:{valueOf:function(){order+='L';return 1.9;}},get 0(){order+='0';return 8;},get 1(){throw 1;}};var o=Reflect.construct(C,list);var result=order==='L0' && o.a===8 && o.n===1;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "negative argument length becomes zero",
+      "source": "function C(){this.n=arguments.length;}var o=Reflect.construct(C,{length:-3,get 0(){throw 1;}});var result=o.n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "list mutation remains observable by ascending Gets",
+      "source": "var list={length:2,get 0(){this[1]=9;return 3;},1:4};function C(a,b){this.a=a;this.b=b;}var o=Reflect.construct(C,list);var result=o.a===3 && o.b===9;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "throwing argument getter prevents prototype lookup",
+      "source": "var error={},seen=false;function C(){}var N=C.bind(null);Object.defineProperty(N,'prototype',{get:function(){seen=true;return {};}});var list={length:1,get 0(){throw error;}},caught;try{Reflect.construct(C,list,N);}catch(e){caught=e;}var result=caught===error && !seen;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid target undefined rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;try{Reflect.construct(undefined,list);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid explicit newTarget undefined rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;function C(){n++;}try{Reflect.construct(C,list,undefined);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid target null rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;try{Reflect.construct(null,list);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid explicit newTarget null rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;function C(){n++;}try{Reflect.construct(C,list,null);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid target 1 rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;try{Reflect.construct(1,list);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid explicit newTarget 1 rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;function C(){n++;}try{Reflect.construct(C,list,1);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid target 'x' rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;try{Reflect.construct('x',list);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid explicit newTarget 'x' rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;function C(){n++;}try{Reflect.construct(C,list,'x');}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid target ({}) rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;try{Reflect.construct(({}),list);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid explicit newTarget ({}) rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;function C(){n++;}try{Reflect.construct(C,list,({}));}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid target (()=>1) rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;try{Reflect.construct((()=>1),list);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid explicit newTarget (()=>1) rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;function C(){n++;}try{Reflect.construct(C,list,(()=>1));}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid target Math.max rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;try{Reflect.construct(Math.max,list);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "invalid explicit newTarget Math.max rejected before list",
+      "source": "var n=0,list={get length(){n++;return 0;}},threw=false;function C(){n++;}try{Reflect.construct(C,list,Math.max);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "non-object argument list undefined rejected",
+      "source": "var n=0;function C(){n++;}var threw=false;try{Reflect.construct(C,undefined);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "non-object argument list null rejected",
+      "source": "var n=0;function C(){n++;}var threw=false;try{Reflect.construct(C,null);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "non-object argument list false rejected",
+      "source": "var n=0;function C(){n++;}var threw=false;try{Reflect.construct(C,false);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "non-object argument list 1 rejected",
+      "source": "var n=0;function C(){n++;}var threw=false;try{Reflect.construct(C,1);}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "non-object argument list 'abc' rejected",
+      "source": "var n=0;function C(){n++;}var threw=false;try{Reflect.construct(C,'abc');}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "non-object argument list Symbol('x') rejected",
+      "source": "var n=0;function C(){n++;}var threw=false;try{Reflect.construct(C,Symbol('x'));}catch(e){threw=e instanceof TypeError;}var result=threw && n===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "Symbol is a throwing constructor usable as newTarget",
+      "source": "var threw=false;try{Reflect.construct(Symbol,[]);}catch(e){threw=e instanceof TypeError;}var o=Reflect.construct(Object,[],Symbol);var result=threw && Object.getPrototypeOf(o)===Symbol.prototype;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "construct",
+      "name": "abstract TypedArray is a throwing constructor",
+      "source": "var T=Object.getPrototypeOf(Uint8Array),threw=false;try{Reflect.construct(T,[]);}catch(e){threw=e instanceof TypeError;}var o=Reflect.construct(Object,[],T);var result=threw && Object.getPrototypeOf(o)===T.prototype;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Number retains distinct newTarget prototype and internal value",
+      "source": "function N(){}var p={};N.prototype=p;var o=Reflect.construct(Number,[42],N);var result=Object.getPrototypeOf(o)===p && Number.prototype.valueOf.call(o)===42;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Number primitive prototype uses intrinsic fallback",
+      "source": "function N(){}N.prototype=null;var o=Reflect.construct(Number,[42],N);var result=Object.getPrototypeOf(o)===Number.prototype && Number.prototype.valueOf.call(o)===42;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "String retains distinct newTarget prototype and internal value",
+      "source": "function N(){}var p={};N.prototype=p;var o=Reflect.construct(String,[42],N);var result=Object.getPrototypeOf(o)===p && String.prototype.valueOf.call(o)==='42';",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "String primitive prototype uses intrinsic fallback",
+      "source": "function N(){}N.prototype=null;var o=Reflect.construct(String,[42],N);var result=Object.getPrototypeOf(o)===String.prototype && String.prototype.valueOf.call(o)==='42';",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Boolean retains distinct newTarget prototype and internal value",
+      "source": "function N(){}var p={};N.prototype=p;var o=Reflect.construct(Boolean,[42],N);var result=Object.getPrototypeOf(o)===p && Boolean.prototype.valueOf.call(o)===true;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Boolean primitive prototype uses intrinsic fallback",
+      "source": "function N(){}N.prototype=null;var o=Reflect.construct(Boolean,[42],N);var result=Object.getPrototypeOf(o)===Boolean.prototype && Boolean.prototype.valueOf.call(o)===true;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Date retains distinct newTarget prototype and internal value",
+      "source": "function N(){}var p={};N.prototype=p;var o=Reflect.construct(Date,[42],N);var result=Object.getPrototypeOf(o)===p && Date.prototype.getTime.call(o)===42;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Date primitive prototype uses intrinsic fallback",
+      "source": "function N(){}N.prototype=null;var o=Reflect.construct(Date,[42],N);var result=Object.getPrototypeOf(o)===Date.prototype && Date.prototype.getTime.call(o)===42;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Object distinct newTarget ignores supplied object",
+      "source": "function N(){}var supplied={x:1},o=Reflect.construct(Object,[supplied],N);var result=o!==supplied && !Object.hasOwn(o,'x') && Object.getPrototypeOf(o)===N.prototype;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Object same target preserves supplied object",
+      "source": "var supplied={x:1};var result=Reflect.construct(Object,[supplied])===supplied && Reflect.construct(Object,[7]).valueOf()===7;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Array retains distinct prototype and exotic length",
+      "source": "function N(){}var o=Reflect.construct(Array,[1,2],N);var result=Object.getPrototypeOf(o)===N.prototype && Array.isArray(o) && o.length===2 && o[1]===2;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "ArrayBuffer and DataView retain distinct newTarget",
+      "source": "function N(){}var b=Reflect.construct(ArrayBuffer,[8],N),d=Reflect.construct(DataView,[b],N);var result=Object.getPrototypeOf(b)===N.prototype && Object.getPrototypeOf(d)===N.prototype && Object.getOwnPropertyDescriptor(ArrayBuffer.prototype,'byteLength').get.call(b)===8 && Object.getOwnPropertyDescriptor(DataView.prototype,'byteLength').get.call(d)===8;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "all available Number typed arrays preserve internal brand",
+      "source": "var cs=[Int8Array,Uint8Array,Uint8ClampedArray,Int16Array,Uint16Array,Int32Array,Uint32Array,Float32Array,Float64Array],ok=true;function N(){}for(var i=0;i<cs.length;i++){var o=Reflect.construct(cs[i],[[3,4]],N);ok=ok && Object.getPrototypeOf(o)===N.prototype && o[0]===3 && o[1]===4 && ArrayBuffer.isView(o);}var result=ok;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Error message cause and custom prototype",
+      "source": "function N(){}var cause={},o=Reflect.construct(Error,['hello',{cause:cause}],N),m=Object.getOwnPropertyDescriptor(o,'message'),c=Object.getOwnPropertyDescriptor(o,'cause');var result=Object.getPrototypeOf(o)===N.prototype && m.value==='hello' && m.writable && !m.enumerable && m.configurable && c.value===cause && c.writable && !c.enumerable && c.configurable;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "TypeError message cause and custom prototype",
+      "source": "function N(){}var cause={},o=Reflect.construct(TypeError,['hello',{cause:cause}],N),m=Object.getOwnPropertyDescriptor(o,'message'),c=Object.getOwnPropertyDescriptor(o,'cause');var result=Object.getPrototypeOf(o)===N.prototype && m.value==='hello' && m.writable && !m.enumerable && m.configurable && c.value===cause && c.writable && !c.enumerable && c.configurable;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "RangeError message cause and custom prototype",
+      "source": "function N(){}var cause={},o=Reflect.construct(RangeError,['hello',{cause:cause}],N),m=Object.getOwnPropertyDescriptor(o,'message'),c=Object.getOwnPropertyDescriptor(o,'cause');var result=Object.getPrototypeOf(o)===N.prototype && m.value==='hello' && m.writable && !m.enumerable && m.configurable && c.value===cause && c.writable && !c.enumerable && c.configurable;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "ReferenceError message cause and custom prototype",
+      "source": "function N(){}var cause={},o=Reflect.construct(ReferenceError,['hello',{cause:cause}],N),m=Object.getOwnPropertyDescriptor(o,'message'),c=Object.getOwnPropertyDescriptor(o,'cause');var result=Object.getPrototypeOf(o)===N.prototype && m.value==='hello' && m.writable && !m.enumerable && m.configurable && c.value===cause && c.writable && !c.enumerable && c.configurable;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "SyntaxError message cause and custom prototype",
+      "source": "function N(){}var cause={},o=Reflect.construct(SyntaxError,['hello',{cause:cause}],N),m=Object.getOwnPropertyDescriptor(o,'message'),c=Object.getOwnPropertyDescriptor(o,'cause');var result=Object.getPrototypeOf(o)===N.prototype && m.value==='hello' && m.writable && !m.enumerable && m.configurable && c.value===cause && c.writable && !c.enumerable && c.configurable;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "URIError message cause and custom prototype",
+      "source": "function N(){}var cause={},o=Reflect.construct(URIError,['hello',{cause:cause}],N),m=Object.getOwnPropertyDescriptor(o,'message'),c=Object.getOwnPropertyDescriptor(o,'cause');var result=Object.getPrototypeOf(o)===N.prototype && m.value==='hello' && m.writable && !m.enumerable && m.configurable && c.value===cause && c.writable && !c.enumerable && c.configurable;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "EvalError message cause and custom prototype",
+      "source": "function N(){}var cause={},o=Reflect.construct(EvalError,['hello',{cause:cause}],N),m=Object.getOwnPropertyDescriptor(o,'message'),c=Object.getOwnPropertyDescriptor(o,'cause');var result=Object.getPrototypeOf(o)===N.prototype && m.value==='hello' && m.writable && !m.enumerable && m.configurable && c.value===cause && c.writable && !c.enumerable && c.configurable;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Error omitted or undefined message has no own message",
+      "source": "var a=Reflect.construct(Error,[]),b=Error(undefined),c=Error('');var result=!Object.hasOwn(a,'message') && !Object.hasOwn(b,'message') && Object.hasOwn(c,'message') && c.message==='';",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Error message preserves lone UTF16 surrogate",
+      "source": "var o=Error('\\ud800');var result=o.message.length===1 && o.message.charCodeAt(0)===0xd800;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "RegExp custom prototype retains matcher internal slots",
+      "source": "function N(){}var r=Reflect.construct(RegExp,['a+','g'],N),m=RegExp.prototype.exec.call(r,'xaa');var result=Object.getPrototypeOf(r)===N.prototype && m[0]==='aa' && m.index===1 && r.lastIndex===3;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "RegExp call returns input only with matching constructor",
+      "source": "var r=/a/,same=RegExp(r);r.constructor=function(){};var copy=RegExp(r);var result=same===r && copy!==r && copy.source==='a';",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "RegExp symbol-match object reads source and flags",
+      "source": "var p={source:'b+',flags:'i'};p[Symbol.match]=true;var r=RegExp(p);var result=r.source==='b+' && r.ignoreCase && r.test('BBB');",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "ordering",
+      "name": "Number conversion precedes prototype lookup",
+      "source": "var order='',v={valueOf:function(){order+='V';return 7;}},N=(function(){}).bind(null);Object.defineProperty(N,'prototype',{get:function(){order+='P';return {};}});var o=Reflect.construct(Number,[v],N);var result=order==='VP' && Number.prototype.valueOf.call(o)===7;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "ordering",
+      "name": "String conversion precedes prototype lookup",
+      "source": "var order='',v={toString:function(){order+='S';return 'x';}},N=(function(){}).bind(null);Object.defineProperty(N,'prototype',{get:function(){order+='P';return {};}});var o=Reflect.construct(String,[v],N);var result=order==='SP' && String.prototype.valueOf.call(o)==='x';",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "ordering",
+      "name": "Date default-hint conversion precedes prototype lookup",
+      "source": "var order='',v={},N=(function(){}).bind(null);v[Symbol.toPrimitive]=function(h){order+=h;return 42;};Object.defineProperty(N,'prototype',{get:function(){order+='P';return {};}});var o=Reflect.construct(Date,[v],N);var result=order==='defaultP' && Date.prototype.getTime.call(o)===42;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "ordering",
+      "name": "Date internal value bypasses hostile conversion hooks",
+      "source": "var d=new Date(42);d[Symbol.toPrimitive]=function(){throw 1;};function N(){}var o=Reflect.construct(Date,[d],N);var result=Date.prototype.getTime.call(o)===42 && Object.getPrototypeOf(o)===N.prototype;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "ordering",
+      "name": "Date multiple conversions stay left to right",
+      "source": "var order='',N=(function(){}).bind(null);function v(s,n){return {valueOf:function(){order+=s;return n;}};}Object.defineProperty(N,'prototype',{get:function(){order+='P';return {};}});var o=Reflect.construct(Date,[v('Y',2000),v('M',0),v('D',2)],N);var result=order==='YMDP' && Date.prototype.getFullYear.call(o)===2000;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "ordering",
+      "name": "Error prototype then message then inherited cause",
+      "source": "var order='',N=(function(){}).bind(null),m={toString:function(){order+='M';return 'x';}},p={get cause(){order+='C';return 9;}};Object.defineProperty(N,'prototype',{get:function(){order+='P';return {};}});var o=Reflect.construct(Error,[m,Object.create(p)],N);var result=order==='PMC' && o.message==='x' && o.cause===9;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "ordering",
+      "name": "Error prototype exception prevents message conversion",
+      "source": "var e={},calls=0,N=(function(){}).bind(null),m={toString:function(){calls++;return 'x';}},caught;Object.defineProperty(N,'prototype',{get:function(){throw e;}});try{Reflect.construct(Error,[m],N);}catch(x){caught=x;}var result=caught===e && calls===0;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "ordering",
+      "name": "RegExp reads match source flags then prototype then coerces",
+      "source": "var order='',p={get source(){order+='S';return {toString:function(){order+='s';return 'a';}};},get flags(){order+='F';return {toString:function(){order+='f';return 'g';}};}},N=(function(){}).bind(null);Object.defineProperty(p,Symbol.match,{get:function(){order+='M';return true;}});Object.defineProperty(N,'prototype',{get:function(){order+='P';return {};}});var r=Reflect.construct(RegExp,[p],N);var result=order==='MSFPsf' && RegExp.prototype.test.call(r,'a');",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "ordering",
+      "name": "RegExp explicit flags bypass source flags getter",
+      "source": "var p={source:'a',get flags(){throw 1;}};p[Symbol.match]=true;var r=Reflect.construct(RegExp,[p,'i']);var result=r.ignoreCase && r.test('A');",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "ordering",
+      "name": "Array prototype lookup precedes invalid length error",
+      "source": "var order='',N=(function(){}).bind(null);Object.defineProperty(N,'prototype',{get:function(){order+='P';return {};}});var threw=false;try{Reflect.construct(Array,[-1],N);}catch(e){threw=e instanceof RangeError;}var result=threw && order==='P';",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Number default derived subclasses retain slots and prototype",
+      "source": "class A extends Number{}class B extends A{}var o=new B(42);var result=Object.getPrototypeOf(o)===B.prototype && o instanceof B && o instanceof A && o instanceof Number && Number.prototype.valueOf.call(o)===42;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "String default derived subclasses retain slots and prototype",
+      "source": "class A extends String{}class B extends A{}var o=new B(42);var result=Object.getPrototypeOf(o)===B.prototype && o instanceof B && o instanceof A && o instanceof String && String.prototype.valueOf.call(o)==='42';",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Boolean default derived subclasses retain slots and prototype",
+      "source": "class A extends Boolean{}class B extends A{}var o=new B(42);var result=Object.getPrototypeOf(o)===B.prototype && o instanceof B && o instanceof A && o instanceof Boolean && Boolean.prototype.valueOf.call(o)===true;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Date default derived subclasses retain slots and prototype",
+      "source": "class A extends Date{}class B extends A{}var o=new B(42);var result=Object.getPrototypeOf(o)===B.prototype && o instanceof B && o instanceof A && o instanceof Date && Date.prototype.getTime.call(o)===42;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Object subclass ignores value and retains derived identity",
+      "source": "class A extends Object{}class B extends A{}var input={x:1},o=new B(input);var result=o!==input && !Object.hasOwn(o,'x') && o instanceof B && o instanceof A && Object.getPrototypeOf(o)===B.prototype;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "RegExp subclass retains matching slots and derived identity",
+      "source": "class A extends RegExp{}class B extends A{}var o=new B('a+','g'),m=o.exec('xaa');var result=o instanceof B && o instanceof A && o instanceof RegExp && m[0]==='aa' && m.index===1 && o.lastIndex===3;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Error subclass retains message cause and derived identity",
+      "source": "class A extends Error{}class B extends A{}var cause={},o=new B('hello',{cause:cause});var result=o instanceof B && o instanceof A && o instanceof Error && Object.getPrototypeOf(o)===B.prototype && o.message==='hello' && o.cause===cause;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "TypeError subclass retains message cause and derived identity",
+      "source": "class A extends TypeError{}class B extends A{}var cause={},o=new B('hello',{cause:cause});var result=o instanceof B && o instanceof A && o instanceof TypeError && Object.getPrototypeOf(o)===B.prototype && o.message==='hello' && o.cause===cause;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "RangeError subclass retains message cause and derived identity",
+      "source": "class A extends RangeError{}class B extends A{}var cause={},o=new B('hello',{cause:cause});var result=o instanceof B && o instanceof A && o instanceof RangeError && Object.getPrototypeOf(o)===B.prototype && o.message==='hello' && o.cause===cause;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "ReferenceError subclass retains message cause and derived identity",
+      "source": "class A extends ReferenceError{}class B extends A{}var cause={},o=new B('hello',{cause:cause});var result=o instanceof B && o instanceof A && o instanceof ReferenceError && Object.getPrototypeOf(o)===B.prototype && o.message==='hello' && o.cause===cause;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "SyntaxError subclass retains message cause and derived identity",
+      "source": "class A extends SyntaxError{}class B extends A{}var cause={},o=new B('hello',{cause:cause});var result=o instanceof B && o instanceof A && o instanceof SyntaxError && Object.getPrototypeOf(o)===B.prototype && o.message==='hello' && o.cause===cause;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "URIError subclass retains message cause and derived identity",
+      "source": "class A extends URIError{}class B extends A{}var cause={},o=new B('hello',{cause:cause});var result=o instanceof B && o instanceof A && o instanceof URIError && Object.getPrototypeOf(o)===B.prototype && o.message==='hello' && o.cause===cause;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "EvalError subclass retains message cause and derived identity",
+      "source": "class A extends EvalError{}class B extends A{}var cause={},o=new B('hello',{cause:cause});var result=o instanceof B && o instanceof A && o instanceof EvalError && Object.getPrototypeOf(o)===B.prototype && o.message==='hello' && o.cause===cause;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Symbol subclass defines successfully and real super throws",
+      "source": "var T=Symbol;class A extends T{}var threw=false;try{new A();}catch(e){threw=e instanceof TypeError;}var result=Object.getPrototypeOf(A)===T && Object.getPrototypeOf(A.prototype)===T.prototype && threw;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "Symbol derived constructor can return an explicit object",
+      "source": "var T=Symbol,expected={};class A extends T{constructor(){return expected;}}var result=new A()===expected && Object.getPrototypeOf(A)===T;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "abstract TypedArray subclass defines successfully and real super throws",
+      "source": "var T=Object.getPrototypeOf(Uint8Array);class A extends T{}var threw=false;try{new A();}catch(e){threw=e instanceof TypeError;}var result=Object.getPrototypeOf(A)===T && Object.getPrototypeOf(A.prototype)===T.prototype && threw;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    },
+    {
+      "group": "builtins",
+      "name": "abstract TypedArray derived constructor can return an explicit object",
+      "source": "var T=Object.getPrototypeOf(Uint8Array),expected={};class A extends T{constructor(){return expected;}}var result=new A()===expected && Object.getPrototypeOf(A)===T;",
+      "guards": [
+        "Reflect.get",
+        "Reflect.set",
+        "Reflect.construct"
+      ]
+    }
+  ]
+}

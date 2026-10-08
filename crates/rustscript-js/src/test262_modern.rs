@@ -1036,39 +1036,33 @@ mod tests {
     const CONSTRUCTOR_PROBE: &str = "function isConstructor(f){try{Reflect.construct(function(){},[],f);}catch(e){return false;}return true;}";
 
     #[test]
-    fn missing_harness_dependency_cannot_be_caught_as_a_success() {
+    fn constructor_helper_executes_real_positive_and_negative_slot_probes() {
         let request = with_include(
             input(
-                "if(isConstructor(Date.prototype.toGMTString))throw new Error('constructor');",
+                "if(!isConstructor(function(){})||!isConstructor(Symbol)||isConstructor(()=>{}))throw new Error('constructor slot');",
                 "sloppy",
             ),
             "isConstructor.js",
             CONSTRUCTOR_PROBE,
         );
         let report = case(request);
-        category(&report, "unsupported");
-        assert_eq!(report["missingCapability"], "Reflect.construct");
-        assert_eq!(report["harnessInclude"], "isConstructor.js");
-        assert_eq!(report["harnessScriptsCompleted"], 0);
+        category(&report, "pass");
+        assert_eq!(report["harnessScriptsCompleted"], 3);
         assert_eq!(report["harnessCapabilityPolicy"], HARNESS_CAPABILITY_POLICY);
     }
 
     #[test]
     fn test_and_earlier_harness_cannot_repair_missing_prerequisite_after_preflight() {
         let mut request = with_include(
-            input(
-                "globalThis.Reflect={construct:function(){return {};}};",
-                "sloppy",
-            ),
-            "isConstructor.js",
-            CONSTRUCTOR_PROBE,
+            input("globalThis.BigInt64Array=function(){};", "sloppy"),
+            "testBigIntTypedArray.js",
+            "function probe(){try{new BigInt64Array(1);}catch(e){return false;}return true;}",
         );
-        request["harness"][0]["source"] =
-            json!("globalThis.Reflect={construct:function(){return {};}};");
+        request["harness"][0]["source"] = json!("globalThis.BigInt64Array=function(){};");
         let report = case(request);
         category(&report, "unsupported");
         assert_eq!(report["harnessScriptsCompleted"], 0);
-        assert_eq!(report["missingCapability"], "Reflect.construct");
+        assert_eq!(report["missingCapability"], "BigInt64Array");
     }
 
     #[test]

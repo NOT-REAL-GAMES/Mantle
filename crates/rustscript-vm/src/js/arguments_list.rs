@@ -141,6 +141,52 @@ impl JsRuntime {
         });
         Ok(())
     }
+    /// Transfer the implicit derived constructor's retained List into the
+    /// current instruction ledger. Admission/reservation precedes owner removal.
+    pub(super) fn take_forward_arguments(&mut self) -> Result<Vec<JsValue>, JsError> {
+        let values = self
+            .frames
+            .last()
+            .and_then(|frame| frame.incoming_arguments.as_ref())
+            .ok_or_else(|| {
+                JsError::Verification("default constructor argument List missing".into())
+            })?;
+        let count = values.len();
+        self.charge(count as u64)?;
+        let values = self
+            .frames
+            .last()
+            .and_then(|frame| frame.incoming_arguments.as_ref())
+            .expect("validated forwarded arguments");
+        let payload_bytes = values.iter().try_fold(0usize, |bytes, value| {
+            bytes.checked_add(payload(value)).ok_or_else(overflow)
+        })?;
+        let bytes = values
+            .capacity()
+            .checked_mul(std::mem::size_of::<JsValue>())
+            .and_then(|bytes| bytes.checked_add(payload_bytes))
+            .ok_or_else(overflow)?;
+        if bytes != 0 {
+            self.reserve_argument_receipt()?;
+        }
+        let values = self
+            .frames
+            .last_mut()
+            .expect("validated forwarding frame")
+            .incoming_arguments
+            .take()
+            .expect("validated forwarded arguments");
+        if bytes != 0 {
+            self.argument_scratch.push(ScratchAdmission {
+                buffer: values.as_ptr() as usize,
+                bytes,
+                debt: 0,
+                payload_bytes: Some(payload_bytes),
+                payload_debt: 0,
+            });
+        }
+        Ok(values)
+    }
     fn argument_receipt(&self, values: &[JsValue]) -> Option<usize> {
         let pointer = values.as_ptr() as usize;
         self.argument_scratch.iter().rposition(|entry| {

@@ -3,7 +3,135 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Compact interpreter: receiver-aware Reflect and construction
+
+`Reflect.get`, `Reflect.set` and `Reflect.construct` now execute in the existing
+VM. Shared property operations preserve receiver identity, yielding key
+conversion, descriptors and exotic array/string/arguments/typed-array behavior.
+Denied writes return false; setter exceptions retain their identity. Super
+property access uses the same rules, with a denied super write throwing TypeError.
+Construction preserves observable argument-list, prototype and conversion order,
+including distinct `newTarget` and supported built-in subclasses. Error messages
+retain UTF-16 and inherited cause handling. Temporary argument storage has one
+owner across yields, exceptions, cancellation and fatal termination. Duplicate
+legacy RegExp/Error/Date construction paths were removed. No dependency, second
+execution engine or quota was added. See [JAVASCRIPT.md](JAVASCRIPT.md).
+
+Portable checks pass **1,301 Rust tests and 2,701 Node checks**, formatting,
+workspace/all-target Clippy, WASM build/Clippy and the standalone native probe
+(42, three native calls). Two existing Rust ignores remain; Node has zero skips.
+All **152 local Reflect cases** pass Mantle's assertions under Node 18.16.1 and
+24.19.0 reference wrappers. Both references agree on 151; one records independently
+audited edition-16 behavior for an invalid typed-array index with a distinct
+receiver. The 151 RegExp property checks also pass under both references. Twenty-two
+new VM tests cover property/constructor ordering, bounds and actual backing-store
+release; the VM unit suite passes 264 tests. These portable probes do not establish
+the preserved page-WASM native-import gate.
+
+The frozen source-selected scope covers **25 groups, 8,927 sources and 17,597
+variants**, including all 902 variants using the unchanged `isConstructor.js`
+helper. Baseline projection from `bbc605d` was **12,298 pass / 1,343 fail / 3,942
+unsupported / 14 resource**. The focused CLI result is **13,282 pass / 1,303 fail /
+2,996 unsupported / 14 resource / 2 parent timeouts**. There are 986 gains
+(320 fail-to-pass and 666 unsupported-to-pass), 280 newly reached unsupported-to-fail
+cases, and 12,296 retained baseline passes. Two previous passes hit the six-second
+parent wall deadline, without a retained VM result:
+
+- `test/built-ins/TypedArray/prototype/sort/sort-tonumber.js#strict`
+- `test/built-ins/ArrayBuffer/isView/arg-is-typedarray-constructor.js#strict`
+
+Both complete as passes independently in the macOS and iPhone native runs. All
+17,595 focused VM results agree with native categories and reasons. The original
+CLI timeouts remain failed regression gates; no selective rerun replaces them and
+their cause is unproven.
+
+Both complete native Release runs finish **80,410/80,410**:
+**39,052 pass / 6,946 fail / 34,275 unsupported / 72 harness / 65 resource**.
+All **38,058 prior native passes remain**, with **994 gains** (328 fail-to-pass,
+666 unsupported-to-pass). Resource case identities are unchanged, and timeout,
+internal, verification and protocol counts are zero. All ordered case identities,
+source hashes, categories, reasons and non-timing evidence agree between macOS
+and the physical iPhone. This is **48.57% raw passes**, not conformance or project
+completion. The source audit classifies the gains as **596 callable/constructor
+metadata checks and 398 behavior/abrupt-path checks**. No new absent-method
+incidental pass was identified; four focused variants have documented limits on
+what their source actually exercises. Metadata passes do not establish whole
+algorithms. All 280 newly reached failures remain nonpasses.
+
+The macOS Release offscreen Metal run takes **127.485 seconds wall / 108.438
+seconds active test work**. Peak accounted VM heap is **4,608,654 bytes**; peak
+source buffers **2,771,357 bytes**, retained UI diagnostics **11,339,298 bytes**,
+and the report **88,150,066 bytes**. Source buffers return to zero. End-of-run
+process footprint is **139,789,344 bytes**, separate from VM heap and blank/demo
+targets. All ten native runner/UI assertions pass, including progress, filtering,
+pagination, readback and activity ownership; the completed GPU capture was
+inspected. These are offscreen checks, not physical macOS input/presentation proof.
+Changed test coverage prevents an equal-work speed claim.
+
+All five serial Apple builds pass: CLI macOS, Xcode macOS Debug/Release and iOS
+Debug/Release. Both macOS configurations pass **199 fixture assertions plus native
+button dispatch**. Release HTML5test passes **15/15 checks**, scores **17/588**,
+and records **307,172 microseconds** maximum active job time. **macOS Debug
+HTML5test remains blocked** by `active execution time exceeded` at
+`https://html5test.co/scripts/base.js:773:19`: **2,001,931 microseconds** maximum
+active job time against the unchanged two-second limit. Required dependencies
+loaded; 13 failed/blocked checks and the failed GPU capture remain preserved.
+The aggregate verification exits 1 for this failure and the two CLI regressions.
+No quota was raised and no failure was waived.
+
+The reconnected physical iPhone 15 Pro Max passes **113 fixture assertions and
+all 15 HTML5test checks in each of Debug and Release**, including expansion,
+filtering, navigation and reload. Maximum active HTML5test job time is
+**1,985,205 microseconds Debug / 254,457 microseconds Release**: Debug has only
+14.8 ms headroom and remains marginal. Fresh run IDs, installed binary provenance
+and GPU captures identify this build. The physical full Release run takes
+**89.408 seconds active test work**, retains the same **4,608,654-byte** peak VM
+heap, and passes all nine native runner/UI checks. Its report is **88,065,964
+bytes**, retained UI diagnostics **11,339,295 bytes**, and final source retention
+zero. The completed GPU capture was inspected. Release remains installed; no
+simulator was started. Automated device actions do not replace manual touch-quality
+approval or establish full text-input parity.
+
+Logical installed Release sizes including Test262 are **18.7593 MiB CLI /
+21.5301 MiB macOS Xcode / 21.3979 MiB iOS**, all below **64 MiB**. Corpus and license
+remain **7,897,161 bytes (7.5313 MiB)**, **34.98% of macOS / 35.20% of iOS**.
+All eight offscreen performance targets pass. Ten fresh processes record
+**219.746 ms median launch to first GPU submission** (221.562 ms to ready), versus
+204.600 ms in the previous checkpoint. The range is **189.463–1,546.697 ms**;
+the slow startup remains recorded. Blank/demo footprint after idle is
+**36,766,680 / 40,960,984 bytes**, versus 36,783,040 / 42,320,832 previously.
+Valid 30-second idle CPU is **0.28826% / 0.14858%** of one core, versus
+0.20283% / 0.12511%. VM frame calls stay **1 / 3**, GPU submissions **2 / 3**,
+owned texture bytes **12,443,201 / 13,491,777** and buffer bytes **832 / 66,112**,
+excluding swapchain storage. OS caches were retained; these are uncontrolled
+offscreen macOS observations, not iPhone refresh-rate measurements.
+
+Earlier failed attempts remain under `artifacts/test262-es2025/reflect-core/`.
+They include a new-test Clippy lint, invalid JSON encoding of a surrogate test,
+stale Date/RegExp expectations, and internal VM tests that lacked live-job or
+continuation setup. Corrections preserve or strengthen semantic and ownership
+assertions; Node controls independently establish the updated conversion and
+RegExp subclass expectations. Production code stayed frozen after the focused
+run, and rebuilt Release example binaries are byte-identical. Original logs,
+patches, reference disagreements and both timeout envelopes remain alongside
+`continuation-2/completion.json`, the final pass audits and cross-platform report.
+
+Remaining Reflect methods, Proxy, foreign realms, native-function superclasses,
+custom superclass prototype accessors, BigInt and shared memory remain outside
+this checkpoint. Native descriptor operations and Error options need bridge
+capabilities not yet provided. Date's ordinary calendar-string call and existing
+regex mode limitations remain explicit. The unchanged profile is **10 million
+units / two seconds active execution / 16 MiB accounted heap**, with the separate
+cooperative six-second Test262 case deadline. Full ES2025 parity is incomplete.
+Apple builds, browser runtime, physical/manual input, page-WASM imports and
+worldwide iOS distribution remain separate gates. The three existing Xcode-generated
+project/scheme edits are unchanged and excluded. A binary source patch against
+`bbc605d` is preserved and replayed to the identical Git tree using temporary
+indexes; `source-reproduction.json` records its hash and included files.
+
 ## Compact interpreter: Number typed-array algorithms
+
+This and subsequent sections preserve historical checkpoint results and limits.
 
 Number typed arrays now implement iteration, static `from`/`of`, species
 construction and 27 prototype algorithms in the existing VM and buffer storage.

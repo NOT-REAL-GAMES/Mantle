@@ -295,18 +295,43 @@ fn native_array_alternate_target_gets_prototype_before_length_validation() {
     let target = vm.ordinary().unwrap();
     vm.define_accessor(id(&target), pkey("prototype"), Some(getter), None)
         .unwrap();
-    let list = vm.arguments_new().unwrap();
-    vm.arguments_append(&list, JsValue::Number(-1.0)).unwrap();
-    let helper = vm.array_constructor_helper().unwrap();
-    let intrinsic = vm.array_species_intrinsic().unwrap();
-    let array = JsValue::Object(vm.array_constructor);
-    assert!(
-        matches!(run(&mut vm, helper, JsValue::Undefined, vec![target, list.clone(), intrinsic, array]), Err(JsError::Exception { value, .. }) if value==marker)
+    let args = vm.copy_arguments(&[JsValue::Number(-1.0)]).unwrap();
+    assert!(matches!(
+        vm.construct_array_target(target, args, None, &mut JsEmptyHost)
+            .unwrap(),
+        InvocationResult::Frame
+    ));
+    let list = JsValue::Object(
+        vm.frames
+            .last()
+            .unwrap()
+            .typed_list
+            .expect("owned constructor List"),
     );
+    vm.release_argument_scratch().unwrap();
+    // Enter the active job that normally surrounds this internal constructor
+    // entry. Calling the helper directly would bypass its List ownership claim.
+    vm.job_active = true;
+    vm.job_fuel = 0;
+    vm.job_time = Duration::ZERO;
+    let outcome = loop {
+        match vm.run(&mut JsEmptyHost) {
+            Ok(JsRunResult::Yielded) => {}
+            result => break result,
+        }
+    };
+    assert!(matches!(outcome, Err(JsError::Exception { value, .. }) if value==marker));
     assert!(matches!(
         vm.arguments_take(&list),
         Err(JsError::Verification(_))
     ));
+    let ObjectKind::ArgumentList(state) = &vm.get_object(id(&list)).unwrap().kind else {
+        panic!("List")
+    };
+    assert_eq!(
+        state.heap_bytes(),
+        std::mem::size_of::<arguments_list::ArgumentList>()
+    );
 }
 #[test]
 fn concat_hook_truthiness_does_not_run_conversion_and_primitives_skip_hooks() {

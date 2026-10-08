@@ -158,22 +158,14 @@ for (const [name, source, ...normative] of cases) {
   });
 }
 
-// This exact initial guest program is valid in both recorded Node18 and Node24
-// references. Mantle currently rejects the intrinsic superclass declaration
-// with a runtime TypeError. This guard preserves that visible limitation and
-// is NOT a semantic conformance pass or an Unsupported-category assertion.
-const intrinsicSubclassLimitation = "class R extends RegExp{}var r=new RegExp('a','siy');Object.setPrototypeOf(r,R.prototype);var result=(Object.getPrototypeOf(r)===R.prototype)+':'+r.source+':'+r.flags+':'+r.dotAll+':'+r.ignoreCase+':'+r.sticky+':'+Reflect.ownKeys(r).join(',');";
-test('JS RegExp properties [known limitation, not semantic pass]: intrinsic subclass declaration remains rejected', {skip: !existsSync(binary) ? 'Build rustscript-js eval example first' : false}, (t) => {
-  const actual = spawnSync(binary, ['--stdin'], {input: intrinsicSubclassLimitation, encoding: 'utf8', timeout: 10000, maxBuffer: 65536});
-  assert.equal(actual.error, undefined);
-  assert.equal(actual.status, 1, actual.stdout + actual.stderr);
-  const failure = JSON.parse(actual.stdout);
-  assert.equal(failure.error, 'runtime');
-  assert.match(failure.message, /^JavaScript TypeError: subclassing intrinsic constructors is not implemented at /);
-  const reference = referenceResult(intrinsicSubclassLimitation);
+// Preserve the original subclass-declaration guest as a positive differential
+// now that intrinsic superclass construction is implemented.
+const intrinsicSubclassSource = "class R extends RegExp{}var r=new RegExp('a','siy');Object.setPrototypeOf(r,R.prototype);var result=(Object.getPrototypeOf(r)===R.prototype)+':'+r.source+':'+r.flags+':'+r.dotAll+':'+r.ignoreCase+':'+r.sticky+':'+Reflect.ownKeys(r).join(',');";
+test('JS RegExp properties [Node differential]: intrinsic subclass declaration preserves matcher properties', {skip: !existsSync(binary) ? 'Build rustscript-js eval example first' : false}, () => {
+  const actual = mantleResult(intrinsicSubclassSource);
+  assert.deepEqual(actual, normalized('true:a:isy:true:true:true:lastIndex'));
+  const reference = referenceResult(intrinsicSubclassSource);
   assert.equal(reference.error, undefined);
   assert.equal(reference.status, 0, reference.stdout + reference.stderr);
-  const observed = JSON.parse(reference.stdout);
-  assert.deepEqual(observed.result, normalized('true:a:isy:true:true:true:lastIndex'));
-  t.diagnostic(`Known implementation limitation, not semantic pass: ${failure.message}; successful unchanged reference ${JSON.stringify(observed)}`);
+  assert.deepEqual(actual, JSON.parse(reference.stdout).result);
 });
