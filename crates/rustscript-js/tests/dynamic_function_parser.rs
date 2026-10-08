@@ -141,7 +141,7 @@ fn unsupported_language_remains_lowering_failure() {
 fn utf16_source_admission_is_strict_but_escaped_surrogates_remain_values() {
     let compiled = accepted(&[], r"return '\uD800';");
     assert!(compiled.program.functions[compiled.function as usize].code.iter().any(|instruction| {
-        matches!(instruction, JsInstruction::Constant { value: JsConstant::String(units), .. } if units == &[0xd800])
+        matches!(instruction, JsInstruction::Constant { value: JsConstant::String(units), .. } if units.as_ref() == [0xd800])
     }));
     for (parameters, body) in [
         (vec![Arc::from([0xd800])], utf16("")),

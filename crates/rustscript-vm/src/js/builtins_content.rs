@@ -460,7 +460,7 @@ impl JsRuntime {
         c.constant(4, C::Undefined);
         c.constant(5, C::Number(0.0));
         c.constant(6, C::Number(1.0));
-        c.constant(7, C::String(key("length")));
+        c.constant(7, C::String(key("length").into()));
         c.call(8, 1, 4, &[0]);
         c.get(9, 8, 7);
         c.emit(I::Array {
@@ -535,7 +535,7 @@ impl JsRuntime {
         c.constant(6, C::Null);
         c.constant(7, C::Number(0.0));
         c.constant(8, C::Number(1.0));
-        c.constant(9, C::String(key("length")));
+        c.constant(9, C::String(key("length").into()));
         c.get(10, 1, 9);
         c.constant(11, C::Number(0.0));
         let outer = c.at();
@@ -630,8 +630,8 @@ impl JsRuntime {
             c.name(i as u16, name);
         }
         c.constant(7, C::Undefined);
-        c.constant(8, C::String(key("string")));
-        c.constant(9, C::String(key("number")));
+        c.constant(8, C::String(key("string").into()));
+        c.constant(9, C::String(key("number").into()));
         c.call(0, 4, 7, &[0, 8]);
         c.emit(I::PrimitiveToString { dst: 0, value: 0 });
         c.call(1, 4, 7, &[1, 9]);
@@ -659,7 +659,7 @@ impl JsRuntime {
         c.emit(I::PrimitiveToString { dst: 2, value: 2 });
         let finish = c.emit(I::Jump { target: 0 });
         c.patch(default, c.at());
-        c.constant(2, C::String(key(" ")));
+        c.constant(2, C::String(key(" ").into()));
         c.patch(finish, c.at());
         c.call(0, 6, 7, &[0, 1, 2, 3]);
         c.patch(done, c.at());
@@ -736,7 +736,7 @@ impl JsRuntime {
             c.name(i as u16, name);
         }
         c.constant(7, C::Undefined);
-        c.constant(8, C::String(key("string")));
+        c.constant(8, C::String(key("string").into()));
         c.call(0, 5, 7, &[0, 8]);
         c.emit(I::PrimitiveToString { dst: 0, value: 0 });
         let plain = c.emit(I::JumpIfFalse {
@@ -983,9 +983,9 @@ impl JsRuntime {
         c.constant(8, C::Number(0.0));
         c.constant(9, C::Number(1.0));
         c.constant(10, C::Number(2.0));
-        c.constant(11, C::String(key("length")));
-        c.constant(12, C::String(key("string")));
-        c.constant(13, C::String(vec![]));
+        c.constant(11, C::String(key("length").into()));
+        c.constant(12, C::String(key("string").into()));
+        c.constant(13, C::String(vec![].into()));
         c.constant(14, C::Number(0.0));
         c.get(15, 1, 11);
         let next = c.at();

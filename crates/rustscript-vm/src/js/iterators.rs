@@ -709,7 +709,7 @@ impl JsRuntime {
         c.get(5, 0, 4);
         c.call(6, 5, 0, &[]);
         c.call(6, 1, 3, &[6]);
-        c.constant(4, C::String(key("next")));
+        c.constant(4, C::String(key("next").into()));
         c.get(7, 6, 4);
         c.call(8, 2, 3, &[6, 7]);
         c.ret(8);
@@ -733,7 +733,7 @@ impl JsRuntime {
         c.constant(4, C::Undefined);
         c.call(5, 1, 0, &[]);
         c.call(5, 2, 4, &[5]);
-        c.constant(6, C::String(key("next")));
+        c.constant(6, C::String(key("next").into()));
         c.get(6, 5, 6);
         c.call(7, 3, 4, &[5, 6]);
         c.ret(7);
@@ -779,7 +779,7 @@ impl JsRuntime {
         });
         c.call(9, 8, 7, &[]);
         c.call(9, 3, 4, &[9]);
-        c.constant(5, C::String(key("done")));
+        c.constant(5, C::String(key("done").into()));
         c.get(6, 9, 5);
         let available = c.emit(I::JumpIfFalse {
             condition: 6,
@@ -790,7 +790,7 @@ impl JsRuntime {
         c.emit(I::PopCatch);
         c.ret(10);
         c.patch(available, c.at());
-        c.constant(5, C::String(key("value")));
+        c.constant(5, C::String(key("value").into()));
         c.get(9, 9, 5);
         c.constant(6, C::Boolean(false));
         c.call(10, 2, 4, &[0, 6, 9]);
@@ -840,7 +840,7 @@ impl JsRuntime {
             target: 0,
             register: 11,
         });
-        c.constant(6, C::String(key("return")));
+        c.constant(6, C::String(key("return").into()));
         c.get(9, 8, 6);
         c.constant(6, C::Null);
         c.emit(I::Binary {
@@ -928,7 +928,7 @@ impl JsRuntime {
         c.call(7, 1, 5, &[0, 6]);
         c.constant(6, C::Number(1.0));
         c.call(8, 1, 5, &[0, 6]);
-        c.constant(6, C::String(key("length")));
+        c.constant(6, C::String(key("length").into()));
         c.get(9, 7, 6);
         c.emit(I::Unary {
             dst: 9,

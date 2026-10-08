@@ -264,7 +264,7 @@ impl JsRuntime {
         c.constant(17, C::Number(0.0));
         c.constant(18, C::Number(1.0));
         c.constant(19, C::Number(9_007_199_254_740_991.0));
-        c.constant(23, C::String(key("length")));
+        c.constant(23, C::String(key("length").into()));
         c.emit(I::WellKnownSymbol {
             dst: 12,
             symbol: JsWellKnownSymbol::Iterator,

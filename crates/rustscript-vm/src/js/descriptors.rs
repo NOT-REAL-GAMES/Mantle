@@ -225,7 +225,7 @@ impl JsRuntime {
             "get",
             "set",
         ] {
-            code.constant(6, C::String(key(field)));
+            code.constant(6, C::String(key(field).into()));
             code.emit(I::Binary {
                 dst: 7,
                 op: B::In,
@@ -291,7 +291,7 @@ impl JsRuntime {
             code.name(i as u16, name);
         }
         code.constant(9, C::Undefined);
-        code.constant(10, C::String(key("string")));
+        code.constant(10, C::String(key("string").into()));
         code.call(1, 3, 9, &[1, 10]);
         code.emit(I::PrimitiveToPropertyKey { dst: 1, value: 1 });
         code.call(2, 4, 9, &[2, 5, 6, 7]);
@@ -328,7 +328,7 @@ impl JsRuntime {
         code.constant(9, C::Undefined);
         code.constant(10, C::Number(0.0));
         code.constant(11, C::Number(1.0));
-        code.constant(12, C::String(key("length")));
+        code.constant(12, C::String(key("length").into()));
         code.call(13, 2, 9, &[1]);
         code.get(14, 13, 12);
         code.emit(I::Array {

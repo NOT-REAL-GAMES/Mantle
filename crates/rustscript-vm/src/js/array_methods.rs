@@ -342,8 +342,8 @@ impl JsRuntime {
             c.name(index as u16, param);
         }
         c.constant(7, C::Undefined);
-        c.constant(8, C::String(key("number")));
-        c.constant(9, C::String(key("length")));
+        c.constant(8, C::String(key("number").into()));
+        c.constant(9, C::String(key("length").into()));
         c.constant(10, C::Number(0.0));
         c.constant(11, C::Number(1.0));
         c.emit(I::GetProperty {
@@ -492,7 +492,7 @@ impl JsRuntime {
             c.name(i as u16, p);
         }
         c.constant(5, C::Undefined);
-        c.constant(6, C::String(key("string")));
+        c.constant(6, C::String(key("string").into()));
         c.binary(8, B::StrictEqual, 0, 5);
         let left_present = c.emit(I::JumpIfFalse {
             condition: 8,
@@ -562,8 +562,8 @@ impl JsRuntime {
         c.constant(10, C::Number(0.0));
         c.constant(11, C::Number(1.0));
         c.constant(12, C::Number(2.0));
-        c.constant(13, C::String(key("length")));
-        c.constant(14, C::String(key("number")));
+        c.constant(13, C::String(key("length").into()));
+        c.constant(14, C::String(key("number").into()));
         c.emit(I::GetProperty {
             dst: 15,
             object: 0,
@@ -831,8 +831,8 @@ impl JsRuntime {
         c.name(16, "nextPresent");
         c.name(17, "species");
         c.constant(5, C::Undefined);
-        c.constant(6, C::String(key("length")));
-        c.constant(7, C::String(key("number")));
+        c.constant(6, C::String(key("length").into()));
+        c.constant(7, C::String(key("number").into()));
         c.constant(8, C::Number(0.0));
         c.constant(9, C::Number(1.0));
         c.emit(I::GetProperty {
@@ -845,9 +845,9 @@ impl JsRuntime {
         let filter = method.ends_with("filter");
         c.call(10, 4, 5, &[10, 1]);
         if map || filter {
-            c.constant(18, C::String(key("species")));
+            c.constant(18, C::String(key("species").into()));
             c.call(11, 17, 5, &[18, 0, if map { 10 } else { 8 }]);
-            c.constant(18, C::String(key("define")));
+            c.constant(18, C::String(key("define").into()));
         }
         c.emit(I::Move { dst: 12, src: 8 });
         c.emit(I::Move { dst: 13, src: 8 });
@@ -940,8 +940,8 @@ impl JsRuntime {
             c.name(i as u16, p);
         }
         c.constant(7, C::Undefined);
-        c.constant(8, C::String(key("length")));
-        c.constant(9, C::String(key("number")));
+        c.constant(8, C::String(key("length").into()));
+        c.constant(9, C::String(key("number").into()));
         c.constant(10, C::Number(0.0));
         c.constant(11, C::Number(1.0));
         c.constant(12, C::Number(-1.0));

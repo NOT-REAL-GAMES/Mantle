@@ -193,7 +193,7 @@ impl JsRuntime {
             },
             I::Constant {
                 dst: 1,
-                value: C::String(Vec::new()),
+                value: C::String(Vec::new().into()),
             },
         ];
         for (property, flag) in FLAG_PROPERTIES {
@@ -201,7 +201,7 @@ impl JsRuntime {
             code.extend([
                 I::Constant {
                     dst: 2,
-                    value: C::String(key(property)),
+                    value: C::String(key(property).into()),
                 },
                 I::GetProperty {
                     dst: 3,
@@ -214,7 +214,7 @@ impl JsRuntime {
                 },
                 I::Constant {
                     dst: 4,
-                    value: C::String(vec![flag]),
+                    value: C::String(vec![flag].into()),
                 },
                 I::Binary {
                     dst: 1,
@@ -250,11 +250,11 @@ impl JsRuntime {
                 },
                 I::Constant {
                     dst: 3,
-                    value: C::String(key("source")),
+                    value: C::String(key("source").into()),
                 },
                 I::Constant {
                     dst: 4,
-                    value: C::String(key("flags")),
+                    value: C::String(key("flags").into()),
                 },
                 I::GetProperty {
                     dst: 5,

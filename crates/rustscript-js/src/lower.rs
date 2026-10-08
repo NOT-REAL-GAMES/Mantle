@@ -97,10 +97,13 @@ pub(crate) fn compile(
         lines,
         utf16_corrections,
         script_completion: ast.directives.last().map_or(C::Undefined, |directive| {
-            C::String(string_units(
-                directive.expression.value.as_str(),
-                directive.expression.lone_surrogates,
-            ))
+            C::String(
+                string_units(
+                    directive.expression.value.as_str(),
+                    directive.expression.lone_surrogates,
+                )
+                .into(),
+            )
         }),
     };
     let strict = inherited_strict
@@ -176,7 +179,11 @@ impl Compiler<'_> {
         Ok(dst)
     }
     fn text(&mut self, f: &mut FunctionBuilder, value: &str, span: Span) -> R<u16> {
-        self.constant(f, C::String(value.encode_utf16().collect()), span)
+        self.constant(
+            f,
+            C::String(value.encode_utf16().collect::<Vec<_>>().into()),
+            span,
+        )
     }
     fn patch(f: &mut FunctionBuilder, pc: usize, target: usize) {
         match &mut f.function.code[pc] {
@@ -1911,16 +1918,15 @@ impl Compiler<'_> {
             Expression::NumericLiteral(v) => self.constant(f, C::Number(v.value), span),
             Expression::StringLiteral(v) => self.constant(
                 f,
-                C::String(string_units(v.value.as_str(), v.lone_surrogates)),
+                C::String(string_units(v.value.as_str(), v.lone_surrogates).into()),
                 span,
             ),
             Expression::TemplateLiteral(template) => {
-                let cooked =
-                    |quasi: &TemplateElement<'_>| {
-                        quasi.value.cooked.as_ref().map(|value| {
-                            C::String(string_units(value.as_str(), quasi.lone_surrogates))
-                        })
-                    };
+                let cooked = |quasi: &TemplateElement<'_>| {
+                    quasi.value.cooked.as_ref().map(|value| {
+                        C::String(string_units(value.as_str(), quasi.lone_surrogates).into())
+                    })
+                };
                 let first = template
                     .quasis
                     .first()

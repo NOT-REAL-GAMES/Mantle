@@ -265,7 +265,7 @@ impl JsRuntime {
             },
             I::Constant {
                 dst: 9,
-                value: JsConstant::String(key("prototype")),
+                value: JsConstant::String(key("prototype").into()),
             },
             // GetPrototypeFromConstructor follows all conversion and parsing.
             I::GetProperty {

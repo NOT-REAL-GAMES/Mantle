@@ -42,7 +42,7 @@ impl Code {
         });
     }
     fn native(&mut self, dst: u16, name: &str, args: &[u16]) {
-        self.constant(28, C::String(key(name)));
+        self.constant(28, C::String(key(name).into()));
         let mut values = vec![28];
         values.extend_from_slice(args);
         self.emit(I::Call {
@@ -62,7 +62,7 @@ impl Code {
         self.native(dst, name, &[dst]);
     }
     fn get(&mut self, dst: u16, object: u16, name: &str) {
-        self.constant(31, C::String(key(name)));
+        self.constant(31, C::String(key(name).into()));
         self.emit(I::GetProperty {
             dst,
             object,
@@ -151,7 +151,7 @@ impl JsRuntime {
             });
         }
         c.constant(29, C::Undefined);
-        c.constant(30, C::String(key("number")));
+        c.constant(30, C::String(key("number").into()));
         match name {
             "ArrayBuffer" => {
                 c.convert(7, 1, "index");

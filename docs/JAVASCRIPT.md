@@ -37,6 +37,13 @@ portable addressability, resource limits and the remaining implementation sequen
 The compact-interpreter priority, measurement plan and optional future execution
 tiers are described in [EXECUTION_TIERS.md](EXECUTION_TIERS.md).
 
+Verified JavaScript string constants share immutable UTF-16 slices with runtime
+values, including NUL and lone surrogates. Repeated instruction execution retains
+the backing instead of copying it. There is one program image and no constant
+interning table. Admission conservatively charges the slice, Arc header and
+alignment per operand/program; other vector capacities and existing per-value
+heap charges remain unchanged. Those accounted bytes are not physical footprint.
+
 The trusted frame bridge reports `native_work_active` independently of page VM
 state. A diagnostic worker may be doing CPU work while the page VM is waiting;
 the flag is true only while that worker is running, unpaused and uncancelled.

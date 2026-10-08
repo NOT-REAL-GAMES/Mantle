@@ -57,7 +57,7 @@ impl Code {
             });
         }
         c.constant(3, C::Undefined);
-        c.constant(4, C::String(key("length")));
+        c.constant(4, C::String(key("length").into()));
         c.constant(5, C::Number(0.0));
         c.constant(6, C::Number(1.0));
         c.constant(7, C::Number(MAX_LENGTH as f64));
@@ -116,7 +116,7 @@ impl Code {
         });
     }
     fn native(&mut self, dst: u16, name: &str, args: &[u16]) {
-        self.constant(45, C::String(key(name)));
+        self.constant(45, C::String(key(name).into()));
         let mut inputs = vec![45];
         inputs.extend_from_slice(args);
         self.call(dst, 2, 3, &inputs);
@@ -373,7 +373,7 @@ impl JsRuntime {
         let mut c = Code::new();
         match method {
             "Array.prototype.toString" => {
-                c.constant(10, C::String(key("join")));
+                c.constant(10, C::String(key("join").into()));
                 c.get(11, 0, 10);
                 c.native(12, "callable", &[11]);
                 let fallback = c.unless(12);
@@ -706,7 +706,7 @@ impl JsRuntime {
         c.arg(10, 0);
         c.binary(11, B::StrictEqual, 10, 3);
         let explicit = c.unless(11);
-        c.constant(10, C::String(key(",")));
+        c.constant(10, C::String(key(",").into()));
         let separator = c.jump();
         c.patch(explicit, c.at());
         c.emit(I::ToString { dst: 10, value: 10 });

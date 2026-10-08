@@ -324,7 +324,7 @@ fn bytecode_constant_storage_is_charged_before_execution() {
         vec![
             JsInstruction::Constant {
                 dst: 0,
-                value: JsConstant::String(vec![65; 600_000]),
+                value: JsConstant::String(vec![65; 600_000].into()),
             },
             JsInstruction::Return { value: 0 },
         ],
@@ -502,7 +502,7 @@ fn strict_direct_eval_forwards_inherited_context_and_keeps_declarations_local() 
     runtime
         .install(eval_program(
             true,
-            JsConstant::String("var secret=1".encode_utf16().collect()),
+            JsConstant::String("var secret=1".encode_utf16().collect::<Vec<_>>().into()),
         ))
         .unwrap();
     let mut compiler = Compiler { called: false };
@@ -529,7 +529,12 @@ fn strict_direct_eval_preserves_nonstring_and_shadowed_calls() {
     runtime
         .install(eval_program(
             true,
-            JsConstant::String("ignored by shadow".encode_utf16().collect()),
+            JsConstant::String(
+                "ignored by shadow"
+                    .encode_utf16()
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
         ))
         .unwrap();
     while runtime.run(&mut Shadow).unwrap() == JsRunResult::Yielded {}
@@ -566,7 +571,12 @@ fn eval_source_with_own_strict_directive_is_isolated_for_direct_and_indirect_cal
     runtime
         .install(eval_program(
             false,
-            JsConstant::String("'use strict'; var leaked=99".encode_utf16().collect()),
+            JsConstant::String(
+                "'use strict'; var leaked=99"
+                    .encode_utf16()
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
         ))
         .unwrap();
     while runtime.run(&mut Compiler).unwrap() == JsRunResult::Yielded {}
@@ -595,7 +605,7 @@ fn pending_finally_return_remains_a_gc_root_after_register_overwrite() {
                 JsInstruction::Object { dst: 0 },
                 JsInstruction::Constant {
                     dst: 1,
-                    value: JsConstant::String("answer".encode_utf16().collect()),
+                    value: JsConstant::String("answer".encode_utf16().collect::<Vec<_>>().into()),
                 },
                 JsInstruction::Constant {
                     dst: 2,
@@ -665,7 +675,7 @@ fn rethrown_pending_completion_preserves_original_throw_location() {
             JsInstruction::PushFinally { target: 3 },
             JsInstruction::Constant {
                 dst: 0,
-                value: JsConstant::String("original".encode_utf16().collect()),
+                value: JsConstant::String("original".encode_utf16().collect::<Vec<_>>().into()),
             },
             JsInstruction::Throw { value: 0 },
             JsInstruction::Constant {
@@ -808,7 +818,7 @@ fn intrinsic_to_string_preserves_primitives_without_global_lookup() {
         (JsConstant::Number(-0.0), JsValue::string("0")),
         (JsConstant::Number(f64::NAN), JsValue::string("NaN")),
         (
-            JsConstant::String(vec![0xd800, 0, 0xdc00]),
+            JsConstant::String(vec![0xd800, 0, 0xdc00].into()),
             JsValue::utf16(vec![0xd800, 0, 0xdc00]),
         ),
     ] {

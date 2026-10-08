@@ -20,11 +20,13 @@ visiting 1,238,563 entries. Debug recorded 2,256,228 microseconds total, includi
 Those are aggregate runtime counters, not a sampled breakdown of interpreter
 dispatch versus property lookup, coercion, compilation or DOM work.
 
-The current JavaScript interpreter clones rich instructions during dispatch,
+The JavaScript interpreter still clones rich instructions during dispatch,
 looks up ordinary properties in vectors and clones descriptors, and uses maps
-for environment bindings. These are optimization candidates identified from
-source, not proven shares of execution time. A native compiler that calls the
-same helpers would retain their costs.
+for environment bindings. String constants now share immutable UTF-16 backing
+between admitted bytecode and runtime values, eliminating their repeated payload
+copy and allocation. Other instruction operands remain optimization candidates;
+their share of execution time is not established. A native compiler that calls
+the same helpers would retain their costs.
 
 The earlier 240 Hz weight-effect measurements concern the separate typed VM
 lane: one physical iPhone recording attributed about 0.085 ms per frame to typed
@@ -38,7 +40,8 @@ counts establish semantic outcomes; they are not throughput benchmarks.
    lookup, allocation/GC, builtins and host work. Measure cold execution and
    repeated hot execution separately. Include HTML5test, ordinary object-heavy
    scripts and numeric/buffer workloads; keep renderer costs separate.
-2. Improve the shared interpreter substrate: immutable compact operands,
+2. Improve the shared interpreter substrate: extend shared immutable operands
+   beyond the implemented string constants where measurement supports it,
    interned property keys, stable local slots where permitted, object shapes,
    guarded property/call caches and accurate allocation debt. Preserve dynamic
    eval, accessor/prototype mutation and dictionary-object slow paths.

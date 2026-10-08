@@ -5709,12 +5709,28 @@ impl JsRuntime {
 }
 
 #[cfg(test)]
+#[path = "constant_string_tests.rs"]
+mod constant_string_tests;
+#[cfg(test)]
 #[path = "program_accounting_tests.rs"]
 mod program_accounting_tests;
 
-/// Charge every allocation owned by immutable bytecode both when installed
-/// and after collection. A large constant must not escape the limit merely
-/// because its instruction fits in a few bytes or collection has not run.
+fn constant_string_bytes(units: usize) -> usize {
+    // Arc<[u16]> has no retained Vec spare capacity. Account its two reference
+    // counters and round the slice allocation outward to their alignment.
+    // Count per operand even when a cloned program shares the allocation, just
+    // as runtime strings are conservatively charged per live reference.
+    let alignment = std::mem::align_of::<usize>();
+    units
+        .checked_mul(std::mem::size_of::<u16>())
+        .and_then(|bytes| bytes.checked_add(2 * std::mem::size_of::<usize>()))
+        .and_then(|bytes| bytes.checked_add(alignment - 1))
+        .map_or(usize::MAX, |bytes| bytes & !(alignment - 1))
+}
+/// Charge immutable bytecode storage both when installed and after collection.
+/// Shared string operands are conservatively counted per operand; remaining
+/// buffers retain capacity-sensitive accounting. A large constant must not
+/// escape admission merely because its instruction fits in a few bytes.
 fn program_bytes(program: &JsProgram) -> usize {
     fn names_bytes(names: &Vec<String>) -> usize {
         names.iter().fold(
@@ -5745,7 +5761,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                 JsInstruction::Constant {
                     value: JsConstant::String(text),
                     ..
-                } => text.capacity() * 2,
+                } => constant_string_bytes(text.len()),
                 JsInstruction::RegExp { source, flags, .. } => {
                     (source.capacity() + flags.capacity()) * 2
                 }
@@ -6257,11 +6273,11 @@ impl JsRuntime {
             },
             I::Constant {
                 dst: 6,
-                value: C::String(Vec::new()),
+                value: C::String(Vec::new().into()),
             },
             I::Constant {
                 dst: 7,
-                value: C::String(key("length")),
+                value: C::String(key("length").into()),
             },
             I::GetProperty {
                 dst: 7,
@@ -6270,7 +6286,7 @@ impl JsRuntime {
             },
             I::Constant {
                 dst: 8,
-                value: C::String(key("apply")),
+                value: C::String(key("apply").into()),
             },
             I::GetProperty {
                 dst: 8,

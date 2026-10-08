@@ -35,7 +35,7 @@ impl Code {
         });
     }
     fn native(&mut self, dst: u16, operation: &str, args: &[u16]) {
-        self.constant(10, C::String(key(operation)));
+        self.constant(10, C::String(key(operation).into()));
         let mut inputs = vec![10];
         inputs.extend_from_slice(args);
         self.emit(I::Call {
@@ -215,7 +215,7 @@ impl JsRuntime {
         });
         c.native(6, "isArray", &[0]);
         let ordinary = c.unless(6);
-        c.constant(8, C::String(key("constructor")));
+        c.constant(8, C::String(key("constructor").into()));
         c.emit(I::GetProperty {
             dst: 7,
             object: 0,
@@ -364,7 +364,7 @@ impl JsRuntime {
         c.name(2, "intrinsic");
         c.name(5, "array");
         c.constant(3, C::Undefined);
-        c.constant(6, C::String(key("prototype")));
+        c.constant(6, C::String(key("prototype").into()));
         let cleanup = c.emit(I::PushFinally { target: 0 });
         c.emit(I::GetProperty {
             dst: 7,

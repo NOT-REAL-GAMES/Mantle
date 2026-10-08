@@ -498,7 +498,7 @@ fn strict_arguments_callee_has_real_restricted_attributes_and_still_throws() {
             },
             I::Constant {
                 dst: 3,
-                value: C::String(key("callee")),
+                value: C::String(key("callee").into()),
             },
             I::PushCatch {
                 target: 9,

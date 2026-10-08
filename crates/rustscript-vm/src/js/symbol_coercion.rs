@@ -28,7 +28,7 @@ impl JsRuntime {
                 },
                 I::Constant {
                     dst: 3,
-                    value: C::String(key("string")),
+                    value: C::String(key("string").into()),
                 },
                 I::Call {
                     dst: 0,
@@ -68,11 +68,11 @@ impl JsRuntime {
             },
             I::Constant {
                 dst: 2,
-                value: C::String(key("object")),
+                value: C::String(key("object").into()),
             },
             I::Constant {
                 dst: 3,
-                value: C::String(key("function")),
+                value: C::String(key("function").into()),
             },
             I::Constant {
                 dst: 4,
@@ -177,15 +177,15 @@ impl JsRuntime {
         }
         code.push(I::Constant {
             dst: 6,
-            value: C::String(key("valueOf")),
+            value: C::String(key("valueOf").into()),
         });
         code.push(I::Constant {
             dst: 7,
-            value: C::String(key("toString")),
+            value: C::String(key("toString").into()),
         });
         code.push(I::Constant {
             dst: 8,
-            value: C::String(key("string")),
+            value: C::String(key("string").into()),
         });
         code.push(I::Binary {
             dst: 9,
@@ -385,7 +385,7 @@ impl JsRuntime {
                     },
                     I::Constant {
                         dst: 4,
-                        value: C::String(key("string")),
+                        value: C::String(key("string").into()),
                     },
                     I::Binary {
                         dst: 3,
@@ -400,7 +400,7 @@ impl JsRuntime {
                     I::Move { dst: 1, src: 2 },
                     I::Constant {
                         dst: 2,
-                        value: C::String(key("[object ")),
+                        value: C::String(key("[object ").into()),
                     },
                     I::Binary {
                         dst: 1,
@@ -410,7 +410,7 @@ impl JsRuntime {
                     },
                     I::Constant {
                         dst: 2,
-                        value: C::String(key("]")),
+                        value: C::String(key("]").into()),
                     },
                     I::Binary {
                         dst: 1,

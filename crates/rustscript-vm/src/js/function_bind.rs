@@ -294,7 +294,7 @@ impl JsRuntime {
                 },
                 I::Constant {
                     dst: 6,
-                    value: C::String(LENGTH.to_vec()),
+                    value: C::String(LENGTH.to_vec().into()),
                 },
                 I::GetProperty {
                     dst: 7,
@@ -309,7 +309,7 @@ impl JsRuntime {
                 },
                 I::Constant {
                     dst: 6,
-                    value: C::String(NAME.to_vec()),
+                    value: C::String(NAME.to_vec().into()),
                 },
                 I::GetProperty {
                     dst: 8,

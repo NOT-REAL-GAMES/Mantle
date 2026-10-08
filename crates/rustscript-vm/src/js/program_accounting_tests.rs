@@ -5,7 +5,7 @@ fn constant_program(units: usize) -> JsProgram {
     code.extend([
         JsInstruction::Constant {
             dst: 0,
-            value: JsConstant::String(vec![65; units]),
+            value: JsConstant::String(vec![65; units].into()),
         },
         JsInstruction::Return { value: 0 },
     ]);

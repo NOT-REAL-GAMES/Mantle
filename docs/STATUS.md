@@ -3,6 +3,98 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Compact interpreter: shared UTF-16 constants
+
+String constants now retain immutable `Arc<[u16]>` backing from admitted
+bytecode through runtime values. Dispatch no longer copies the constant's UTF-16
+payload into a temporary vector and a new runtime allocation on every execution.
+There is one program image, with no added dependency or executable-memory tier.
+NUL, lone surrogates and original JavaScript string behavior are preserved.
+Six new VM tests cover actual repeated dispatch across yields and collection,
+shared ownership, last-reference release, rejected admission, caller mutation
+isolation and capacity accounting. Other instruction operands remain unchanged;
+the inline `JsInstruction` size is still **56 bytes**.
+
+Admission conservatively charges each operand/program for its slice, Arc
+counters and alignment, including when programs share backing. Existing live
+value charges, allocation debt, safepoints, instruction order and production
+limits remain unchanged. Accounted memory is not physical footprint. The package
+is slightly larger, so this checkpoint claims reduced repeated copying, not a
+smaller executable or a measured process-memory reduction.
+
+The five checked-in [interpreter workloads](../benchmarks/interpreter/README.md)
+and their checksums were frozen against `6234741` before changing the VM. Node
+24 verifies all five unchanged sources. Preserved baseline and candidate Release
+executables ran serially in the declared **ABBAABBA** order: four invocations per
+version, each with one cold job and 15 repeated jobs. Every job's checksum,
+instruction/work-unit sequence and collection count match. The following are
+medians of the four invocation medians, in active microseconds:
+
+| Workload | Baseline | Shared constants | Change |
+| --- | ---: | ---: | ---: |
+| UTF-16 constants | 8,030.5 | 7,171.5 | -10.70% |
+| Object/string churn | 5,994.5 | 5,718.0 | -4.61% |
+| Sparse transforms | 5,166.0 | 5,164.0 | -0.04% |
+| DataView numbers | 80,844.0 | 77,879.0 | -3.67% |
+| Numeric control | 7,009.0 | 7,262.5 | +3.62% |
+
+The numeric result triggered one separately declared ABBAABBA diagnostic with
+32 repeated jobs: **7,164.75 → 7,107.25 microseconds (-0.80%)**, with overlapping
+invocation ranges. Both experiments and all outliers remain recorded; the second
+does not replace the first or prove equivalence. The clearest observed benefit
+is the targeted UTF-16 workload. No universal speedup or iPhone improvement is
+claimed. Peak accounted bytes change by **-224 to +1,056 bytes** across these
+workloads, and collection counts are unchanged.
+
+Portable checks pass **1,198 Rust tests and 2,309 Node checks**, formatting,
+workspace/all-target Clippy, the WASM build and standalone native probe. Two
+existing Rust ignores remain; Node has zero skips. All five serial Apple builds
+pass. Both macOS configurations pass **199 fixture assertions plus native button
+dispatch**. Release HTML5test passes all **15 checks**, retaining **15/588**;
+its final realm records **285,458 microseconds** maximum job time.
+
+Debug HTML5test passes the first **14 checks**, including its initial score and
+interaction checks, but reload exceeds the unchanged two-second active budget
+at `base.js:757:15` (**2,000,083 microseconds** maximum job time). Its 239
+collections account for **1,217,411 of 2,240,229 active microseconds** across jobs.
+The original verification helper recognized only initial-score timeouts and
+stopped here. Its failure and evidence are preserved unchanged; a separate,
+hash-checked continuation ran only the unfinished independent Release checks.
+Aggregate verification remains **exit 1**. Physical iPhone readiness, install,
+runtime and touch checks remain **pending while AFK**; no simulator was started.
+
+The full **macOS Release, offscreen GPU** run completes **80,410/80,410**:
+**35,628 pass / 7,102 fail / 37,545 unsupported / 72 harness / 63 resource**.
+Every category and diagnostic reason matches the preceding checkpoint; all
+35,628 prior passes remain. Timeout, internal, verification and protocol counts
+are zero. The preceding checkpoint's **24 incidental missing-BigInt-method
+passes remain qualified**, and these totals do not establish ES2025 conformance.
+Ten native assertions pass, including progress, filtering, pagination, GPU
+readback and balanced activity ownership; the final GPU image was inspected.
+The run takes **106.734 seconds wall / 92.505 seconds active test work**, with
+**4,568,232 bytes** peak accounted VM heap, **2,771,357 bytes** peak source
+buffers, **11,809,179 bytes** retained UI diagnostics and an **89,340,612-byte**
+full report. Source buffers return to zero. End-of-run process footprint is
+**180,454,432 bytes**, separate from VM heap and the blank/demo targets.
+
+Logical installed sizes including Test262 are **18.4517 MiB CLI / 21.1892 MiB
+macOS Xcode / 21.0413 MiB iOS**, below **64 MiB**. All eight offscreen performance
+targets pass. Ten fresh starts record **204.294 ms median launch to first GPU
+submission** (204.926 ms to ready), ranging **186.634–1,169.718 ms**; the first
+outlier remains. Blank/demo footprint before idle is **35.9697 / 48.9385 MiB**,
+and afterward **35.1884 / 40.5166 MiB**. Valid 30-second idle CPU is
+**0.05902% / 0.05961%** of one core. VM frames remain **1 / 3**, GPU submissions
+**2 / 3**, owned texture bytes **12,443,201 / 13,491,777**, and buffer bytes
+**832 / 66,112**, excluding swapchain storage. OS caches were retained. These
+measurements do not verify physical presentation or iPhone performance.
+
+Raw experiments, source audits, build provenance and the original failure plus
+continuation are in `artifacts/test262-es2025/compact-constants/`. A replayable
+source patch is preserved against `6234741`; the three existing Xcode-generated
+project/scheme edits remain excluded and unchanged. Apple build, browser-runtime,
+physical-device, page-WASM native imports and worldwide iOS distribution gates
+remain separate. Full ES2025 parity remains incomplete.
+
 ## Compact interpreter: ArrayBuffer and DataView foundation
 
 The JavaScript lane now owns nonshared ArrayBuffer storage and DataView objects,

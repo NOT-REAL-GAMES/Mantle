@@ -117,7 +117,7 @@ impl JsRuntime {
             },
             I::Constant {
                 dst: 6,
-                value: C::String(key("string")),
+                value: C::String(key("string").into()),
             },
             I::Call {
                 dst: 1,

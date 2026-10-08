@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::{JsError, JsLocation, JsValue, JsWellKnownSymbol};
 
 #[derive(Clone, Debug)]
@@ -43,7 +45,9 @@ pub enum JsConstant {
     Null,
     Boolean(bool),
     Number(f64),
-    String(Vec<u16>),
+    /// Shared immutable UTF-16, including lone surrogates. Instruction clones
+    /// retain this payload rather than rebuilding a string during dispatch.
+    String(Arc<[u16]>),
 }
 impl From<JsConstant> for JsValue {
     fn from(value: JsConstant) -> Self {
@@ -52,7 +56,7 @@ impl From<JsConstant> for JsValue {
             JsConstant::Null => Self::Null,
             JsConstant::Boolean(v) => Self::Boolean(v),
             JsConstant::Number(v) => Self::Number(v),
-            JsConstant::String(v) => Self::String(v.into()),
+            JsConstant::String(v) => Self::String(v),
         }
     }
 }

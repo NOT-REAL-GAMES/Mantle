@@ -441,11 +441,11 @@ impl JsRuntime {
                 },
                 I::Constant {
                     dst: 5,
-                    value: C::String(key("0")),
+                    value: C::String(key("0").into()),
                 },
                 I::Constant {
                     dst: 6,
-                    value: C::String(key("1")),
+                    value: C::String(key("1").into()),
                 },
                 I::GetIterator { dst: 7, value: 0 },
                 I::IteratorStep {

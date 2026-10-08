@@ -254,7 +254,7 @@ fn same_frame_catch_cleanup_releases_scratch_before_continuing() {
                 I::ArgumentsNew { dst: 0 },
                 I::Constant {
                     dst: 1,
-                    value: JsConstant::String(vec![65; 8192]),
+                    value: JsConstant::String(vec![65; 8192].into()),
                 },
                 I::ArgumentsAppend { list: 0, value: 1 },
                 I::Constant {
@@ -467,7 +467,7 @@ fn repeated_fixed_string_arguments_do_not_leave_phantom_collection_debt() {
     let mut code = vec![
         I::Constant {
             dst: 0,
-            value: JsConstant::String(vec![65; 8192]),
+            value: JsConstant::String(vec![65; 8192].into()),
         },
         I::GetName {
             dst: 1,
@@ -565,7 +565,7 @@ fn scratch_cleanup_precedes_caught_and_fatal_host_errors() {
                 vec![
                     I::Constant {
                         dst: 0,
-                        value: JsConstant::String(vec![65; 8192]),
+                        value: JsConstant::String(vec![65; 8192].into()),
                     },
                     I::GetName {
                         dst: 1,

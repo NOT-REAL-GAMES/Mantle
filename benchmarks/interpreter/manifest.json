@@ -1,0 +1,72 @@
+{
+  "format": "mantle-interpreter-profile-v1",
+  "baselineCommit": "6234741c9b9541b6995bcc88c699fff69c095cee",
+  "defaultIterations": 15,
+  "workloads": [
+    {
+      "name": "utf16-constants",
+      "source": "utf16-constants.js",
+      "sourceBytes": 685,
+      "sourceFingerprint": "fnv1a64:1040f2d4893c5057",
+      "sourceSHA256": "99c7403036e6e7c52cd44282865ca6e28221b9c78fb29828210903ddb74f0107",
+      "expected": {
+        "type": "number",
+        "value": 114160256,
+        "negativeZero": false
+      },
+      "derivation": "2048 * (192 + 164 + 55296) + 64 * sum(code points of 0123456789abcdefghijklmnopqrstuv); unicode literal has 20 eight-unit unicode- repetitions, lambda, one surrogate pair, and one lone surrogate."
+    },
+    {
+      "name": "object-string-churn",
+      "source": "object-string-churn.js",
+      "sourceBytes": 391,
+      "sourceFingerprint": "fnv1a64:197844062e95ed91",
+      "sourceSHA256": "d41cfd9bce356e56cf725a075fdef05317a5a336c14660fcd4d470c61bcf5862",
+      "expected": {
+        "type": "number",
+        "value": 153408,
+        "negativeZero": false
+      },
+      "derivation": "sum(2*i + 1 + 14 + (3 if i even else 0)), i=0..383."
+    },
+    {
+      "name": "sparse-transforms",
+      "source": "sparse-transforms.js",
+      "sourceBytes": 575,
+      "sourceFingerprint": "fnv1a64:1387afbaeeb535e3",
+      "sourceSHA256": "509428e9fac3fa76ea757fdee02d74a5a635fb3aa7a0cfbd5e4c4b73da10a764",
+      "expected": {
+        "type": "number",
+        "value": 561408,
+        "negativeZero": false
+      },
+      "derivation": "16 rounds * (4096 mapped length + 16 filtered length + sum(258*i+1, i=0..15)); all mapped present values are odd."
+    },
+    {
+      "name": "dataview-numbers",
+      "source": "dataview-numbers.js",
+      "sourceBytes": 742,
+      "sourceFingerprint": "fnv1a64:727a9638052666eb",
+      "sourceSHA256": "8e9c0af40c48c7fb301c63a5936f50d8f2e255d5cf2fe1f5fe7692ac34fb3340",
+      "expected": {
+        "type": "number",
+        "value": 1186048,
+        "negativeZero": false
+      },
+      "derivation": "sum(9*i + 2*(i mod 16) + 2), i=0..511; every stored value is exactly representable, plus an explicit negative-zero reciprocal check."
+    },
+    {
+      "name": "numeric-control",
+      "source": "numeric-control.js",
+      "sourceBytes": 152,
+      "sourceFingerprint": "fnv1a64:9c5b24e310e43da1",
+      "sourceSHA256": "3eb09fc487f8b91a041a42493d9cdca1bba6838a8ec17f45dbe9ae31a19bd803",
+      "expected": {
+        "type": "number",
+        "value": 4073321,
+        "negativeZero": false
+      },
+      "derivation": "sum((17*i+3) mod 997), i=0..8191; exact nonnegative integer arithmetic."
+    }
+  ]
+}
