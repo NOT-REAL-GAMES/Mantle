@@ -3,6 +3,124 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Compact interpreter: remaining Reflect operations and shared descriptors
+
+All thirteen ES2025 Reflect entry points now have implementations for the VM's
+supported object types. Reflect.apply shares the bounded, yielding array-like
+argument collector with construction. Property definitions share ordered
+descriptor normalization and distinguish an internal Boolean rejection from
+guest exceptions or fatal resource termination. Array length definitions perform
+both observable numeric conversions before reading the current length descriptor,
+preserving partial-shrink rollback and readonly state. Typed-array definitions
+retain validity, attribute and detachment ordering. Queries preserve virtual
+string indices and live mapped arguments. Object.setPrototypeOf and Reflect use
+one implementation for cycle rejection and Object.prototype immutability.
+Object.getOwnPropertyDescriptor's existing yielding key conversion is retained
+through a shared helper. No dependency, second runtime or quota was added.
+
+Proxy, module namespace objects and unsupported native internal methods remain
+limitations. The Reflect selection still has 20 failures that reach missing
+Proxy before the operation, plus two unsupported rest-parameter cases. This is
+not a full Reflect or ES2025 conformance claim. See [JAVASCRIPT.md](JAVASCRIPT.md).
+
+Portable checks pass **1,339 Rust tests and 2,827 Node checks**, formatting,
+workspace/all-target Clippy, WASM build/Clippy and the standalone native probe
+(42, three native calls). Two existing Rust ignores remain; Node has zero skips.
+All **126 local Reflect/descriptor cases** pass Mantle's assertions under both
+Node 18.16.1 and 24.19.0 reference wrappers. Node 24 agrees on all 126; Node 18
+lacks newer APIs used by three cases, recorded without skipping Mantle assertions.
+The VM unit suite passes 288 tests, including 24 new internal-operation,
+descriptor and resource tests; the frontend adds 14 group/resource tests.
+These checks do not establish the preserved page-WASM native-import gate.
+
+The frozen upstream selection contains **12 complete families, 9,718 sources and
+19,091 variants**. Baseline projection from `5e385ee` is **14,844 pass / 1,342 fail /
+2,903 unsupported / 2 resource**. The focused CLI run records **15,075 pass /
+1,123 fail / 2,874 unsupported / 2 resource / 17 parent timeouts**. Its 244 gains
+comprise 218 fail-to-pass and 26 unsupported-to-pass cases. The source audit
+qualifies 164 as behavioral, 54 as builtin metadata, 18 as nonconstructor checks,
+and eight as weak conditional ordinary-property invariants. Those eight do not
+establish dynamic function caller/arguments or legacy RegExp static captures.
+All 38 previously incidental direct-Reflect TypeError checks remain passes;
+independent positive checks now establish method presence, while the original
+assertions retain their limited coverage. One upstream preventExtensions file
+actually calls isExtensible, explicitly recorded in the source audit.
+
+**Thirteen baseline passes became parent wall timeouts in the CLI run**. Three previous
+unsupported cases and one failure also timed out. All 17 original envelopes
+remain without retained VM evidence; they are not excused or selectively rerun.
+Host swap usage was observed but does not establish a cause. All 19,074 focused
+VM results agree with the independent macOS native categories and reasons.
+Native counterparts of the timeouts are 14 passes and three unsupported; this
+does not replace the original failed CLI regression checks.
+
+The full macOS Release run completes **80,410/80,410** with **39,299 pass /
+6,725 fail / 34,249 unsupported / 72 harness / 65 resource**. All **39,052 prior
+native passes remain**, with **247 gains** (221 fail-to-pass, 26 unsupported-to-pass).
+Resource identities are unchanged and there are no timeout, internal,
+verification or protocol errors. Raw passes are **48.87%**, not conformance or
+project completion. The three gains beyond the focused CLI total are one
+timed-out HasProperty case and two new.target-via-Reflect.apply variants outside
+the focused selection, which observe an actual call and undefined new.target.
+The full gain audit counts 167 behavioral, 54 metadata, 18 nonconstructor and
+eight weak conditional checks; it does not infer complete algorithms from totals.
+
+The offscreen Metal full run takes **120.662 seconds wall / 106.264 seconds active
+test work**. Peak accounted VM heap is **4,613,875 bytes**, source buffers peak at
+**2,771,357 bytes** and return to zero, retained UI diagnostics are **11,328,256
+bytes**, and the report is **88,066,471 bytes**. End-of-run process footprint is
+**137,659,424 bytes**, separate from VM heap and blank/demo targets. All ten native
+runner/UI assertions pass, including filtering, pagination, readback and activity
+ownership. The completed GPU capture was inspected. Changed test coverage prevents
+an equal-work speed claim; offscreen execution does not prove physical Mac input
+or visible surface presentation.
+
+All five serial Apple builds pass: CLI macOS and Xcode macOS/iOS Debug and
+Release. Each macOS configuration passes **199 fixture assertions plus native
+button dispatch**. Release HTML5test passes **15/15**, scores **17/588** and records
+**312,907 microseconds** maximum active job time. **macOS Debug HTML5test remains
+blocked** at `base.js:773:57`, with **2,005,834 microseconds** maximum job time
+against the unchanged two-second limit. Its 13 failed/blocked assertions, including
+the failed GPU capture, remain recorded; no successful Debug capture is inferred.
+
+The physical iPhone passes **113 fixture assertions and 15 HTML5test checks in
+both Debug and Release**, including expansion, filtering, navigation and reload.
+Maximum HTML5test job time is **1,936,424 microseconds Debug / 261,840 microseconds
+Release**; Debug remains marginal, with 63.6 ms headroom. Its full Release run
+completes **80,410/80,410** in **85.421 seconds active test work**, with the same
+per-case categories, reasons and non-timing evidence as macOS. All 39,052 prior
+native passes remain; peak VM heap is **4,613,875 bytes**, source buffers return
+to zero, UI diagnostics retain **11,328,253 bytes** and the report is **87,981,757
+bytes**. All nine physical runner/UI checks pass. Fresh run identities and
+installed binary provenance identify the build; the HTML5test score and completed
+Test262 GPU captures were inspected. Release remains installed. No simulator was
+started. Automated device actions do not replace manual touch-quality approval.
+
+Logical installed Release sizes, including Test262, are **18.7927 MiB CLI /
+21.5832 MiB macOS Xcode / 21.4354 MiB iOS**, all below **64 MiB**. Corpus and
+license remain **7,897,161 bytes (7.5313 MiB)**, **34.89% of macOS / 35.13% of iOS**.
+All eight offscreen performance targets pass. Ten fresh processes record
+**182.956 ms median launch to first GPU submission** (184.602 ms to ready), versus
+219.746 ms previously, with range **176.441–1,262.084 ms**. The slow sample remains
+in the report. Blank/demo footprint after idle is **37,028,824 / 42,386,368 bytes**,
+versus 36,766,680 / 40,960,984 previously. Valid 30-second idle CPU is **0.07199% /
+0.08972%** of one core, versus 0.28826% / 0.14858%. VM frame calls remain **1 / 3**,
+GPU submissions **2 / 3**, owned textures **12,443,201 / 13,491,777 bytes** and
+buffers **832 / 66,112 bytes**, excluding swapchain storage. These are uncontrolled
+macOS offscreen observations with caches retained, not iPhone refresh measurements.
+
+Evidence is in `artifacts/test262-es2025/reflect-completion/`, including the first
+compile's helper-visibility error and exact source replay. The visibility fix
+preceded final validation. Production sources and verification inputs remained
+frozen through the focused and native runs. Existing Xcode-generated edits stay
+separate. Aggregate verification exits **1**, retaining the macOS Debug HTML5test
+failure and all **13 prior-pass CLI timeout regressions**; successful independent
+native runs do not waive those gates. The reproducible patch is
+`artifacts/test262-es2025/reflect-completion/source.patch`, with replay metadata
+in `source-reproduction.json` against `5e385ee`. ES2025 parity, browser-runtime
+feasibility, manual touch quality and worldwide iOS distribution remain separate
+unresolved gates.
+
 ## Compact interpreter: receiver-aware Reflect and construction
 
 `Reflect.get`, `Reflect.set` and `Reflect.construct` now execute in the existing

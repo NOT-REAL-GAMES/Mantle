@@ -282,6 +282,19 @@ impl JsRuntime {
         self.method(id, "get", "Reflect.get")?;
         self.method(id, "set", "Reflect.set")?;
         self.method(id, "construct", "Reflect.construct")?;
+        for method in [
+            "apply",
+            "defineProperty",
+            "deleteProperty",
+            "getOwnPropertyDescriptor",
+            "getPrototypeOf",
+            "has",
+            "isExtensible",
+            "preventExtensions",
+            "setPrototypeOf",
+        ] {
+            self.method(id, method, &format!("Reflect.{method}"))?;
+        }
         self.own_set(
             id,
             Key::Symbol(JsWellKnownSymbol::ToStringTag.symbol()),
@@ -444,6 +457,12 @@ impl JsRuntime {
         if name == "Reflect.ownKeys" && !is_object(&value) {
             return Err(JsException::type_error("Reflect.ownKeys requires object").into());
         }
+        if name == "Reflect.ownKeys" && matches!(value, JsValue::HostFunction(_)) {
+            return Err(JsException::unsupported(
+                "native function own-key reflection is not implemented",
+            )
+            .into());
+        }
         if matches!(value, JsValue::Null | JsValue::Undefined) {
             return Err(
                 JsException::type_error("cannot convert null or undefined to object").into(),
@@ -467,34 +486,12 @@ impl JsRuntime {
         destination: Option<u16>,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
-        let descriptor = name == "Object.getOwnPropertyDescriptor";
-        let target = if descriptor {
-            args.first().cloned().unwrap_or(JsValue::Undefined)
-        } else {
-            this
-        };
-        // getOwnPropertyDescriptor boxes before ToPropertyKey; prototype
-        // predicates coerce their key first, even when the receiver is nullish.
-        let target = if descriptor {
-            if matches!(target, JsValue::Undefined | JsValue::Null) {
-                return Err(
-                    JsException::type_error("cannot convert null or undefined to object").into(),
-                );
-            }
-            self.box_value(target)?
-        } else {
-            target
-        };
-        let property = args
-            .get(usize::from(descriptor))
-            .cloned()
-            .unwrap_or(JsValue::Undefined);
+        // Prototype predicates convert the key first, even for nullish this.
+        // Object.getOwnPropertyDescriptor shares the Reflect continuation.
+        let target = this;
+        let property = args.first().cloned().unwrap_or(JsValue::Undefined);
         let finish = self.builtin(name)?;
-        let helper_name = if descriptor {
-            "[[DescriptorKeyConversion]]"
-        } else {
-            "[[PredicateKeyConversion]]"
-        };
+        let helper_name = "[[PredicateKeyConversion]]";
         let helper = if let Some(value) = self.cached_helper(helper_name) {
             value
         } else {
@@ -519,8 +516,8 @@ impl JsRuntime {
                 I::Call {
                     dst: 0,
                     callee: 2,
-                    this: if descriptor { 3 } else { 0 },
-                    args: if descriptor { vec![0, 1] } else { vec![1] },
+                    this: 0,
+                    args: vec![1],
                 },
                 I::Return { value: 0 },
             ];

@@ -333,14 +333,32 @@ for. Custom regex execution in `replaceAll` and native-object prototype mutation
 remain outside this subset. Exposing a well-known Symbol does not implement its
 consuming protocol.
 
-`Reflect.get`, `Reflect.set`, `Reflect.construct` and `Reflect.ownKeys` are
-implemented; the remaining Reflect methods are absent. Get and set perform
+All thirteen ES2025 `Reflect` methods have implementations for the VM's supported
+object types. Proxy, module namespace objects and native objects without exact
+internal-method capabilities remain explicit limitations. Get and set perform
 yielding property-key conversion and preserve an explicitly supplied receiver,
 including undefined. They consult actual descriptors and exotic array, string,
 mapped-arguments and typed-array properties. Set returns false for denied writes;
 exceptions from guest setters propagate. Array-length shrinking preserves partial
 deletions and the specified rollback on a nonconfigurable element. Super-property
 access shares these receiver rules; a denied super write throws TypeError.
+
+`Reflect.apply` validates callability before collecting an object-required,
+array-like argument list; it ignores iterators and shares bounded list ownership
+with Reflect construction. Descriptor definition normalizes inherited fields in
+specification order. Reflect returns the actual internal Boolean rejection while
+Object.defineProperty converts a rejection to TypeError; arbitrary exceptions
+from descriptor fields or numeric conversion propagate unchanged. Array length
+definitions convert the original value twice before reading the current length
+descriptor, retaining partial shrink rollback and requested readonly state.
+Typed-array definitions check validity and attributes before value conversion;
+detachment during an admitted conversion completes without writing.
+
+Descriptor queries and HasProperty preserve live mapped-arguments values and
+virtual String/typed-array properties without invoking described accessors.
+Prototype mutation shares one implementation with Object.setPrototypeOf,
+including same-prototype success, cycle rejection and Object.prototype's immutable
+prototype. Extensibility operations preserve resizable typed-array restrictions.
 
 Construction validates target and newTarget before reading the array-like
 argument list, then preserves observable prototype reads and constructor-specific

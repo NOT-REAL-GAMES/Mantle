@@ -55,7 +55,7 @@ impl JsRuntime {
         Ok(())
     }
 
-    fn array_apply_length_result(
+    pub(super) fn array_apply_length_result(
         &mut self,
         id: u64,
         mut property: Property,

@@ -106,11 +106,22 @@ impl Code {
 
 impl JsRuntime {
     pub(super) fn reflect_construct_helper(&mut self) -> Result<JsValue, JsError> {
-        const NAME: &str = "[[ReflectConstruct]]";
-        if let Some(helper) = self.cached_helper(NAME) {
+        self.reflect_arguments_helper(true)
+    }
+
+    pub(in crate::js::runtime) fn reflect_arguments_helper(
+        &mut self,
+        construct: bool,
+    ) -> Result<JsValue, JsError> {
+        let name = if construct {
+            "[[ReflectConstruct]]"
+        } else {
+            "[[ReflectApply]]"
+        };
+        if let Some(helper) = self.cached_helper(name) {
             return Ok(helper);
         }
-        let params = ["target", "newTarget", "argumentsList", "intrinsic"];
+        let params = ["target", "context", "argumentsList", "intrinsic"];
         let mut c = Code::new(&params, 3, 4);
         c.constant(5, C::Number(0.0));
         c.constant(6, C::Number(1.0));
@@ -132,9 +143,13 @@ impl JsRuntime {
         c.binary(9, B::Add, 9, 6);
         c.emit(I::Jump { target: start });
         c.patch(done);
-        c.native(12, "construct", &[0, 8, 1]);
+        c.native(
+            12,
+            if construct { "construct" } else { "apply" },
+            &[0, 8, 1],
+        );
         c.ret(12);
-        self.save_helper(NAME.into(), params.map(str::to_owned).into(), c.code, 64)
+        self.save_helper(name.into(), params.map(str::to_owned).into(), c.code, 64)
     }
 
     pub(super) fn guest_constructor_helper(&mut self) -> Result<JsValue, JsError> {

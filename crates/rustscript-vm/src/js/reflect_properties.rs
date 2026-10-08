@@ -120,7 +120,7 @@ impl JsRuntime {
         Ok(InvocationResult::Value(result))
     }
 
-    fn reflect_converted_key(&mut self, value: JsValue) -> Result<Key, Fault> {
+    pub(super) fn reflect_converted_key(&mut self, value: JsValue) -> Result<Key, Fault> {
         // All callers already ran ToPropertyKey. Admit its owned native key
         // before copying any UTF-16 units; Symbols keep their opaque identity.
         self.charge(value_bytes(&value) as u64 / 2 + 1)?;
@@ -132,7 +132,12 @@ impl JsRuntime {
         }
     }
 
-    fn receiver_property_charge(&mut self, id: u64, name: &Key, scans: u64) -> Result<(), JsError> {
+    pub(super) fn receiver_property_charge(
+        &mut self,
+        id: u64,
+        name: &Key,
+        scans: u64,
+    ) -> Result<(), JsError> {
         let work = self
             .get_object(id)?
             .properties

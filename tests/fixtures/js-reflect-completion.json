@@ -1,0 +1,1047 @@
+{
+  "scope": "Remaining ECMAScript 2025 Reflect operations, shared descriptor and prototype semantics",
+  "cases": [
+    {
+      "group": "metadata",
+      "name": "apply standard own property and function descriptors",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var f=Reflect.apply,d=Object.getOwnPropertyDescriptor(Reflect,'apply'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='apply'&&f.length===3&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "apply is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.apply",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.apply,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "construct standard own property and function descriptors",
+      "guards": [
+        "Reflect.construct"
+      ],
+      "source": "var f=Reflect.construct,d=Object.getOwnPropertyDescriptor(Reflect,'construct'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='construct'&&f.length===2&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "construct is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.construct",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.construct,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "defineProperty standard own property and function descriptors",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var f=Reflect.defineProperty,d=Object.getOwnPropertyDescriptor(Reflect,'defineProperty'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='defineProperty'&&f.length===3&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "defineProperty is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.defineProperty",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.defineProperty,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "deleteProperty standard own property and function descriptors",
+      "guards": [
+        "Reflect.deleteProperty"
+      ],
+      "source": "var f=Reflect.deleteProperty,d=Object.getOwnPropertyDescriptor(Reflect,'deleteProperty'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='deleteProperty'&&f.length===2&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "deleteProperty is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.deleteProperty",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.deleteProperty,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "get standard own property and function descriptors",
+      "guards": [
+        "Reflect.get"
+      ],
+      "source": "var f=Reflect.get,d=Object.getOwnPropertyDescriptor(Reflect,'get'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='get'&&f.length===2&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "get is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.get",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.get,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "getOwnPropertyDescriptor standard own property and function descriptors",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor"
+      ],
+      "source": "var f=Reflect.getOwnPropertyDescriptor,d=Object.getOwnPropertyDescriptor(Reflect,'getOwnPropertyDescriptor'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='getOwnPropertyDescriptor'&&f.length===2&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "getOwnPropertyDescriptor is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.getOwnPropertyDescriptor,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "getPrototypeOf standard own property and function descriptors",
+      "guards": [
+        "Reflect.getPrototypeOf"
+      ],
+      "source": "var f=Reflect.getPrototypeOf,d=Object.getOwnPropertyDescriptor(Reflect,'getPrototypeOf'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='getPrototypeOf'&&f.length===1&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "getPrototypeOf is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.getPrototypeOf",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.getPrototypeOf,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "has standard own property and function descriptors",
+      "guards": [
+        "Reflect.has"
+      ],
+      "source": "var f=Reflect.has,d=Object.getOwnPropertyDescriptor(Reflect,'has'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='has'&&f.length===2&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "has is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.has",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.has,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "isExtensible standard own property and function descriptors",
+      "guards": [
+        "Reflect.isExtensible"
+      ],
+      "source": "var f=Reflect.isExtensible,d=Object.getOwnPropertyDescriptor(Reflect,'isExtensible'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='isExtensible'&&f.length===1&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "isExtensible is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.isExtensible",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.isExtensible,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "ownKeys standard own property and function descriptors",
+      "guards": [
+        "Reflect.ownKeys"
+      ],
+      "source": "var f=Reflect.ownKeys,d=Object.getOwnPropertyDescriptor(Reflect,'ownKeys'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='ownKeys'&&f.length===1&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "ownKeys is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.ownKeys",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.ownKeys,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "preventExtensions standard own property and function descriptors",
+      "guards": [
+        "Reflect.preventExtensions"
+      ],
+      "source": "var f=Reflect.preventExtensions,d=Object.getOwnPropertyDescriptor(Reflect,'preventExtensions'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='preventExtensions'&&f.length===1&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "preventExtensions is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.preventExtensions",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.preventExtensions,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "set standard own property and function descriptors",
+      "guards": [
+        "Reflect.set"
+      ],
+      "source": "var f=Reflect.set,d=Object.getOwnPropertyDescriptor(Reflect,'set'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='set'&&f.length===3&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "set is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.set",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.set,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "metadata",
+      "name": "setPrototypeOf standard own property and function descriptors",
+      "guards": [
+        "Reflect.setPrototypeOf"
+      ],
+      "source": "var f=Reflect.setPrototypeOf,d=Object.getOwnPropertyDescriptor(Reflect,'setPrototypeOf'),n=Object.getOwnPropertyDescriptor(f,'name'),l=Object.getOwnPropertyDescriptor(f,'length');var result=d.value===f&&d.writable&&!d.enumerable&&d.configurable&&f.name==='setPrototypeOf'&&f.length===2&&!n.writable&&!n.enumerable&&n.configurable&&!l.writable&&!l.enumerable&&l.configurable&&!Object.prototype.hasOwnProperty.call(f,'prototype');"
+    },
+    {
+      "group": "metadata",
+      "name": "setPrototypeOf is nonconstructible with valid ordinary arguments",
+      "guards": [
+        "Reflect.setPrototypeOf",
+        "Reflect.construct"
+      ],
+      "source": "var caught=false;try{Reflect.construct(Reflect.setPrototypeOf,[function(){},{},[]]);}catch(e){caught=e instanceof TypeError;}var result=caught;"
+    },
+    {
+      "group": "validation",
+      "name": "defineProperty rejects every primitive without key or descriptor access",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var calls=0,key={toString:function(){calls++;return 'x';}},desc={get value(){calls++;return 1;}},values=[null,undefined,1,'x',true,Symbol('x')],ok=true;for(var i=0;i<values.length;i++){try{Reflect.defineProperty(values[i],key,desc);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&calls===0;"
+    },
+    {
+      "group": "validation",
+      "name": "deleteProperty rejects every primitive without key or descriptor access",
+      "guards": [
+        "Reflect.deleteProperty"
+      ],
+      "source": "var calls=0,key={toString:function(){calls++;return 'x';}},desc={get value(){calls++;return 1;}},values=[null,undefined,1,'x',true,Symbol('x')],ok=true;for(var i=0;i<values.length;i++){try{Reflect.deleteProperty(values[i],key);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&calls===0;"
+    },
+    {
+      "group": "validation",
+      "name": "getOwnPropertyDescriptor rejects every primitive without key or descriptor access",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor"
+      ],
+      "source": "var calls=0,key={toString:function(){calls++;return 'x';}},desc={get value(){calls++;return 1;}},values=[null,undefined,1,'x',true,Symbol('x')],ok=true;for(var i=0;i<values.length;i++){try{Reflect.getOwnPropertyDescriptor(values[i],key);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&calls===0;"
+    },
+    {
+      "group": "validation",
+      "name": "getPrototypeOf rejects every primitive without key or descriptor access",
+      "guards": [
+        "Reflect.getPrototypeOf"
+      ],
+      "source": "var calls=0,key={toString:function(){calls++;return 'x';}},desc={get value(){calls++;return 1;}},values=[null,undefined,1,'x',true,Symbol('x')],ok=true;for(var i=0;i<values.length;i++){try{Reflect.getPrototypeOf(values[i]);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&calls===0;"
+    },
+    {
+      "group": "validation",
+      "name": "has rejects every primitive without key or descriptor access",
+      "guards": [
+        "Reflect.has"
+      ],
+      "source": "var calls=0,key={toString:function(){calls++;return 'x';}},desc={get value(){calls++;return 1;}},values=[null,undefined,1,'x',true,Symbol('x')],ok=true;for(var i=0;i<values.length;i++){try{Reflect.has(values[i],key);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&calls===0;"
+    },
+    {
+      "group": "validation",
+      "name": "isExtensible rejects every primitive without key or descriptor access",
+      "guards": [
+        "Reflect.isExtensible"
+      ],
+      "source": "var calls=0,key={toString:function(){calls++;return 'x';}},desc={get value(){calls++;return 1;}},values=[null,undefined,1,'x',true,Symbol('x')],ok=true;for(var i=0;i<values.length;i++){try{Reflect.isExtensible(values[i]);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&calls===0;"
+    },
+    {
+      "group": "validation",
+      "name": "ownKeys rejects every primitive without key or descriptor access",
+      "guards": [
+        "Reflect.ownKeys"
+      ],
+      "source": "var calls=0,key={toString:function(){calls++;return 'x';}},desc={get value(){calls++;return 1;}},values=[null,undefined,1,'x',true,Symbol('x')],ok=true;for(var i=0;i<values.length;i++){try{Reflect.ownKeys(values[i]);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&calls===0;"
+    },
+    {
+      "group": "validation",
+      "name": "preventExtensions rejects every primitive without key or descriptor access",
+      "guards": [
+        "Reflect.preventExtensions"
+      ],
+      "source": "var calls=0,key={toString:function(){calls++;return 'x';}},desc={get value(){calls++;return 1;}},values=[null,undefined,1,'x',true,Symbol('x')],ok=true;for(var i=0;i<values.length;i++){try{Reflect.preventExtensions(values[i]);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&calls===0;"
+    },
+    {
+      "group": "validation",
+      "name": "setPrototypeOf rejects every primitive without key or descriptor access",
+      "guards": [
+        "Reflect.setPrototypeOf"
+      ],
+      "source": "var calls=0,key={toString:function(){calls++;return 'x';}},desc={get value(){calls++;return 1;}},values=[null,undefined,1,'x',true,Symbol('x')],ok=true;for(var i=0;i<values.length;i++){try{Reflect.setPrototypeOf(values[i],{});ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&calls===0;"
+    },
+    {
+      "group": "validation",
+      "name": "defineProperty preserves abrupt key conversion identity",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var marker={},key={toString:function(){throw marker;}},caught;try{Reflect.defineProperty({},key,{value:3});}catch(e){caught=e;}var result=caught===marker;"
+    },
+    {
+      "group": "validation",
+      "name": "deleteProperty preserves abrupt key conversion identity",
+      "guards": [
+        "Reflect.deleteProperty"
+      ],
+      "source": "var marker={},key={toString:function(){throw marker;}},caught;try{Reflect.deleteProperty({},key);}catch(e){caught=e;}var result=caught===marker;"
+    },
+    {
+      "group": "validation",
+      "name": "getOwnPropertyDescriptor preserves abrupt key conversion identity",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor"
+      ],
+      "source": "var marker={},key={toString:function(){throw marker;}},caught;try{Reflect.getOwnPropertyDescriptor({},key);}catch(e){caught=e;}var result=caught===marker;"
+    },
+    {
+      "group": "validation",
+      "name": "has preserves abrupt key conversion identity",
+      "guards": [
+        "Reflect.has"
+      ],
+      "source": "var marker={},key={toString:function(){throw marker;}},caught;try{Reflect.has({},key);}catch(e){caught=e;}var result=caught===marker;"
+    },
+    {
+      "group": "apply",
+      "name": "strict receiver identity and indexed argument order",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var receiver={},list={length:3,0:4,1:5,2:6};function f(a,b,c){'use strict';return this===receiver&&arguments.length===3&&a===4&&b===5&&c===6;}var result=Reflect.apply(f,receiver,list);"
+    },
+    {
+      "group": "apply",
+      "name": "callability checked before list length",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var reads=0,ok=false,list={get length(){reads++;throw 4;}};try{Reflect.apply({},null,list);}catch(e){ok=e instanceof TypeError;}var result=ok&&reads===0;"
+    },
+    {
+      "group": "apply",
+      "name": "list must be an object unlike Function apply",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "function f(){return arguments.length;}var ok=true,values=[null,undefined,1,'x',false,Symbol()];for(var i=0;i<values.length;i++){try{Reflect.apply(f,null,values[i]);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&f.apply(null,null)===0&&f.apply(null,undefined)===0;"
+    },
+    {
+      "group": "apply",
+      "name": "length coerces once then reads live inherited entries",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var order='',p={get 1(){order+='b';return 7;}},a=Object.create(p);Object.defineProperty(a,'length',{get:function(){order+='l';return {valueOf:function(){order+='n';return 2;}};}});Object.defineProperty(a,'0',{get:function(){order+='a';return 3;}});var result=Reflect.apply(function(x,y){order+='c';return x+y;},null,a)===10&&order==='lnabc';"
+    },
+    {
+      "group": "apply",
+      "name": "list uses indexed reads and ignores iterator",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var iter=0,a={length:1,0:9};Object.defineProperty(a,Symbol.iterator,{get:function(){iter++;throw 4;}});var result=Reflect.apply(function(x){return x;},null,a)===9&&iter===0;"
+    },
+    {
+      "group": "apply",
+      "name": "holes yield undefined and include inherited values",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var a=[,2,,];Object.defineProperty(Array.prototype,'0',{value:7,configurable:true});var result=Reflect.apply(function(a,b,c){return arguments.length===3&&a===7&&b===2&&c===undefined;},null,a);delete Array.prototype[0];"
+    },
+    {
+      "group": "apply",
+      "name": "length mutation does not shorten snapshotted read count",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var a={length:2,get 0(){this.length=0;this[1]=8;return 4;}};var result=Reflect.apply(function(x,y){return arguments.length===2&&x===4&&y===8;},null,a);"
+    },
+    {
+      "group": "apply",
+      "name": "list getter abrupt completion precedes call",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var marker={},called=false,a={length:2,get 0(){throw marker;}},caught;try{Reflect.apply(function(){called=true;},null,a);}catch(e){caught=e;}var result=caught===marker&&!called;"
+    },
+    {
+      "group": "apply",
+      "name": "call exception retains identity",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var marker={},caught;try{Reflect.apply(function(){throw marker;},null,[]);}catch(e){caught=e;}var result=caught===marker;"
+    },
+    {
+      "group": "apply",
+      "name": "bound function ignores supplied this and prepends arguments",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var r={},f=function(a,b){'use strict';return this===r&&a===2&&b===3;};var result=Reflect.apply(f.bind(r,2),{},[3]);"
+    },
+    {
+      "group": "apply",
+      "name": "primitive strict receivers remain unchanged",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "function f(){'use strict';return this;}var result=Reflect.apply(f,undefined,[])===undefined&&Reflect.apply(f,null,[])===null&&Reflect.apply(f,7,[])===7;"
+    },
+    {
+      "group": "apply",
+      "name": "negative fractional length clamps to zero without index reads",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var reads=0,a={length:-0.25,get 0(){reads++;throw 3;}};var result=Reflect.apply(function(){return arguments.length;},null,a)===0&&reads===0;"
+    },
+    {
+      "group": "apply",
+      "name": "fractional positive length truncates",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var a={length:1.8,0:9,get 1(){throw 5;}};var result=Reflect.apply(function(x){return arguments.length===1&&x===9;},null,a);"
+    },
+    {
+      "group": "apply",
+      "name": "Symbol length throws before indexed access",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var reads=0,a={length:Symbol(),get 0(){reads++;}},caught=false;try{Reflect.apply(function(){},null,a);}catch(e){caught=e instanceof TypeError;}var result=caught&&reads===0;"
+    },
+    {
+      "group": "apply",
+      "name": "arrow lexical this and callable class distinction",
+      "guards": [
+        "Reflect.apply"
+      ],
+      "source": "var r={},arrow=(function(){return ()=>this;}).call(r),reads=0,caught=false;class C{}try{Reflect.apply(C,null,{get length(){reads++;return 0;}});}catch(e){caught=e instanceof TypeError;}var result=Reflect.apply(arrow,null,[])===r&&caught&&reads===1;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "new data descriptor uses false defaults",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var o={},ok=Reflect.defineProperty(o,'x',{value:3}),d=Object.getOwnPropertyDescriptor(o,'x');var result=ok===true&&d.value===3&&!d.writable&&!d.enumerable&&!d.configurable;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "inherited descriptor getters are visited in specification order",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var order='',proto={get enumerable(){order+='e';return true;},get configurable(){order+='c';return true;},get value(){order+='v';return 7;},get writable(){order+='w';return true;}},o={};var result=Reflect.defineProperty(o,'x',Object.create(proto))&&order==='ecvw'&&o.x===7&&Object.keys(o)[0]==='x';"
+    },
+    {
+      "group": "defineProperty",
+      "name": "key conversion precedes descriptor field reads",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var order='',key={toString:function(){order+='k';return 'x';}},d={get value(){order+='v';return 4;}};var result=Reflect.defineProperty({},key,d)&&order==='kv';"
+    },
+    {
+      "group": "defineProperty",
+      "name": "invalid descriptor throws after key conversion",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var calls=0,key={toString:function(){calls++;return 'x';}},ok=true,values=[null,undefined,3,'x',false,Symbol()];for(var i=0;i<values.length;i++){try{Reflect.defineProperty({},key,values[i]);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&calls===values.length;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "mixed descriptor throws even on nonextensible target",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var o=Object.preventExtensions({}),reads=0,caught=false;try{Reflect.defineProperty(o,'x',{get value(){reads++;return 1;},get:function(){}});}catch(e){caught=e instanceof TypeError;}var result=caught&&reads===1&&!Object.prototype.hasOwnProperty.call(o,'x');"
+    },
+    {
+      "group": "defineProperty",
+      "name": "noncallable accessor throws and preserves field ordering",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var order='',caught=false;try{Reflect.defineProperty({},'x',{get enumerable(){order+='e';return 1;},get get(){order+='g';return 3;},get set(){order+='s';return undefined;}});}catch(e){caught=e instanceof TypeError;}var result=caught&&order==='eg';"
+    },
+    {
+      "group": "defineProperty",
+      "name": "descriptor getter exceptions are never Boolean denial",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var marker={},caught,o={};try{Reflect.defineProperty(o,'x',{get value(){throw marker;}});}catch(e){caught=e;}var result=caught===marker&&!Object.prototype.hasOwnProperty.call(o,'x');"
+    },
+    {
+      "group": "defineProperty",
+      "name": "Object throws while Reflect returns false on denied extension",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var o=Object.preventExtensions({}),caught=false;try{Object.defineProperty(o,'x',{value:4});}catch(e){caught=e instanceof TypeError;}var result=Reflect.defineProperty(o,'x',{value:4})===false&&caught;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "inherited setter is never called while defining own data",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var calls=0,p={set x(v){calls++;}},o=Object.create(p);var result=Reflect.defineProperty(o,'x',{value:8})&&o.x===8&&calls===0;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "nonconfigurable data uses SameValue including signed zero and NaN",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var o={};Object.defineProperty(o,'a',{value:NaN});Object.defineProperty(o,'b',{value:-0});var result=Reflect.defineProperty(o,'a',{value:NaN})===true&&Reflect.defineProperty(o,'b',{value:0})===false&&Reflect.defineProperty(o,'b',{value:-0})===true;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "nonconfigurable attributes and kind cannot change",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var o={};Object.defineProperty(o,'x',{value:1});var result=!Reflect.defineProperty(o,'x',{writable:true})&&!Reflect.defineProperty(o,'x',{configurable:true})&&!Reflect.defineProperty(o,'x',{enumerable:true})&&!Reflect.defineProperty(o,'x',{get:function(){return 1;}})&&o.x===1;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "configurable descriptor transitions reset old slots",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var o={x:8};var a=Reflect.defineProperty(o,'x',{get:undefined}),d=Object.getOwnPropertyDescriptor(o,'x');var b=Reflect.defineProperty(o,'x',{value:9});var e=Object.getOwnPropertyDescriptor(o,'x');var result=a&&b&&d.get===undefined&&!('value' in d)&&e.value===9&&!e.writable&&!('get' in e);"
+    },
+    {
+      "group": "defineProperty",
+      "name": "empty descriptor succeeds on nonextensible existing property",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var o={x:4};Object.preventExtensions(o);var result=Reflect.defineProperty(o,'x',{})&&o.x===4;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "nonconfigurable accessors compare exact getter and setter",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var g=function(){return 1;},s=function(v){},o={};Object.defineProperty(o,'x',{get:g,set:s});var result=Reflect.defineProperty(o,'x',{get:g,set:s})&&!Reflect.defineProperty(o,'x',{get:function(){return 1;}})&&!Reflect.defineProperty(o,'x',{set:undefined});"
+    },
+    {
+      "group": "defineProperty",
+      "name": "symbol property key is never stringified",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var s=Symbol('x'),o={};var result=Reflect.defineProperty(o,{[Symbol.toPrimitive]:function(h){return s;}},{value:7})&&o[s]===7&&Object.getOwnPropertyNames(o).length===0;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "array index extends length and nonwritable length denies new indices",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var a=[];var ok=Reflect.defineProperty(a,'2',{value:9});Object.defineProperty(a,'length',{writable:false});var result=ok&&a.length===3&&a[2]===9&&!Reflect.defineProperty(a,'3',{value:8})&&a.length===3;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "array length shrinks with partial deletion and requested readonly rollback",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var a=[0,1,2,3];Object.defineProperty(a,'1',{configurable:false});var ok=Reflect.defineProperty(a,'length',{value:0,writable:false}),d=Object.getOwnPropertyDescriptor(a,'length');var result=ok===false&&a.length===2&&!('2' in a)&&!('3' in a)&&a[1]===1&&!d.writable;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "array length converts value twice in order",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var calls=0,v={valueOf:function(){calls++;return 1;}},a=[0,1,2];var result=Reflect.defineProperty(a,'length',{value:v})&&calls===2&&a.length===1;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "array length mismatched conversion throws RangeError without mutation",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var calls=0,v={valueOf:function(){return ++calls;}},a=[0,1,2],caught=false;try{Reflect.defineProperty(a,'length',{value:v});}catch(e){caught=e instanceof RangeError;}var result=caught&&calls===2&&a.length===3;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "array length conversion runs before rejecting readonly length",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var a=[0,1],calls=0;Object.defineProperty(a,'length',{writable:false});var result=Reflect.defineProperty(a,'length',{value:{valueOf:function(){calls++;return 1;}}})===false&&calls===2&&a.length===2;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "array length rereads current descriptor after conversion",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var a=[0,1,2],calls=0,v={valueOf:function(){calls++;if(calls===1)Object.defineProperty(a,'length',{writable:false});return 1;}};var result=Reflect.defineProperty(a,'length',{value:v})===false&&calls===2&&a.length===3;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "array length RangeError retains exact callback exception identity",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var a=[1,2],marker={},calls=0,caught;try{Reflect.defineProperty(a,'length',{value:{valueOf:function(){calls++;if(calls===2)throw marker;return 1;}}});}catch(e){caught=e;}var result=caught===marker&&calls===2&&a.length===2;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "mapped arguments update parameter then disconnect readonly cell",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "function f(a){var args=arguments,first=Reflect.defineProperty(args,'0',{value:8});var before=a;a=9;var second=Reflect.defineProperty(args,'0',{writable:false});a=10;return first&&second&&before===8&&args[0]===9&&a===10;}var result=f(3);"
+    },
+    {
+      "group": "defineProperty",
+      "name": "mapped arguments accessor disconnects parameter alias",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "function f(a){var ok=Reflect.defineProperty(arguments,'0',{get:function(){return 7;}});a=9;return ok&&arguments[0]===7&&a===9;}var result=f(3);"
+    },
+    {
+      "group": "defineProperty",
+      "name": "boxed UTF16 character allows only compatible definition",
+      "guards": [
+        "Reflect.defineProperty"
+      ],
+      "source": "var s=new String('\\ud83d\\ude00'),d=Object.getOwnPropertyDescriptor(s,'0');var result=Reflect.defineProperty(s,'0',{value:d.value})&&!Reflect.defineProperty(s,'0',{value:'x'})&&!Reflect.defineProperty(s,'0',{writable:true})&&s.length===2;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "typed element descriptor flags and numeric conversion",
+      "guards": [
+        "Reflect.defineProperty",
+        "Uint8Array"
+      ],
+      "source": "var a=new Uint8Array(1),calls=0;var ok=Reflect.defineProperty(a,'0',{value:{valueOf:function(){calls++;return 258;}}});var result=ok&&a[0]===2&&calls===1&&!Reflect.defineProperty(a,'0',{configurable:false})&&!Reflect.defineProperty(a,'0',{enumerable:false})&&!Reflect.defineProperty(a,'0',{writable:false});"
+    },
+    {
+      "group": "defineProperty",
+      "name": "invalid typed indices and incompatible attributes skip value conversion",
+      "guards": [
+        "Reflect.defineProperty",
+        "Uint8Array"
+      ],
+      "source": "var a=new Uint8Array(1),calls=0,v={valueOf:function(){calls++;return 2;}};var result=!Reflect.defineProperty(a,'3',{value:v})&&!Reflect.defineProperty(a,'-0',{value:v})&&!Reflect.defineProperty(a,'0',{value:v,writable:false})&&!Reflect.defineProperty(a,'0',{get:function(){return 2;}})&&calls===0;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "typed conversion exception is preserved",
+      "guards": [
+        "Reflect.defineProperty",
+        "Uint8Array"
+      ],
+      "source": "var a=new Uint8Array(1),marker={},caught;try{Reflect.defineProperty(a,'0',{value:{valueOf:function(){throw marker;}}});}catch(e){caught=e;}var result=caught===marker&&a[0]===0;"
+    },
+    {
+      "group": "defineProperty",
+      "name": "typed value conversion detachment completes true without writing",
+      "guards": [
+        "Reflect.defineProperty",
+        "ArrayBuffer.prototype.transfer"
+      ],
+      "source": "var b=new ArrayBuffer(1),a=new Uint8Array(b),calls=0;var ok=Reflect.defineProperty(a,'0',{value:{valueOf:function(){calls++;b.transfer();return 8;}}});var result=ok===true&&calls===1&&a.length===0;",
+      "modern": true
+    },
+    {
+      "group": "defineProperty",
+      "name": "typed descriptor getter detachment fails before value conversion",
+      "guards": [
+        "Reflect.defineProperty",
+        "ArrayBuffer.prototype.transfer"
+      ],
+      "source": "var b=new ArrayBuffer(1),a=new Uint8Array(b),calls=0;var ok=Reflect.defineProperty(a,'0',{get value(){b.transfer();return {valueOf:function(){calls++;return 8;}};}});var result=ok===false&&calls===0;",
+      "modern": true
+    },
+    {
+      "group": "deleteProperty",
+      "name": "missing and inherited deletion do not touch prototype",
+      "guards": [
+        "Reflect.deleteProperty"
+      ],
+      "source": "var p={x:1},o=Object.create(p);var result=Reflect.deleteProperty(o,'x')&&Reflect.deleteProperty(o,'missing')&&p.x===1&&o.x===1;"
+    },
+    {
+      "group": "deleteProperty",
+      "name": "nonconfigurable deletion returns false without throwing in strict caller",
+      "guards": [
+        "Reflect.deleteProperty"
+      ],
+      "source": "'use strict';var o={};Object.defineProperty(o,'x',{value:1});var result=Reflect.deleteProperty(o,'x')===false&&o.x===1;"
+    },
+    {
+      "group": "deleteProperty",
+      "name": "accessor deletion never invokes getter",
+      "guards": [
+        "Reflect.deleteProperty"
+      ],
+      "source": "var calls=0,o={get x(){calls++;return 1;}};var result=Reflect.deleteProperty(o,'x')&&!('x' in o)&&calls===0;"
+    },
+    {
+      "group": "deleteProperty",
+      "name": "array deletion preserves length and readonly length cannot delete",
+      "guards": [
+        "Reflect.deleteProperty"
+      ],
+      "source": "var a=[1,2];var result=Reflect.deleteProperty(a,'0')&&a.length===2&&!(0 in a)&&!Reflect.deleteProperty(a,'length');"
+    },
+    {
+      "group": "deleteProperty",
+      "name": "string virtual indices and length cannot delete",
+      "guards": [
+        "Reflect.deleteProperty"
+      ],
+      "source": "var o=new String('ab');var result=!Reflect.deleteProperty(o,'0')&&!Reflect.deleteProperty(o,'length')&&Reflect.deleteProperty(o,'2');"
+    },
+    {
+      "group": "deleteProperty",
+      "name": "typed valid index false invalid numeric index true",
+      "guards": [
+        "Reflect.deleteProperty",
+        "Uint8Array"
+      ],
+      "source": "var a=new Uint8Array(1);var result=!Reflect.deleteProperty(a,'0')&&Reflect.deleteProperty(a,'-0')&&Reflect.deleteProperty(a,'3')&&Reflect.deleteProperty(a,'NaN');"
+    },
+    {
+      "group": "deleteProperty",
+      "name": "mapped argument deletion disconnects alias",
+      "guards": [
+        "Reflect.deleteProperty"
+      ],
+      "source": "function f(a){var ok=Reflect.deleteProperty(arguments,'0');a=8;return ok&&!(0 in arguments)&&a===8;}var result=f(3);"
+    },
+    {
+      "group": "deleteProperty",
+      "name": "symbol deletion preserves same-description peer",
+      "guards": [
+        "Reflect.deleteProperty"
+      ],
+      "source": "var a=Symbol('x'),b=Symbol('x'),o={[a]:1,[b]:2};var result=Reflect.deleteProperty(o,a)&&!(a in o)&&o[b]===2;"
+    },
+    {
+      "group": "getOwnPropertyDescriptor",
+      "name": "inherited property does not produce own descriptor",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor"
+      ],
+      "source": "var o=Object.create({x:1});var result=Reflect.getOwnPropertyDescriptor(o,'x')===undefined;"
+    },
+    {
+      "group": "getOwnPropertyDescriptor",
+      "name": "returned data descriptor has complete writable enumerable fields",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor"
+      ],
+      "source": "var o={x:8},d=Reflect.getOwnPropertyDescriptor(o,'x');var result=d.value===8&&d.writable&&d.enumerable&&d.configurable&&Object.keys(d).join(',')==='value,writable,enumerable,configurable'&&Object.getPrototypeOf(d)===Object.prototype;"
+    },
+    {
+      "group": "getOwnPropertyDescriptor",
+      "name": "accessor descriptor never invokes accessor and preserves functions",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor"
+      ],
+      "source": "var calls=0,g=function(){calls++;},s=function(v){},o={};Object.defineProperty(o,'x',{get:g,set:s,enumerable:true});var d=Reflect.getOwnPropertyDescriptor(o,'x');var result=d.get===g&&d.set===s&&d.enumerable&&!d.configurable&&calls===0&&!('value' in d)&&Object.keys(d).join(',')==='get,set,enumerable,configurable';"
+    },
+    {
+      "group": "getOwnPropertyDescriptor",
+      "name": "returned descriptor is detached data not a live view",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor"
+      ],
+      "source": "var o={x:2},d=Reflect.getOwnPropertyDescriptor(o,'x');d.value=3;o.x=4;var result=d.value===3&&o.x===4&&Reflect.getOwnPropertyDescriptor(o,'x').value===4;"
+    },
+    {
+      "group": "getOwnPropertyDescriptor",
+      "name": "mapped argument descriptor reads current parameter",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor"
+      ],
+      "source": "function f(a){a=9;return Reflect.getOwnPropertyDescriptor(arguments,'0').value===9;}var result=f(3);"
+    },
+    {
+      "group": "getOwnPropertyDescriptor",
+      "name": "string descriptor represents actual UTF16 unit",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor"
+      ],
+      "source": "var s=new String('\\ud83d\\ude00'),d=Reflect.getOwnPropertyDescriptor(s,'1');var result=d.value.charCodeAt(0)===56832&&d.enumerable&&!d.writable&&!d.configurable;"
+    },
+    {
+      "group": "getOwnPropertyDescriptor",
+      "name": "typed descriptor virtual value and invalid numeric barrier",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor",
+        "Uint8Array"
+      ],
+      "source": "var a=new Uint8Array([9]),d=Reflect.getOwnPropertyDescriptor(a,'0');var result=d.value===9&&d.writable&&d.enumerable&&d.configurable&&Reflect.getOwnPropertyDescriptor(a,'-0')===undefined;"
+    },
+    {
+      "group": "getOwnPropertyDescriptor",
+      "name": "key coercion mutates target before live descriptor lookup",
+      "guards": [
+        "Reflect.getOwnPropertyDescriptor"
+      ],
+      "source": "var o={x:1},key={toString:function(){delete o.x;return 'x';}};var result=Reflect.getOwnPropertyDescriptor(o,key)===undefined;"
+    },
+    {
+      "group": "has",
+      "name": "own and inherited properties count without reading accessor values",
+      "guards": [
+        "Reflect.has"
+      ],
+      "source": "var calls=0,p={get x(){calls++;}},o=Object.create(p);o.y=2;var result=Reflect.has(o,'x')&&Reflect.has(o,'y')&&!Reflect.has(o,'z')&&calls===0;"
+    },
+    {
+      "group": "has",
+      "name": "undefined property values still count as present",
+      "guards": [
+        "Reflect.has"
+      ],
+      "source": "var result=Reflect.has({x:undefined},'x');"
+    },
+    {
+      "group": "has",
+      "name": "symbol lookup compares exact identity",
+      "guards": [
+        "Reflect.has"
+      ],
+      "source": "var a=Symbol('x'),b=Symbol('x');var result=Reflect.has({[a]:1},a)&&!Reflect.has({[a]:1},b);"
+    },
+    {
+      "group": "has",
+      "name": "typed invalid numeric index blocks prototype lookup",
+      "guards": [
+        "Reflect.has",
+        "Uint8Array"
+      ],
+      "source": "var p={'-0':9,'2':8},a=new Uint8Array(1);Object.setPrototypeOf(a,p);var result=Reflect.has(a,'0')&&!Reflect.has(a,'-0')&&!Reflect.has(a,'2');"
+    },
+    {
+      "group": "has",
+      "name": "string and array length own virtual properties",
+      "guards": [
+        "Reflect.has"
+      ],
+      "source": "var result=Reflect.has(new String('x'),'0')&&Reflect.has(new String('x'),'length')&&Reflect.has([],'length')&&!Reflect.has([],'0');"
+    },
+    {
+      "group": "has",
+      "name": "key coercion and live prototype mutation",
+      "guards": [
+        "Reflect.has"
+      ],
+      "source": "var o={},p={x:1},key={toString:function(){Object.setPrototypeOf(o,p);return 'x';}};var result=Reflect.has(o,key);"
+    },
+    {
+      "group": "getPrototypeOf",
+      "name": "ordinary null and intrinsic prototypes",
+      "guards": [
+        "Reflect.getPrototypeOf"
+      ],
+      "source": "var p={},o=Object.create(p);var result=Reflect.getPrototypeOf(o)===p&&Reflect.getPrototypeOf(Object.create(null))===null&&Reflect.getPrototypeOf([])===Array.prototype&&Reflect.getPrototypeOf(function(){})===Function.prototype;"
+    },
+    {
+      "group": "getPrototypeOf",
+      "name": "does not invoke shadow property or legacy accessor",
+      "guards": [
+        "Reflect.getPrototypeOf"
+      ],
+      "source": "var calls=0,o={get __proto__(){calls++;throw 4;},get prototype(){calls++;throw 4;}};var result=Reflect.getPrototypeOf(o)===Object.prototype&&calls===0;"
+    },
+    {
+      "group": "setPrototypeOf",
+      "name": "sets object or null and returns Boolean",
+      "guards": [
+        "Reflect.setPrototypeOf"
+      ],
+      "source": "var o={},p={x:1};var a=Reflect.setPrototypeOf(o,p),b=o.x===1,c=Reflect.setPrototypeOf(o,null);var result=a===true&&b&&c===true&&Reflect.getPrototypeOf(o)===null;"
+    },
+    {
+      "group": "setPrototypeOf",
+      "name": "prototype must be object or null without coercion",
+      "guards": [
+        "Reflect.setPrototypeOf"
+      ],
+      "source": "var o={},calls=0,v={valueOf:function(){calls++;return null;}},ok=true,values=[undefined,1,'x',false,Symbol()];for(var i=0;i<values.length;i++){try{Reflect.setPrototypeOf(o,values[i]);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok&&calls===0&&Reflect.setPrototypeOf(o,v)&&Reflect.getPrototypeOf(o)===v;"
+    },
+    {
+      "group": "setPrototypeOf",
+      "name": "same prototype succeeds on nonextensible object",
+      "guards": [
+        "Reflect.setPrototypeOf"
+      ],
+      "source": "var p={},o=Object.create(p);Object.preventExtensions(o);var result=Reflect.setPrototypeOf(o,p)&&!Reflect.setPrototypeOf(o,{})&&!Reflect.setPrototypeOf(o,null)&&Reflect.getPrototypeOf(o)===p;"
+    },
+    {
+      "group": "setPrototypeOf",
+      "name": "self and indirect cycles return false with no mutation",
+      "guards": [
+        "Reflect.setPrototypeOf"
+      ],
+      "source": "var a={},b=Object.create(a),old=Reflect.getPrototypeOf(a);var result=!Reflect.setPrototypeOf(a,a)&&!Reflect.setPrototypeOf(a,b)&&Reflect.getPrototypeOf(a)===old&&Reflect.getPrototypeOf(b)===a;"
+    },
+    {
+      "group": "setPrototypeOf",
+      "name": "Object prototype is immutable but same null succeeds",
+      "guards": [
+        "Reflect.setPrototypeOf"
+      ],
+      "source": "var result=Reflect.setPrototypeOf(Object.prototype,null)===true&&Reflect.setPrototypeOf(Object.prototype,{})===false&&Object.getPrototypeOf(Object.prototype)===null;"
+    },
+    {
+      "group": "setPrototypeOf",
+      "name": "Object wrapper throws for denied prototype change",
+      "guards": [
+        "Reflect.setPrototypeOf"
+      ],
+      "source": "var o=Object.preventExtensions({}),caught=false;try{Object.setPrototypeOf(o,null);}catch(e){caught=e instanceof TypeError;}var result=caught&&!Reflect.setPrototypeOf(o,null);"
+    },
+    {
+      "group": "isExtensible",
+      "name": "tracks actual extensibility independent of own names",
+      "guards": [
+        "Reflect.isExtensible"
+      ],
+      "source": "var o={extensible:false,preventExtensions:3};var first=Reflect.isExtensible(o);Object.preventExtensions(o);var result=first&&!Reflect.isExtensible(o);"
+    },
+    {
+      "group": "preventExtensions",
+      "name": "returns true and affects ordinary future definitions",
+      "guards": [
+        "Reflect.preventExtensions",
+        "Reflect.defineProperty",
+        "Reflect.isExtensible"
+      ],
+      "source": "var o={x:1};var result=Reflect.preventExtensions(o)===true&&!Reflect.isExtensible(o)&&Reflect.defineProperty(o,'x',{value:2})&&!Reflect.defineProperty(o,'y',{value:3})&&o.x===2;"
+    },
+    {
+      "group": "preventExtensions",
+      "name": "repeated prevention succeeds and allows deletions",
+      "guards": [
+        "Reflect.preventExtensions",
+        "Reflect.deleteProperty",
+        "Reflect.has"
+      ],
+      "source": "var o={x:1};var result=Reflect.preventExtensions(o)&&Reflect.preventExtensions(o)&&Reflect.deleteProperty(o,'x')&&!Reflect.has(o,'x');"
+    },
+    {
+      "group": "preventExtensions",
+      "name": "fixed typed arrays can be made nonextensible without freezing elements",
+      "guards": [
+        "Reflect.preventExtensions",
+        "Reflect.isExtensible",
+        "Reflect.defineProperty",
+        "Uint8Array"
+      ],
+      "source": "var a=new Uint8Array(1);var ok=Reflect.preventExtensions(a);a[0]=9;var result=ok&&!Reflect.isExtensible(a)&&a[0]===9&&!Reflect.defineProperty(a,'x',{value:3});"
+    },
+    {
+      "group": "preventExtensions",
+      "name": "resizable typed-array views refuse prevention",
+      "guards": [
+        "Reflect.preventExtensions",
+        "Reflect.isExtensible",
+        "ArrayBuffer.prototype.resize"
+      ],
+      "source": "var b=new ArrayBuffer(4,{maxByteLength:8}),a=new Uint8Array(b),f=new Uint8Array(b,0,1);var result=!Reflect.preventExtensions(a)&&!Reflect.preventExtensions(f)&&Reflect.isExtensible(a)&&Reflect.isExtensible(f);",
+      "modern": true
+    },
+    {
+      "group": "preventExtensions",
+      "name": "ordinary array prevention preserves writable length",
+      "guards": [
+        "Reflect.preventExtensions"
+      ],
+      "source": "var a=[0,1];var ok=Reflect.preventExtensions(a);a.length=1;var result=ok&&a.length===1&&Object.getOwnPropertyDescriptor(a,'length').writable;"
+    },
+    {
+      "group": "ownKeys",
+      "name": "integer string then insertion string then Symbol order",
+      "guards": [
+        "Reflect.ownKeys"
+      ],
+      "source": "var a=Symbol('a'),b=Symbol('b'),o={};o.z=1;o[5]=2;o[1]=3;o[a]=4;o.a=5;o[b]=6;Object.defineProperty(o,'hidden',{value:7});var k=Reflect.ownKeys(o);var result=k.length===7&&k[0]==='1'&&k[1]==='5'&&k[2]==='z'&&k[3]==='a'&&k[4]==='hidden'&&k[5]===a&&k[6]===b;"
+    },
+    {
+      "group": "ownKeys",
+      "name": "key collection never invokes values",
+      "guards": [
+        "Reflect.ownKeys"
+      ],
+      "source": "var calls=0,o={get x(){calls++;throw 5;}};var result=Reflect.ownKeys(o)[0]==='x'&&calls===0;"
+    },
+    {
+      "group": "ownKeys",
+      "name": "boxed string virtual indices precede length and extra keys",
+      "guards": [
+        "Reflect.ownKeys"
+      ],
+      "source": "var o=new String('ab');o.x=1;var result=Reflect.ownKeys(o).join(',')==='0,1,length,x';"
+    },
+    {
+      "group": "ownKeys",
+      "name": "typed virtual indices precede extra keys",
+      "guards": [
+        "Reflect.ownKeys",
+        "Uint8Array"
+      ],
+      "source": "var o=new Uint8Array(2);o.x=1;var result=Reflect.ownKeys(o).join(',')==='0,1,x';"
+    },
+    {
+      "group": "getOwnPropertyDescriptor",
+      "name": "Object variant boxes primitive before yielding key conversion",
+      "guards": [
+        "Object.getOwnPropertyDescriptor"
+      ],
+      "source": "var calls=0,key={[Symbol.toPrimitive]:function(h){calls++;return '1';}},d=Object.getOwnPropertyDescriptor('abc',key);var result=calls===1&&d.value==='b'&&d.enumerable&&!d.writable&&!d.configurable;"
+    },
+    {
+      "group": "getOwnPropertyDescriptor",
+      "name": "Object variant rejects nullish target before key callbacks",
+      "guards": [
+        "Object.getOwnPropertyDescriptor"
+      ],
+      "source": "var calls=0,key={toString:function(){calls++;return 'x';}},ok=true;try{Object.getOwnPropertyDescriptor(null,key);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}try{Object.getOwnPropertyDescriptor(undefined,key);ok=false;}catch(e){ok=ok&&e instanceof TypeError;}var result=ok&&calls===0;"
+    }
+  ]
+}

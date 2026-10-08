@@ -92,50 +92,24 @@ impl JsRuntime {
                 JsException::type_error("cannot set prototype of null or undefined").into(),
             );
         }
-        let prototype = match prototype {
-            JsValue::Null => None,
-            JsValue::Object(id) => Some(id),
-            JsValue::HostObject(_) | JsValue::HostFunction(_) => {
-                return Err(JsException::type_error(
-                    "native objects as prototypes are not supported",
-                )
-                .into());
-            }
-            _ => return Err(JsException::type_error("prototype must be object or null").into()),
-        };
+        if !matches!(prototype, JsValue::Null) && !is_object(&prototype) {
+            return Err(JsException::type_error("prototype must be object or null").into());
+        }
         let id = match target {
             JsValue::Object(id) => id,
             JsValue::HostObject(_) | JsValue::HostFunction(_) => {
-                return Err(JsException::type_error(
-                    "native object prototype mutation is not supported",
+                return Err(JsException::unsupported(
+                    "native object prototype mutation is not implemented",
                 )
                 .into());
             }
+            // Object.setPrototypeOf returns primitives unchanged, but only
+            // after validating the supplied prototype's type.
             _ => return Ok(target),
         };
-        let object = self.get_object(id)?;
-        if object.prototype == prototype {
-            return Ok(target);
+        if !self.set_prototype_internal(id, prototype)? {
+            return Err(JsException::type_error("prototype mutation was rejected").into());
         }
-        if !object.extensible || id == self.object_prototype {
-            return Err(JsException::type_error(
-                "object prototype is immutable or object is not extensible",
-            )
-            .into());
-        }
-        let mut cursor = prototype;
-        for _ in 0..128 {
-            let Some(parent) = cursor else { break };
-            self.charge(1)?;
-            if parent == id {
-                return Err(JsException::type_error("cyclic prototype").into());
-            }
-            cursor = self.get_object(parent)?.prototype;
-        }
-        if cursor.is_some() {
-            return Err(JsError::Resource("prototype depth exceeded".into()).into());
-        }
-        self.get_object_mut(id)?.prototype = prototype;
         Ok(target)
     }
     pub(super) fn is_content_builtin(name: &str) -> bool {

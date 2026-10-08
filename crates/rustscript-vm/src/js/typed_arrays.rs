@@ -452,35 +452,49 @@ impl JsRuntime {
         destination: Option<u16>,
         host: &mut impl JsHost,
     ) -> Result<Option<InvocationResult>, Fault> {
-        let Some((id, n)) = self.typed_numeric(&target, name)? else {
+        let Some(allowed) = self.typed_descriptor_compatible(&target, name, &descriptor, host)?
+        else {
             return Ok(None);
         };
-        if !self.typed_valid(self.typed_view(id)?.ok_or_else(invalid)?, n)? {
+        if !allowed {
             return Err(JsException::type_error("invalid typed-array element definition").into());
-        }
-        for field in ["configurable", "enumerable", "writable"] {
-            if self.has(&descriptor, &pkey(field), host)?
-                && !self.get(&descriptor, &pkey(field), host)?.is_truthy()
-            {
-                return Err(
-                    JsException::type_error("incompatible typed-array element descriptor").into(),
-                );
-            }
-        }
-        if self.has(&descriptor, &pkey("get"), host)?
-            || self.has(&descriptor, &pkey("set"), host)?
-        {
-            return Err(
-                JsException::type_error("typed-array element cannot be an accessor").into(),
-            );
         }
         if self.has(&descriptor, &pkey("value"), host)? {
             let value = self.get(&descriptor, &pkey("value"), host)?;
+            let (id, n) = self.typed_numeric(&target, name)?.ok_or_else(invalid)?;
             return self
                 .typed_set_call(id, n, value, destination, host)
                 .map(Some);
         }
         Ok(Some(InvocationResult::Value(target)))
+    }
+
+    /// Normalized descriptor admission; value conversion occurs only after all
+    /// integer-indexed compatibility checks have succeeded.
+    pub(super) fn typed_descriptor_compatible(
+        &mut self,
+        target: &JsValue,
+        name: &Key,
+        descriptor: &JsValue,
+        host: &mut impl JsHost,
+    ) -> Result<Option<bool>, Fault> {
+        let Some((id, n)) = self.typed_numeric(target, name)? else {
+            return Ok(None);
+        };
+        if !self.typed_valid(self.typed_view(id)?.ok_or_else(invalid)?, n)? {
+            return Ok(Some(false));
+        }
+        for field in ["configurable", "enumerable", "writable"] {
+            if self.has(descriptor, &pkey(field), host)?
+                && !self.get(descriptor, &pkey(field), host)?.is_truthy()
+            {
+                return Ok(Some(false));
+            }
+        }
+        if self.has(descriptor, &pkey("get"), host)? || self.has(descriptor, &pkey("set"), host)? {
+            return Ok(Some(false));
+        }
+        Ok(Some(true))
     }
     pub(super) fn typed_integrity(
         &mut self,

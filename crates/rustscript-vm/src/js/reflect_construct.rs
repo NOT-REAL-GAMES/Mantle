@@ -14,7 +14,7 @@ fn invalid() -> JsError {
 }
 
 impl JsRuntime {
-    fn reflect_construct_intrinsic(&mut self) -> Result<JsValue, JsError> {
+    pub(super) fn reflect_construct_intrinsic(&mut self) -> Result<JsValue, JsError> {
         if self.reflect_construct_intrinsic == 0 {
             let JsValue::Object(id) = self.builtin("[[reflectConstruct]]")? else {
                 return Err(invalid());
@@ -260,10 +260,9 @@ impl JsRuntime {
             },
             "arrayLike" => {
                 if !is_object(&arg(1)) {
-                    return Err(JsException::type_error(
-                        "Reflect.construct argument list is not an object",
-                    )
-                    .into());
+                    return Err(
+                        JsException::type_error("Reflect argument list is not an object").into(),
+                    );
                 }
                 arg(1)
             }
@@ -274,6 +273,10 @@ impl JsRuntime {
                 JsValue::Number(array_like::to_length(n) as f64)
             }
             "newList" => self.new_typed_list()?,
+            "apply" => {
+                let values = self.consume_constructor_list(&arg(2))?;
+                return self.invoke(arg(1), arg(3), values, destination, false, host);
+            }
             "construct" => {
                 let values = self.consume_constructor_list(&arg(2))?;
                 return self.invoke_target(

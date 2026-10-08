@@ -56,6 +56,8 @@ mod object_builtins;
 mod object_spread;
 #[path = "reflect_construct.rs"]
 mod reflect_construct;
+#[path = "reflect_operations.rs"]
+mod reflect_operations;
 #[path = "reflect_properties.rs"]
 mod reflect_properties;
 #[path = "regexp_compile.rs"]
@@ -516,6 +518,7 @@ pub struct JsRuntime {
     binary_intrinsic: u64,
     reflect_construct_intrinsic: u64,
     reflect_property_intrinsic: u64,
+    reflect_operations_intrinsic: u64,
     error_prototypes: BTreeMap<String, u64>,
     restricted_thrower: Option<u64>,
     frames: Vec<Frame>,
@@ -595,6 +598,7 @@ impl JsRuntime {
             binary_intrinsic: 0,
             reflect_construct_intrinsic: 0,
             reflect_property_intrinsic: 0,
+            reflect_operations_intrinsic: 0,
             error_prototypes: BTreeMap::new(),
             restricted_thrower: None,
             frames: Vec::new(),
@@ -3713,6 +3717,7 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.binary_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.reflect_construct_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.reflect_property_intrinsic))?;
+        self.charge_bytes(std::mem::size_of_val(&self.reflect_operations_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.argument_scratch))?;
         self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
         let as_id = |value| {
@@ -4123,12 +4128,8 @@ impl JsRuntime {
         }
         if matches!(
             name,
-            "Object.prototype.hasOwnProperty"
-                | "Object.prototype.propertyIsEnumerable"
-                | "Object.getOwnPropertyDescriptor"
-        ) && args
-            .get(usize::from(name == "Object.getOwnPropertyDescriptor"))
-            .is_some_and(is_object)
+            "Object.prototype.hasOwnProperty" | "Object.prototype.propertyIsEnumerable"
+        ) && args.first().is_some_and(is_object)
         {
             return self.property_builtin_conversion(name, this, args, destination, host);
         }
@@ -4546,6 +4547,18 @@ impl JsRuntime {
                 }
                 JsValue::Boolean(found)
             }
+            "Reflect.apply"
+            | "Reflect.deleteProperty"
+            | "Reflect.getOwnPropertyDescriptor"
+            | "Object.getOwnPropertyDescriptor"
+            | "Reflect.getPrototypeOf"
+            | "Reflect.has"
+            | "Reflect.isExtensible"
+            | "Reflect.preventExtensions"
+            | "Reflect.setPrototypeOf"
+            | "[[reflectOperations]]" => {
+                return self.call_reflect_operation(name, args, destination, host);
+            }
             "Object.getOwnPropertySymbols" | "Reflect.ownKeys" => {
                 self.symbol_own_keys(name, arg(0), host)?
             }
@@ -4582,55 +4595,6 @@ impl JsRuntime {
                 }
             }
             "Object.setPrototypeOf" => self.content_set_prototype(arg(0), arg(1))?,
-            "Object.getOwnPropertyDescriptor" => {
-                let target = self.box_value(arg(0))?;
-                let JsValue::Object(id) = target else {
-                    return Err(JsException::type_error("object required").into());
-                };
-                let property = self.coerce_property_key(&arg(1))?;
-                let descriptor = self.own_descriptor(id, &property)?;
-                if let Some(mut property) = descriptor {
-                    if let ObjectKind::Arguments {
-                        environment,
-                        mapped,
-                    } = &self.get_object(id)?.kind
-                        && let Some(binding) =
-                            property_index(&property.key).and_then(|index| mapped.get(&index))
-                    {
-                        property.value = self
-                            .name(*environment, binding)
-                            .unwrap_or(JsValue::Undefined);
-                    }
-                    let object = self.ordinary()?;
-                    let JsValue::Object(id) = object else {
-                        unreachable!()
-                    };
-                    if property.accessor {
-                        self.own_set(
-                            id,
-                            key("get"),
-                            property.getter.unwrap_or(JsValue::Undefined),
-                        )?;
-                        self.own_set(
-                            id,
-                            key("set"),
-                            property.setter.unwrap_or(JsValue::Undefined),
-                        )?;
-                    } else {
-                        self.own_set(id, key("value"), property.value)?;
-                        self.own_set(id, key("writable"), JsValue::Boolean(property.writable))?;
-                    }
-                    self.own_set(id, key("enumerable"), JsValue::Boolean(property.enumerable))?;
-                    self.own_set(
-                        id,
-                        key("configurable"),
-                        JsValue::Boolean(property.configurable),
-                    )?;
-                    object
-                } else {
-                    JsValue::Undefined
-                }
-            }
             "Object.preventExtensions" | "Object.freeze" | "Object.seal" => {
                 if let JsValue::Object(id) = arg(0) {
                     self.typed_integrity(id, name)?;
@@ -4856,9 +4820,26 @@ impl JsRuntime {
         descriptor: JsValue,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
+        if self.define_descriptor_result(target, name, descriptor, host)? {
+            Ok(())
+        } else {
+            Err(JsException::type_error("property definition was rejected").into())
+        }
+    }
+
+    // Applies an already normalized descriptor; guest descriptor getters and
+    // exotic numeric conversions run in descriptors.rs before reaching here.
+    fn define_descriptor_result(
+        &mut self,
+        target: JsValue,
+        name: Key,
+        descriptor: JsValue,
+        host: &mut impl JsHost,
+    ) -> Result<bool, Fault> {
         let JsValue::Object(id) = target else {
             return Err(JsException::type_error("descriptor target is not object").into());
         };
+        self.descriptor_definition_charge(id, &name)?;
         if !is_object(&descriptor) {
             return Err(JsException::type_error("property descriptor is not object").into());
         }
@@ -4871,9 +4852,9 @@ impl JsRuntime {
         }
         let old = self.own_descriptor(id, &name)?;
         if old.is_none() && !self.get_object(id)?.extensible {
-            return Err(JsException::type_error("object is not extensible").into());
+            return Ok(false);
         }
-        let mut property = old.clone().unwrap_or(Property {
+        let mut property = old.clone().unwrap_or_else(|| Property {
             key: name.clone(),
             value: JsValue::Undefined,
             getter: None,
@@ -4946,24 +4927,20 @@ impl JsRuntime {
                     !old.writable && (property.writable || !same_value(&property.value, &old.value))
                 };
             if incompatible {
-                return Err(JsException::type_error(
-                    "incompatible redefinition of non-configurable property",
-                )
-                .into());
+                return Ok(false);
             }
         }
         // Compatible redefinitions of immutable virtual characters need no
         // physical property; their descriptor is derived from the UTF-16 data.
         if self.string_index(id, &name)?.is_some() {
-            return Ok(());
+            return Ok(true);
         }
         if is_array_length {
-            return self.array_apply_length(id, property, true);
+            return self.array_apply_length_result(id, property);
         }
-        if is_array {
-            self.array_index_writable(id, &name, true)?;
+        if is_array && !self.array_index_writable(id, &name, false)? {
+            return Ok(false);
         }
-        self.charge_bytes(property.key.owned_bytes() + value_bytes(&property.value) + 128)?;
         let mapping = if let ObjectKind::Arguments {
             environment,
             mapped,
@@ -4975,14 +4952,18 @@ impl JsRuntime {
         } else {
             None
         };
+        if let Some((environment, binding)) = &mapping
+            && !property.accessor
+            && !has_value
+        {
+            property.value = self
+                .name(*environment, binding)
+                .unwrap_or(JsValue::Undefined);
+        }
+        self.charge_bytes(property.key.owned_bytes() + value_bytes(&property.value) + 128)?;
         if let Some((environment, binding)) = mapping {
             if has_value {
                 self.set_name(environment, binding.clone(), property.value.clone())?;
-            }
-            if !property.writable && !has_value {
-                property.value = self
-                    .name(environment, &binding)
-                    .unwrap_or(JsValue::Undefined);
             }
             if (has_get || has_set || !property.writable)
                 && let ObjectKind::Arguments { mapped, .. } = &mut self.get_object_mut(id)?.kind
@@ -5009,7 +4990,7 @@ impl JsRuntime {
                 .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
                 .value = value;
         }
-        Ok(())
+        Ok(true)
     }
     fn array_length(&mut self, value: &JsValue, host: &mut impl JsHost) -> Result<u64, Fault> {
         let length = self.get(value, &pkey("length"), host)?;
@@ -5666,6 +5647,9 @@ impl JsRuntime {
         if self.reflect_property_intrinsic != 0 {
             pending.push(self.reflect_property_intrinsic);
         }
+        if self.reflect_operations_intrinsic != 0 {
+            pending.push(self.reflect_operations_intrinsic);
+        }
         pending.extend(
             self.number_parse_intrinsics
                 .iter()
@@ -5700,6 +5684,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.binary_intrinsic)
             + std::mem::size_of_val(&self.reflect_construct_intrinsic)
             + std::mem::size_of_val(&self.reflect_property_intrinsic)
+            + std::mem::size_of_val(&self.reflect_operations_intrinsic)
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();
