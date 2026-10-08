@@ -32,6 +32,8 @@ mod date_coercion;
 mod descriptors;
 #[path = "dynamic_function.rs"]
 mod dynamic_function;
+#[path = "function_bind.rs"]
+mod function_bind;
 #[path = "gc_heap.rs"]
 mod gc_heap;
 #[path = "inspection.rs"]
@@ -480,6 +482,7 @@ pub struct JsRuntime {
     regex_prototype: u64,
     regexp_to_string_join: u64,
     number_parse_intrinsics: [u64; 2],
+    function_bind_intrinsics: [u64; 2],
     array_like_intrinsic: u64,
     array_species_intrinsic: u64,
     array_constructor: u64,
@@ -550,6 +553,7 @@ impl JsRuntime {
             regex_prototype: 0,
             regexp_to_string_join: 0,
             number_parse_intrinsics: [0; 2],
+            function_bind_intrinsics: [0; 2],
             array_like_intrinsic: 0,
             array_species_intrinsic: 0,
             array_constructor: 0,
@@ -3515,6 +3519,7 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.object_utility_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.regexp_to_string_join))?;
         self.charge_bytes(std::mem::size_of_val(&self.number_parse_intrinsics))?;
+        self.charge_bytes(std::mem::size_of_val(&self.function_bind_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_like_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_species_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_constructor))?;
@@ -3959,18 +3964,10 @@ impl JsRuntime {
                 return self.call_array_like_intrinsic(args, destination, host);
             }
             "Function.prototype.bind" => {
-                if self.type_of(&this) != "function" {
-                    return Err(JsException::type_error("bind receiver is not callable").into());
-                }
-                let values = self.copy_arguments(args.get(1..).unwrap_or_default())?;
-                self.object(
-                    ObjectKind::Bound {
-                        target: this,
-                        this: arg(0),
-                        args: values,
-                    },
-                    Some(self.function_prototype),
-                )?
+                return self.call_function_bind(this, args, destination, host);
+            }
+            "[[functionBind.length]]" | "[[functionBind.name]]" => {
+                return self.call_function_bind_metadata(name, args);
             }
             "Function.prototype.toString" => {
                 if self.type_of(&this) != "function" {
@@ -5419,6 +5416,12 @@ impl JsRuntime {
                 .copied()
                 .filter(|id| *id != 0),
         );
+        pending.extend(
+            self.function_bind_intrinsics
+                .iter()
+                .copied()
+                .filter(|id| *id != 0),
+        );
         pending.extend(self.module_environments.iter().copied());
         let mut bytes = self.symbol_agent.owned_bytes()
             + std::mem::size_of_val(&self.argument_scratch)
@@ -5429,6 +5432,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.object_utility_intrinsics)
             + std::mem::size_of_val(&self.regexp_to_string_join)
             + std::mem::size_of_val(&self.number_parse_intrinsics)
+            + std::mem::size_of_val(&self.function_bind_intrinsics)
             + std::mem::size_of_val(&self.array_like_intrinsic)
             + std::mem::size_of_val(&self.array_species_intrinsic)
             + std::mem::size_of_val(&self.array_constructor)
@@ -5813,7 +5817,11 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         ObjectKind::ObjectSpread(state) => state.heap_bytes(),
                         ObjectKind::NativeIterator(state) => state.heap_bytes(),
                         ObjectKind::Bound { target, this, args } => {
-                            value_bytes(target)
+                            (object.properties.capacity() * std::mem::size_of::<Property>())
+                                .saturating_sub(
+                                    object.properties.len() * (96 + std::mem::size_of::<JsValue>()),
+                                )
+                                + value_bytes(target)
                                 + value_bytes(this)
                                 + args.iter().map(value_bytes).sum::<usize>()
                                 + (args.capacity() - args.len()) * std::mem::size_of::<JsValue>()

@@ -3,6 +3,81 @@
 Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Bound-function metadata and prototype capture
+
+`Function.prototype.bind` now captures the target's internal prototype before
+metadata getters, performs an own-length check and an ordered ordinary name
+read, and installs readonly/nonenumerable/configurable
+own metadata. Number-only length handling retains infinity and large integers;
+names retain UTF-16 and lone surrogates. Getter callbacks use resumable frames.
+Bound targets, receivers, arguments, helper caches and descriptor/name storage
+remain rooted and accounted. Existing invocation and `newTarget` forwarding and
+all production limits remain unchanged.
+
+Opaque native `HostFunction` values lack a complete descriptor/prototype
+contract. Binding those values now produces explicit unsupported evidence before
+native invocation, replacing the earlier metadata-free admission. Heap-backed VM
+intrinsics remain supported. Proxy, foreign realms and restricted inherited
+Function `caller`/`arguments` accessors remain incomplete.
+
+The selection is frozen before execution: **eight complete source families,
+340 sources and 663 variants**, with a baseline of **567 pass / 60 fail / 36
+unsupported**. Release CLI results are **583 pass / 44 fail / 36 unsupported**:
+16 fail-to-pass transitions, all 567 previous passes retained, no resource or
+timeout outcomes, and unchanged upstream sources/metadata. The 28 new frontend
+tests and existing Array-species tests pass; **103 Node differentials** pass on
+both Node 18.16.1 and Node 24.19.0. Portable checks pass **1,135 Rust tests and
+2,195 Node checks**, formatting, workspace/target Clippy, the WASM build and
+standalone native probe. Two existing Rust ignores remain; Node has zero skips.
+New coverage includes nine VM tests. These probes do not establish page-WASM
+native imports. All five serial Apple builds pass, with four existing nonfatal
+AppIntents metadata warnings. Both macOS configurations pass **199 fixture
+assertions plus native button dispatch**; Release HTML5test passes **15 checks**
+with its **15/588** score and **306,955 microseconds** maximum active job time.
+
+Debug HTML5test remains blocked: **2,006,685 microseconds** maximum job time
+exceeds the unchanged two-second limit. Its 238 collections total **1,218,013
+microseconds** across jobs; result/interaction assertions and the pending-frame
+GPU capture remain failed. Independent Release verification completed while the
+aggregate native gate retains exit **1**. The user is AFK; physical readiness,
+installation, runtime and touch checks remain pending and are not attempted.
+No simulator was started.
+
+The full **macOS Release, offscreen GPU** run completes **80,410/80,410**:
+**34,540 pass / 7,996 fail / 37,739 unsupported / 72 harness / 63 resource**.
+All **34,524** previous passes remain. The **16 fail-to-pass** transitions are
+exactly the focused gains; every other category and reason remains unchanged.
+There are zero timeout, internal, verification and protocol outcomes. All 663
+focused native categories/reasons match the CLI. Ten native assertions pass,
+including progress, filter/pagination, GPU capture and balanced native activity.
+The completed GPU image was inspected. One activity token was acquired and
+released, with no token active after completion.
+
+The run took **94.523 seconds wall / 81.568 seconds active test work**. Peak VM
+heap was **4,428,419 bytes**, peak source buffers **2,771,357 bytes**, retained UI
+diagnostics **11,870,490 bytes**, and the full report **89,713,834 bytes**. Source
+buffers returned to zero. End-of-run process footprint was **183,305,248 bytes**,
+separate from VM heap accounting and blank/demo targets.
+
+Logical installed sizes including Test262 are **18.3408 MiB CLI / 21.0648 MiB
+macOS Xcode / 20.9169 MiB iOS**, below 64 MiB. All eight offscreen performance
+targets pass. Ten fresh processes record **204.034 ms median launch to first GPU
+submission** (204.862 ms to ready), ranging **192.294–1,279.578 ms**; the median
+meets 500 ms despite the first-start outlier. Blank/demo footprints before idle
+are **41.6259 / 49.5478 MiB**, falling to **35.0009 / 40.7197 MiB** afterward.
+Valid 30-second idle CPU is **0.06159% / 0.06773%** of one core. VM frames stay at
+**1 / 3** and GPU submissions at **2 / 3**. Owned texture bytes are
+**12,443,201 / 13,491,777**, buffer bytes **832 / 66,112**; swapchain storage is
+excluded. OS caches were retained; these are offscreen submission timings, not
+physical presentation or iPhone measurements.
+
+Frozen selections, initial oracle sources/spec extracts, raw reports, build
+provenance and measurements remain in `artifacts/test262-es2025/bound-functions/`.
+The source patch is preserved against `ad91dec`; existing Xcode-generated project
+and scheme edits remain excluded and unchanged. Apple build, browser-runtime,
+physical-device, page-WASM and worldwide iOS distribution gates remain separate.
+Full ES2025 parity is incomplete.
+
 ## Array species, concat spreadability and native work scheduling
 
 `map`, `filter`, `slice`, `splice` and `concat` now construct results through

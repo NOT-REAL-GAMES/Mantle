@@ -262,9 +262,28 @@ coercion and falling back to the Array brand only when the hook is undefined.
 Live length and indexed reads preserve holes, abrupt exits and safe-integer limits.
 Array subclasses preserve `newTarget` and read its prototype before argument
 validation. Other native builtin superclass support, Proxy and cross-realm object
-transfer remain explicit limitations. Ordinary guest functions now have readonly,
-configurable name/length properties and writable, nonconfigurable prototypes;
-bound-function name/length metadata remains incomplete.
+transfer remain explicit limitations. Ordinary guest functions have readonly,
+configurable name/length properties and writable, nonconfigurable prototypes.
+
+`Function.prototype.bind` captures the target's internal prototype before any
+metadata getter runs. It checks for an own `length`, reads it only when present,
+and uses primitive Number values without coercing other types. Finite lengths
+truncate, subtract the bound argument count and clamp to positive zero; positive
+infinity stays infinite. The subsequent ordinary `name` read accepts strings
+without conversion and prefixes `bound `, preserving UTF-16 and lone surrogates.
+Both own properties are readonly, nonenumerable and configurable. Rebinding
+observes the immediate target's current metadata and prototype; the result adds
+no own `prototype`, `caller` or `arguments` properties.
+
+Metadata getters run in resumable VM frames with original exception provenance.
+Bound slots retain the target, receiver and arguments through collection; private
+helper caches, descriptor capacity and temporary/retained name storage are charged.
+Existing call and `newTarget` forwarding remain shared with the argument-list
+implementation. Opaque `HostFunction` values lack the required own-descriptor and
+prototype contract: binding them now reports explicit unsupported evidence before
+native invocation, replacing the earlier metadata-free admission. Heap-backed VM
+intrinsics remain bindable. Proxy, cross-realm transfer and inherited restricted
+Function `caller`/`arguments` accessors remain separate missing capabilities.
 
 Short global identifier lookups convert names into fixed stack storage instead
 of repeatedly allocating property keys. Each read still checks the current own
