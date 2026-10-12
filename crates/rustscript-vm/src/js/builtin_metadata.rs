@@ -11,6 +11,59 @@ fn builtin_length(name: &str) -> Option<u8> {
         return Some(3);
     }
     Some(match name {
+        "Map"
+        | "Set"
+        | "Iterator"
+        | "Map.prototype.clear"
+        | "Map.prototype.entries"
+        | "Map.prototype.keys"
+        | "Map.prototype.values"
+        | "get Map.prototype.size"
+        | "get Map[Symbol.species]"
+        | "Set.prototype.clear"
+        | "Set.prototype.entries"
+        | "Set.prototype.keys"
+        | "Set.prototype.values"
+        | "get Set.prototype.size"
+        | "get Set[Symbol.species]"
+        | "MapIterator.prototype.next"
+        | "SetIterator.prototype.next"
+        | "Iterator.prototype.toArray"
+        | "IteratorHelper.prototype.next"
+        | "IteratorHelper.prototype.return"
+        | "IteratorWrapper.prototype.next"
+        | "IteratorWrapper.prototype.return"
+        | "get Iterator.prototype.constructor"
+        | "get Iterator.prototype.[Symbol.toStringTag]" => 0,
+        "Map.prototype.delete"
+        | "Map.prototype.forEach"
+        | "Map.prototype.get"
+        | "Map.prototype.has"
+        | "Set.prototype.add"
+        | "Set.prototype.delete"
+        | "Set.prototype.forEach"
+        | "Set.prototype.has"
+        | "Set.prototype.union"
+        | "Set.prototype.intersection"
+        | "Set.prototype.difference"
+        | "Set.prototype.symmetricDifference"
+        | "Set.prototype.isSubsetOf"
+        | "Set.prototype.isSupersetOf"
+        | "Set.prototype.isDisjointFrom"
+        | "Iterator.from"
+        | "Iterator.prototype.map"
+        | "Iterator.prototype.filter"
+        | "Iterator.prototype.take"
+        | "Iterator.prototype.drop"
+        | "Iterator.prototype.flatMap"
+        | "Iterator.prototype.reduce"
+        | "Iterator.prototype.forEach"
+        | "Iterator.prototype.some"
+        | "Iterator.prototype.every"
+        | "Iterator.prototype.find"
+        | "set Iterator.prototype.constructor"
+        | "set Iterator.prototype.[Symbol.toStringTag]" => 1,
+        "Map.groupBy" | "Map.prototype.set" => 2,
         "AggregateError" | "Promise.prototype.then" => 2,
         "Promise.withResolvers" | "get Promise[Symbol.species]" => 0,
         "Promise"
@@ -390,6 +443,9 @@ pub(super) fn is_constructor(name: &str) -> bool {
             | "AsyncFunction"
             | "AsyncGeneratorFunction"
             | "Promise"
+            | "Map"
+            | "Set"
+            | "Iterator"
             | "AggregateError"
             | "Array"
             | "String"
@@ -423,7 +479,14 @@ impl JsRuntime {
             "Array.get [Symbol.species]"
             | "ArrayBuffer.get [Symbol.species]"
             | "TypedArray.get [Symbol.species]"
-            | "get Promise[Symbol.species]" => "get [Symbol.species]",
+            | "get Promise[Symbol.species]"
+            | "get Map[Symbol.species]"
+            | "get Set[Symbol.species]" => "get [Symbol.species]",
+            "get Map.prototype.size" | "get Set.prototype.size" => "get size",
+            "get Iterator.prototype.constructor" => "get constructor",
+            "set Iterator.prototype.constructor" => "set constructor",
+            "get Iterator.prototype.[Symbol.toStringTag]" => "get [Symbol.toStringTag]",
+            "set Iterator.prototype.[Symbol.toStringTag]" => "set [Symbol.toStringTag]",
             "[[asyncIterator.self]]" => "[Symbol.asyncIterator]",
             "Iterator.prototype.[Symbol.iterator]" | "String.prototype.[Symbol.iterator]" => {
                 "[Symbol.iterator]"

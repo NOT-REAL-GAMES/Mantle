@@ -1,0 +1,531 @@
+{
+  "specification": "ECMA-262, 16th edition (2025)",
+  "cases": [
+    {
+      "group": "map",
+      "name": "SameValueZero preserves canonical zero, NaN, and identity",
+      "guards": [
+        "Map",
+        "Map.prototype.set",
+        "Map.prototype.get"
+      ],
+      "source": "var result=(function(){\nvar a={},b={},s=Symbol('k'),m=new Map();\nm.set(-0,'zero').set(NaN,'first').set(NaN,'nan').set(a,1).set(b,2).set(s,3).set('1',4).set(1,5);\nreturn m.size===7 && 1/m.keys().next().value===Infinity && m.get(NaN)==='nan' && m.get(a)===1 && m.get(b)===2 && m.get(s)===3 && m.get('1')===4 && m.get(1)===5;\n})();"
+    },
+    {
+      "group": "map",
+      "name": "Deletion and reinsertion changes order but updating does not",
+      "guards": [
+        "Map",
+        "Map.prototype.delete"
+      ],
+      "source": "var result=(function(){\nvar m=new Map([['a',1],['b',2],['c',3]]);m.set('a',4);m.delete('b');m.set('b',5);\nreturn JSON.stringify(Array.from(m))==='[[\"a\",4],[\"c\",3],[\"b\",5]]' && !m.delete('absent');\n})();"
+    },
+    {
+      "group": "map",
+      "name": "Existing iterators survive clear and new insertion until exhausted",
+      "guards": [
+        "Map",
+        "Map.prototype.clear",
+        "Map.prototype.entries"
+      ],
+      "source": "var result=(function(){\nvar m=new Map([[1,'a'],[2,'b']]),it=m.entries();var first=it.next();m.clear();m.set(3,'c');var next=it.next();var done=it.next();m.set(4,'d');\nreturn first.value[0]===1 && next.value[0]===3 && done.done && it.next().done;\n})();"
+    },
+    {
+      "group": "map",
+      "name": "Multiple live cursors observe deletion and reinsertion independently",
+      "guards": [
+        "Map",
+        "Map.prototype.keys",
+        "Map.prototype.values"
+      ],
+      "source": "var result=(function(){\nvar m=new Map([[1,1],[2,2],[3,3]]),a=m.keys(),b=m.values();a.next();a.next();b.next();m.delete(1);m.delete(3);m.set(1,9);\nreturn JSON.stringify(Array.from(a))==='[1]' && JSON.stringify(Array.from(b))==='[2,9]';\n})();"
+    },
+    {
+      "group": "map",
+      "name": "forEach sees appended keys and the original receiver",
+      "guards": [
+        "Map",
+        "Map.prototype.forEach"
+      ],
+      "source": "var result=(function(){\nvar m=new Map([[1,1],[2,2]]),ctx={},seen=[];m.forEach(function(v,k,obj){if(this!==ctx||obj!==m)throw 1;seen.push(k+':'+v);if(k===1){m.delete(2);m.set(3,4);}},ctx);\nreturn seen.join(',')==='1:1,3:4';\n})();"
+    },
+    {
+      "group": "map",
+      "name": "forEach survives clear and visits a reinserted key",
+      "guards": [
+        "Map",
+        "Map.prototype.forEach"
+      ],
+      "source": "var result=(function(){\nvar m=new Map([[1,1],[2,2]]),seen=[];m.forEach(function(v,k){seen.push(v);if(v===1){m.clear();m.set(1,3);}});return seen.join(',')==='1,3';\n})();"
+    },
+    {
+      "group": "map",
+      "name": "Constructor captures overridden adder once before iteration",
+      "guards": [
+        "Map",
+        "Map.prototype.set"
+      ],
+      "source": "var result=(function(){\nvar events=[],calls=0;class M extends Map{get set(){events.push('set');return function(k,v){calls++;Map.prototype.set.call(this,k,v);};}}\nvar iterable={get [Symbol.iterator](){events.push('iterator');return function(){var n=0;return {next:function(){return n++<2?{value:[n,n+10],done:false}:{done:true};}};};}};\nvar m=new M(iterable);return events.join(',')==='set,iterator' && calls===2 && m.get(2)===12;\n})();"
+    },
+    {
+      "group": "map",
+      "name": "Constructor closes an iterator on a malformed entry",
+      "guards": [
+        "Map"
+      ],
+      "source": "var result=(function(){\nvar closed=0,n=0;var iterable={[Symbol.iterator]:function(){return {next:function(){return {value:1,done:false};},return:function(){closed++;throw 'close';}};}};\ntry{new Map(iterable);}catch(e){return e instanceof TypeError&&closed===1;}return false;\n})();"
+    },
+    {
+      "group": "map",
+      "name": "Null constructor input does not read the adder",
+      "guards": [
+        "Map"
+      ],
+      "source": "var result=(function(){\nclass M extends Map{get set(){throw 'unexpected';}}var a=new M(null),b=new M(undefined);return a.size===0&&b.size===0;\n})();"
+    },
+    {
+      "group": "map",
+      "name": "Constructor prototype selection supports subclass internal slots",
+      "guards": [
+        "Map",
+        "Map.prototype.get"
+      ],
+      "source": "var result=(function(){\nclass M extends Map{}var m=new M([[1,2]]);return m instanceof M&&m instanceof Map&&m.get(1)===2&&Object.getPrototypeOf(M)===Map;\n})();"
+    },
+    {
+      "group": "group",
+      "name": "groupBy uses key identity and source indices",
+      "guards": [
+        "Map.groupBy"
+      ],
+      "source": "var result=(function(){\nvar a={},b={},seen=[];var m=Map.groupBy(['a','b','c'],function(v,i){seen.push(v+i);return i%2?a:b;});return m.size===2&&m.get(b).join('')==='ac'&&m.get(a).join('')==='b'&&seen.join(',')==='a0,b1,c2';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "group",
+      "name": "groupBy bypasses public set and its call receiver",
+      "guards": [
+        "Map.groupBy",
+        "Map.prototype.get"
+      ],
+      "source": "var result=(function(){\nvar original=Map.prototype.set;Map.prototype.set=function(){throw 'public set';};try{var m=Map.groupBy.call(null,[1,2,3],function(v){return v%2;});return m.get(1).join(',')==='1,3'&&m.get(0)[0]===2;}finally{Map.prototype.set=original;}\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "group",
+      "name": "groupBy closes on callback failure and preserves that failure",
+      "guards": [
+        "Map.groupBy"
+      ],
+      "source": "var result=(function(){\nvar seen=[],source={[Symbol.iterator]:function(){return {next:function(){return {value:1,done:false};},get return(){seen.push('return');throw 'close';}};}};\ntry{Map.groupBy(source,function(){throw 'callback';});}catch(e){return e==='callback'&&seen.join(',')==='return';}return false;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "group",
+      "name": "groupBy canonicalizes signed zero and NaN",
+      "guards": [
+        "Map.groupBy"
+      ],
+      "source": "var result=(function(){\nvar m=Map.groupBy([-0,0,NaN,NaN],function(v){return v;});var keys=Array.from(m.keys());return keys.length===2&&1/keys[0]===Infinity&&Number.isNaN(keys[1])&&m.get(0).length===2&&m.get(NaN).length===2;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "set",
+      "name": "Set has SameValueZero and stable insertion order",
+      "guards": [
+        "Set",
+        "Set.prototype.has"
+      ],
+      "source": "var result=(function(){\nvar a={},s=new Set([-0,0,NaN,NaN,a,a,'1',1]);var keys=Array.from(s);return s.size===5&&1/keys[0]===Infinity&&s.has(NaN)&&s.has(a)&&s.has('1')&&s.has(1);\n})();"
+    },
+    {
+      "group": "set",
+      "name": "Set aliases, entries and fluent add retain identity",
+      "guards": [
+        "Set",
+        "Set.prototype.add",
+        "Set.prototype.entries"
+      ],
+      "source": "var result=(function(){\nvar s=new Set([1,2]);return Set.prototype.keys===Set.prototype.values&&Set.prototype.values===Set.prototype[Symbol.iterator]&&s.add(3)===s&&JSON.stringify(Array.from(s.entries()))==='[[1,1],[2,2],[3,3]]';\n})();"
+    },
+    {
+      "group": "set",
+      "name": "Set forEach is live and passes value twice",
+      "guards": [
+        "Set",
+        "Set.prototype.forEach"
+      ],
+      "source": "var result=(function(){\nvar s=new Set([1,2]),seen=[],ctx={};s.forEach(function(v,k,obj){if(v!==k||obj!==s||this!==ctx)throw 1;seen.push(v);if(v===1){s.clear();s.add(3);}},ctx);return seen.join(',')==='1,3';\n})();"
+    },
+    {
+      "group": "set",
+      "name": "Set iterator is permanently done after exhaustion",
+      "guards": [
+        "Set",
+        "Set.prototype.delete",
+        "Set.prototype.values"
+      ],
+      "source": "var result=(function(){\nvar s=new Set([1]),it=s.values();it.next();s.delete(1);s.add(2);var v=it.next();it.next();s.add(3);return v.value===2&&it.next().done;\n})();"
+    },
+    {
+      "group": "algebra",
+      "name": "Set algebra preserves specified insertion ordering",
+      "guards": [
+        "Set.prototype.union",
+        "Set.prototype.intersection",
+        "Set.prototype.difference",
+        "Set.prototype.symmetricDifference"
+      ],
+      "source": "var result=(function(){\nvar a=new Set([1,2,3]),b=new Set([3,4,2]);return Array.from(a.union(b)).join(',')==='1,2,3,4'&&Array.from(a.intersection(b)).join(',')==='2,3'&&Array.from(a.difference(b)).join(',')==='1'&&Array.from(a.symmetricDifference(b)).join(',')==='1,4'&&a.size===3&&b.size===3;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "algebra",
+      "name": "Intersection uses smaller other set ordering",
+      "guards": [
+        "Set.prototype.intersection"
+      ],
+      "source": "var result=(function(){\nreturn Array.from(new Set([1,2,3,4]).intersection(new Set([3,1]))).join(',')==='3,1';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "algebra",
+      "name": "Set-like access occurs size, has, keys before calls",
+      "guards": [
+        "Set.prototype.union"
+      ],
+      "source": "var result=(function(){\nvar log=[],other={get size(){log.push('size');return 1;},get has(){log.push('has');return function(){log.push('call has');return false;};},get keys(){log.push('keys');return function(){log.push('call keys');return [2].values();};}};\nvar s=new Set([1]).union(other);return log.join(',')==='size,has,keys,call keys'&&Array.from(s).join(',')==='1,2';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "algebra",
+      "name": "Symmetric difference ignores duplicate other keys",
+      "guards": [
+        "Set.prototype.symmetricDifference"
+      ],
+      "source": "var result=(function(){\nvar other={size:4,has:function(){return false;},keys:function(){return [1,1,3,3].values();}};return Array.from(new Set([1,2]).symmetricDifference(other)).join(',')==='2,3';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "algebra",
+      "name": "Predicates accept set-like objects and close on early exit",
+      "guards": [
+        "Set.prototype.isSubsetOf",
+        "Set.prototype.isSupersetOf",
+        "Set.prototype.isDisjointFrom"
+      ],
+      "source": "var result=(function(){\nvar closed=0,other={size:1,has:function(v){return v===2;},keys:function(){return {next:function(){return {done:false,value:9};},return:function(){closed++;return {};}};}};\nreturn new Set([2]).isSubsetOf(other)&&!new Set([1,2]).isSupersetOf(other)&&closed===1&&new Set([1]).isDisjointFrom(new Set([2]));\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "algebra",
+      "name": "Normal early predicate completion yields to close errors",
+      "guards": [
+        "Set.prototype.isSupersetOf"
+      ],
+      "source": "var result=(function(){\nvar other={size:1,has:function(){return false;},keys:function(){return {next:function(){return {value:2,done:false};},return:function(){throw 'close';}};}};try{new Set([1,3]).isSupersetOf(other);}catch(e){return e==='close';}return false;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "algebra",
+      "name": "Algebra constructs intrinsic Set without species lookup",
+      "guards": [
+        "Set.prototype.union"
+      ],
+      "source": "var result=(function(){\nclass S extends Set{static get [Symbol.species](){throw 'species';}}var s=new S([1]);var u=s.union(new Set([2]));return Object.getPrototypeOf(u)===Set.prototype&&Array.from(u).join(',')==='1,2';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "algebra",
+      "name": "Set-like size conversion rejects NaN and negative values",
+      "guards": [
+        "Set.prototype.union"
+      ],
+      "source": "var result=(function(){\nvar bad=[NaN,-1,-Infinity],count=0;for(var v of bad){try{new Set().union({size:v,has:function(){return false;},keys:function(){return [].values();}});}catch(e){if(v!==v?e instanceof TypeError:e instanceof RangeError)count++;}}return count===3;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "iterator",
+      "name": "Iterator is abstract but subclasses inherit helper methods",
+      "guards": [
+        "Iterator",
+        "Iterator.prototype.toArray"
+      ],
+      "source": "var result=(function(){\nclass I extends Iterator{next(){return {done:true};}}var i=new I(),errors=0;try{Iterator();}catch(e){if(e instanceof TypeError)errors++;}try{new Iterator();}catch(e){if(e instanceof TypeError)errors++;}return errors===2&&i[Symbol.iterator]()===i&&i.toArray().length===0;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "iterator",
+      "name": "Iterator.from preserves native and derived iterator identity",
+      "guards": [
+        "Iterator.from",
+        "Set"
+      ],
+      "source": "var result=(function(){\nvar a=[1].values(),s=new Set([2]).values();class I extends Iterator{next(){return {done:true};}}var i=new I();return Iterator.from(a)===a&&Iterator.from(s)===s&&Iterator.from(i)===i;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "iterator",
+      "name": "Iterator.from captures next and forwards no arguments",
+      "guards": [
+        "Iterator.from"
+      ],
+      "source": "var result=(function(){\nvar seen=[],obj={next:function(){seen.push(arguments.length);return {value:3,done:false};},return:function(){seen.push(arguments.length);return {done:true};}};var it=Iterator.from(obj);obj.next=function(){throw 'new next';};return it.next(99).value===3&&it.return(88).done&&seen.join(',')==='0,0';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "iterator",
+      "name": "Iterator.from strings iterate code points and reject other primitives",
+      "guards": [
+        "Iterator.from",
+        "Iterator.prototype.toArray"
+      ],
+      "source": "var result=(function(){\nvar n=0;for(var v of [1,true,null,undefined,Symbol('x')]){try{Iterator.from(v);}catch(e){if(e instanceof TypeError)n++;}}return Iterator.from('A\ud83d\ude00\\ud800').toArray().length===3&&n===5;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "lazy",
+      "name": "Lazy pipeline computes only requested values and callback indices",
+      "guards": [
+        "Iterator.prototype.map",
+        "Iterator.prototype.filter",
+        "Iterator.prototype.take"
+      ],
+      "source": "var result=(function(){\nvar calls=[],it=[1,2,3,4].values().map(function(v,i){calls.push('m'+i);return v*2;}).filter(function(v,i){calls.push('f'+i);return v>2;}).take(2);if(calls.length!==0)return false;var out=it.toArray();return out.join(',')==='4,6'&&calls.join(',')==='m0,f0,m1,f1,m2,f2';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "lazy",
+      "name": "Drop never reads skipped value getters",
+      "guards": [
+        "Iterator.from",
+        "Iterator.prototype.drop"
+      ],
+      "source": "var result=(function(){\nvar i=0,reads=0,source={next:function(){var n=i++;return n<3?{done:false,get value(){reads++;return n;}}:{done:true};}};var a=Iterator.from(source).drop(2).toArray();return a.join(',')==='2'&&reads===1;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "lazy",
+      "name": "Take zero closes only when first advanced",
+      "guards": [
+        "Iterator.prototype.take"
+      ],
+      "source": "var result=(function(){\nvar closed=0,nexts=0,source={next:function(){nexts++;return {value:1,done:false};},return:function(){closed++;return {};}};var it=Iterator.from(source).take(0);if(closed!==0)return false;return it.next().done&&closed===1&&nexts===0;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "lazy",
+      "name": "Infinity and fractional limits retain specified semantics",
+      "guards": [
+        "Iterator.prototype.take",
+        "Iterator.prototype.drop"
+      ],
+      "source": "var result=(function(){\nreturn [1,2,3].values().take(Infinity).toArray().join(',')==='1,2,3'&&[1,2,3].values().drop(Infinity).toArray().length===0&&[1,2,3].values().take(1.9).toArray().join(',')==='1'&&[1,2,3].values().drop(1.9).toArray().join(',')==='2,3';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "lazy",
+      "name": "Invalid callbacks close before reading next",
+      "guards": [
+        "Iterator.prototype.map"
+      ],
+      "source": "var result=(function(){\nvar log=[],source={get next(){log.push('next');throw 'next';},return:function(){log.push('return');return {};}};try{Iterator.prototype.map.call(source,null);}catch(e){return e instanceof TypeError&&log.join(',')==='return';}return false;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "lazy",
+      "name": "Invalid limits close before reading next",
+      "guards": [
+        "Iterator.prototype.take"
+      ],
+      "source": "var result=(function(){\nvar log=[],source={get next(){log.push('next');throw 'next';},return:function(){log.push('return');return {};}};try{Iterator.prototype.take.call(source,-1);}catch(e){return e instanceof RangeError&&log.join(',')==='return';}return false;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "lazy",
+      "name": "Callback failure closes source but preserves original error",
+      "guards": [
+        "Iterator.prototype.map"
+      ],
+      "source": "var result=(function(){\nvar closed=0,source={next:function(){return {value:1,done:false};},return:function(){closed++;throw 'close';}};try{Iterator.from(source).map(function(){throw 'mapper';}).next();}catch(e){return e==='mapper'&&closed===1;}return false;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "lazy",
+      "name": "Underlying next failure does not close the source",
+      "guards": [
+        "Iterator.prototype.map"
+      ],
+      "source": "var result=(function(){\nvar closed=0,source={next:function(){throw 'step';},return:function(){closed++;return {};}};try{Iterator.from(source).map(function(v){return v;}).next();}catch(e){return e==='step'&&closed===0;}return false;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "lazy",
+      "name": "Lazy helper rejects reentrancy but a caught rejection permits progress",
+      "guards": [
+        "Iterator.prototype.map"
+      ],
+      "source": "var result=(function(){\nvar error=false,it=[1,2].values().map(function(v){try{it.next();}catch(e){error=e instanceof TypeError;}return v;});return it.next().value===1&&error&&it.next().value===2&&it.next().done;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "lazy",
+      "name": "Early return closes even an unstarted helper",
+      "guards": [
+        "Iterator.prototype.filter"
+      ],
+      "source": "var result=(function(){\nvar closed=0,source={next:function(){throw 'next';},return:function(){closed++;return {};}};var it=Iterator.from(source).filter(function(){return true;});return it.return().done&&closed===1&&it.next().done;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "flatmap",
+      "name": "flatMap is lazy and accepts direct inner iterators",
+      "guards": [
+        "Iterator.prototype.flatMap"
+      ],
+      "source": "var result=(function(){\nvar calls=0,it=[1,2].values().flatMap(function(v,i){calls++;var n=0;return {next:function(){return n++?{done:true}:{value:v+i,done:false};}};});return calls===0&&it.next().value===1&&calls===1&&it.next().value===3&&it.next().done;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "flatmap",
+      "name": "flatMap return closes inner then outer",
+      "guards": [
+        "Iterator.prototype.flatMap"
+      ],
+      "source": "var result=(function(){\nvar log=[],outer={next:function(){return {value:1,done:false};},return:function(){log.push('outer');return {};}};var it=Iterator.from(outer).flatMap(function(){return {next:function(){return {value:2,done:false};},return:function(){log.push('inner');return {};}};});it.next();return it.return().done&&log.join(',')==='inner,outer';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "flatmap",
+      "name": "flatMap rejects primitive strings and closes the outer iterator",
+      "guards": [
+        "Iterator.prototype.flatMap"
+      ],
+      "source": "var result=(function(){\nvar closed=0,source={next:function(){return {value:1,done:false};},return:function(){closed++;return {};}};try{Iterator.from(source).flatMap(function(){return 'ab';}).next();}catch(e){return e instanceof TypeError&&closed===1;}return false;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "consumers",
+      "name": "Reduce distinguishes absent initial accumulator from undefined",
+      "guards": [
+        "Iterator.prototype.reduce"
+      ],
+      "source": "var result=(function(){\nvar first=[2,3].values().reduce(function(a,b,i){return a+b+i;});var indices=[];var second=[2].values().reduce(function(a,b,i){indices.push(i);return a===undefined&&b===2;},undefined);var threw=false;try{[].values().reduce(function(){});}catch(e){threw=e instanceof TypeError;}return first===6&&second===true&&indices.join(',')==='0'&&threw;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "consumers",
+      "name": "forEach receives strict undefined this and consecutive indices",
+      "guards": [
+        "Iterator.prototype.forEach"
+      ],
+      "source": "var result=(function(){\nvar out=[];var returned=[4,5].values().forEach(function(v,i){'use strict';if(this!==undefined)throw 'this';out.push(v+i);});return returned===undefined&&out.join(',')==='4,6';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "consumers",
+      "name": "Some, every and find close on early completion",
+      "guards": [
+        "Iterator.prototype.some",
+        "Iterator.prototype.every",
+        "Iterator.prototype.find"
+      ],
+      "source": "var result=(function(){\nvar closed=0;function source(){var i=0;return Iterator.from({next:function(){return i<3?{value:++i,done:false}:{done:true};},return:function(){closed++;return {};}});}return source().some(function(v){return v===2;})&&!source().every(function(v){return v<2;})&&source().find(function(v){return v===2;})===2&&closed===3;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "consumers",
+      "name": "Natural exhaustion does not call return",
+      "guards": [
+        "Iterator.prototype.toArray"
+      ],
+      "source": "var result=(function(){\nvar closed=0,i=0;var it=Iterator.from({next:function(){return i++<2?{value:i,done:false}:{done:true};},return:function(){closed++;return {};}});return it.toArray().join(',')==='1,2'&&closed===0;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "metadata",
+      "name": "Intrinsic metadata, aliases and prototype brands",
+      "guards": [
+        "Map",
+        "Set",
+        "Map.groupBy"
+      ],
+      "source": "var result=(function(){\nvar size=Object.getOwnPropertyDescriptor(Map.prototype,'size'),species=Object.getOwnPropertyDescriptor(Set,Symbol.species);return Map.length===0&&Set.length===0&&Map.groupBy.length===2&&Map.prototype.set.length===2&&size.get.name==='get size'&&!size.enumerable&&size.configurable&&species.get.call(Map)===Map&&Map.prototype.entries===Map.prototype[Symbol.iterator]&&Object.prototype.toString.call(new Map())==='[object Map]'&&Object.prototype.toString.call(new Set())==='[object Set]';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "metadata",
+      "name": "Iterator accessors create own properties on derived receivers",
+      "guards": [
+        "Iterator"
+      ],
+      "source": "var result=(function(){\nclass I extends Iterator{next(){return {done:true};}}var p=Iterator.prototype,a=new I(),ctor=Object.getOwnPropertyDescriptor(p,'constructor'),tag=Object.getOwnPropertyDescriptor(p,Symbol.toStringTag);a.constructor=17;a[Symbol.toStringTag]='Custom';return p.constructor===Iterator&&a.constructor===17&&a[Symbol.toStringTag]==='Custom'&&ctor.get.name==='get constructor'&&ctor.set.name==='set constructor'&&tag.get.name==='get [Symbol.toStringTag]';\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "metadata",
+      "name": "Unbranded prototype receivers fail without gaining internal slots",
+      "guards": [
+        "Map.prototype.get",
+        "Set.prototype.add",
+        "Iterator.prototype.map"
+      ],
+      "source": "var result=(function(){\nvar n=0;try{Map.prototype.get.call(Map.prototype,1);}catch(e){if(e instanceof TypeError)n++;}try{Set.prototype.add.call(Set.prototype,1);}catch(e){if(e instanceof TypeError)n++;}var h=[].values().map(function(v){return v;});try{h.next.call({});}catch(e){if(e instanceof TypeError)n++;}return n===3;\n})();",
+      "modernReference": true
+    },
+    {
+      "group": "iterator",
+      "name": "Iterator.from rejects a primitive fallback when the string method is absent",
+      "guards": [
+        "Iterator.from"
+      ],
+      "modernReference": true,
+      "source": "var result=(function(){\nvar original=String.prototype[Symbol.iterator];String.prototype[Symbol.iterator]=undefined;try{try{Iterator.from('x');}catch(e){return e instanceof TypeError;}return false;}finally{String.prototype[Symbol.iterator]=original;}\n})();"
+    },
+    {
+      "group": "algebra",
+      "name": "Difference snapshots before calling other keys",
+      "guards": [
+        "Set.prototype.difference"
+      ],
+      "modernReference": true,
+      "source": "var result=(function(){\nvar s=new Set([1,2]);var other={size:0,has:function(){throw 'has';},keys:function(){s.add(3);return [1].values();}};var out=s.difference(other);return Array.from(out).join(',')==='2'&&Array.from(s).join(',')==='1,2,3';\n})();"
+    },
+    {
+      "group": "algebra",
+      "name": "Union snapshots after calling other keys",
+      "guards": [
+        "Set.prototype.union"
+      ],
+      "modernReference": true,
+      "source": "var result=(function(){\nvar s=new Set([1,2]);var other={size:0,has:function(){throw 'has';},keys:function(){s.add(3);return [4].values();}};return Array.from(s.union(other)).join(',')==='1,2,3,4';\n})();"
+    },
+    {
+      "group": "algebra",
+      "name": "Intersection revisits reinserted keys without duplicating its result",
+      "guards": [
+        "Set.prototype.intersection"
+      ],
+      "modernReference": true,
+      "source": "var result=(function(){\nvar s=new Set([1,2]),log=[],first=true;var other={size:9,has:function(v){log.push(v);if(first){first=false;s.delete(1);s.add(1);}return true;},keys:function(){throw 'keys';}};return Array.from(s.intersection(other)).join(',')==='1,2'&&log.join(',')==='1,2,1';\n})();"
+    },
+    {
+      "group": "flatmap",
+      "name": "An inner iterator step failure closes outer but not inner",
+      "guards": [
+        "Iterator.prototype.flatMap"
+      ],
+      "modernReference": true,
+      "source": "var result=(function(){\nvar log=[],outer={next:function(){return {value:1,done:false};},return:function(){log.push('outer');return {};}};var it=Iterator.from(outer).flatMap(function(){return {next:function(){throw 'inner step';},return:function(){log.push('inner');return {};}};});try{it.next();}catch(e){return e==='inner step'&&log.join(',')==='outer';}return false;\n})();"
+    },
+    {
+      "group": "algebra",
+      "name": "Symmetric difference tests live receiver membership after keys mutate it",
+      "guards": [
+        "Set.prototype.symmetricDifference"
+      ],
+      "modernReference": true,
+      "source": "var result=(function(){var s=new Set([1]),i=0;var other={size:0,has:function(){throw 'has';},keys:function(){return {next:function(){if(i++)return {done:true};s.delete(1);return {value:1,done:false};}};}};return Array.from(s.symmetricDifference(other)).join(',')==='1'&&s.size===0;})();"
+    }
+  ]
+}

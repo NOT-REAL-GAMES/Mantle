@@ -575,6 +575,46 @@ whose getter and setter share the realm's `%ThrowTypeError%`. Enumeration skips
 it; ordinary reads and writes still throw.
 Private records and suspended state are traced and charged.
 
+Strong `Map` and `Set` collections share an indexed arena with two AVL indexes:
+one for SameValueZero key lookup, one for insertion order. Lookup is logarithmic
+without guest key coercion; NaN and signed zero follow keyed-collection rules.
+Deletion releases owning key/value payloads immediately. Arena slots are reused,
+and retained capacity is charged to the heap. Live iterators track monotonic
+insertion identities, so deletion, reinsertion and `clear` preserve traversal
+semantics without retaining a growing list of deleted entries. Exhausted
+iterators release their collection root and cannot resume after later insertion.
+Weak collections require separate weak ownership semantics and remain absent.
+
+Collection constructors preserve `newTarget`, capture the mutable adder before
+acquiring an input iterator, and retain the specified IteratorClose boundaries.
+`forEach` observes live mutations and invokes callbacks through ordinary yielding
+VM frames. `Map.groupBy` groups by key identity, bypassing public `set` and custom
+constructor receivers. Set `union`, `intersection`, `difference`,
+`symmetricDifference`, `isSubsetOf`, `isSupersetOf` and `isDisjointFrom` accept
+set-like objects with observable `size`, `has` and `keys` access. Snapshot and
+live-membership ordering remain distinct for each algorithm. Results use the
+intrinsic Set prototype, without species lookup.
+
+The abstract `Iterator` constructor supports derived classes. `Iterator.from`
+captures `next`, preserves iterators already inheriting the intrinsic prototype,
+and otherwise creates a wrapper that forwards no arguments and preserves raw
+method results. Lazy `map`, `filter`, `take`, `drop` and `flatMap` helpers retain
+small branded states rather than materializing input sequences. The consumers
+`reduce`, `toArray`, `forEach`, `some`, `every` and `find` share the captured
+iterator protocol. Skipping with `drop` does not read skipped value getters;
+early completion, callback failures and nested flattening preserve their
+different close/error precedence. Reentrant calls enforce helper execution
+state, including the completed state of an unstarted helper during `return`.
+
+All observable operations use verified bytecode helpers. Active helper ownership
+is traced across native yields and abandoned on fatal termination or cancellation,
+releasing outer/inner records and callback payloads without executing guest
+cleanup. The production fuel, active-time and heap profiles remain unchanged.
+The local collections/iterator fixture runs in both Rust and Node checks; select
+Node24+ with `MANTLE_COLLECTIONS_ITERATORS_REFERENCE_NODE` for a modern reference.
+Node18 observations of APIs it predates are recorded explicitly, while Mantle
+must execute every case. STATUS.md records actual verification and remaining gaps.
+
 The callback methods `map`, `forEach`, `filter`, `every` and `some` skip empty
 ranges on ordinary sparse objects using bounded scans of current own/prototype
 properties. They reconsider candidates after every getter or callback; host

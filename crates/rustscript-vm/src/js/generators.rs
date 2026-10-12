@@ -62,6 +62,7 @@ pub(super) fn frame_heap_bytes(frame: &Frame) -> usize {
         + std::mem::size_of_val(&frame.generator)
         + std::mem::size_of_val(&frame.async_state)
         + std::mem::size_of_val(&frame.promise_combinator_finish)
+        + std::mem::size_of_val(&frame.iterator_helper_active)
         + std::mem::size_of_val(&frame.pending_class_init)
         + std::mem::size_of_val(&frame.caught_origin)
         + std::mem::size_of_val(&frame.incoming_arguments)
@@ -104,6 +105,7 @@ pub(super) fn trace_frame(frame: &Frame, pending: &mut Vec<u64>) {
     pending.extend(frame.generator);
     pending.extend(frame.async_state);
     pending.extend(frame.promise_combinator_finish);
+    pending.extend(frame.iterator_helper_active);
     pending.extend(frame.super_return);
     if let Some((class, receiver)) = frame.pending_class_init {
         pending.extend([class, receiver]);
@@ -414,6 +416,9 @@ impl JsRuntime {
     }
     /// Drop native owners when any active/suspended execution is abandoned.
     pub(super) fn release_frame_owners(&mut self, frame: &mut Frame) {
+        if let Some(id) = frame.iterator_helper_active.take() {
+            self.release_iterator_helper_active(id);
+        }
         if let Some(id) = frame.promise_combinator_finish.take() {
             self.release_combinator_finish(id);
         }

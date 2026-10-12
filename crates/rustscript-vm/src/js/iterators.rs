@@ -1076,7 +1076,7 @@ impl JsRuntime {
             12,
         )
     }
-    fn iterator_close_helper(&mut self) -> Result<JsValue, JsError> {
+    pub(super) fn iterator_close_helper(&mut self) -> Result<JsValue, JsError> {
         let name = "[[IteratorClose]]";
         if let Some(value) = self.cached_helper(name) {
             return Ok(value);

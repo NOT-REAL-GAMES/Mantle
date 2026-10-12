@@ -43,6 +43,8 @@ mod builtins_content;
 mod class_elements;
 #[path = "classes.rs"]
 mod classes;
+#[path = "collections.rs"]
+mod collections;
 #[path = "date_coercion.rs"]
 mod date_coercion;
 #[path = "descriptors.rs"]
@@ -65,6 +67,8 @@ mod inspection;
 #[cfg(test)]
 #[path = "is_html_dda_tests.rs"]
 mod is_html_dda_tests;
+#[path = "iterator_helpers.rs"]
+mod iterator_helpers;
 #[path = "iterators.rs"]
 mod iterators;
 #[path = "json.rs"]
@@ -385,6 +389,10 @@ enum ObjectKind {
     PromiseFunction(Box<promises::Function>),
     PromiseCombinator(Box<promise_combinators::CombinatorState>),
     IteratorRecord(Box<iterators::IteratorRecord>),
+    IteratorHelper(Box<iterator_helpers::IteratorHelper>),
+    IteratorWrapper(u64),
+    Collection(Box<collections::Collection>),
+    CollectionIterator(Box<collections::CollectionIterator>),
     ArgumentList(Box<arguments_list::ArgumentList>),
     ObjectSpread(Box<object_spread::SpreadState>),
     NameReference(Box<name_references::NameReference>),
@@ -556,6 +564,8 @@ struct Frame {
     typed_method_scratch: Option<u64>,
     array_copy_scratch: Option<u64>,
     promise_combinator_finish: Option<u64>,
+    /// Keep a lazy helper executing across yielded callbacks; abandon it on unwind.
+    iterator_helper_active: Option<u64>,
 }
 #[derive(Clone, Debug)]
 struct Invocation {
@@ -639,6 +649,11 @@ pub struct JsRuntime {
     string_iterator_prototype: u64,
     array_values_function: u64,
     iterator_intrinsics: [u64; 9],
+    collection_intrinsics: [u64; 7],
+    iterator_constructor: u64,
+    iterator_helper_prototype: u64,
+    iterator_wrapper_prototype: u64,
+    iterator_helper_intrinsic: u64,
     spread_intrinsics: [u64; 3],
     object_utility_intrinsics: [u64; 4],
     string_prototype: u64,
@@ -744,6 +759,11 @@ impl JsRuntime {
             string_iterator_prototype: 0,
             array_values_function: 0,
             iterator_intrinsics: [0; 9],
+            collection_intrinsics: [0; 7],
+            iterator_constructor: 0,
+            iterator_helper_prototype: 0,
+            iterator_wrapper_prototype: 0,
+            iterator_helper_intrinsic: 0,
             spread_intrinsics: [0; 3],
             object_utility_intrinsics: [0; 4],
             string_prototype: 0,
@@ -1925,7 +1945,7 @@ impl JsRuntime {
         self.charge_bytes(
             registers * std::mem::size_of::<JsValue>()
                 + std::mem::size_of::<Option<(String, JsLocation)>>()
-                + 8 * std::mem::size_of::<Option<u64>>()
+                + 9 * std::mem::size_of::<Option<u64>>()
                 + std::mem::size_of::<Option<Box<parameters::ParameterState>>>()
                 + std::mem::size_of::<Option<Vec<JsValue>>>()
                 + std::mem::size_of::<Option<(u64, u64)>>(),
@@ -1975,6 +1995,7 @@ impl JsRuntime {
             typed_method_scratch: None,
             array_copy_scratch: None,
             promise_combinator_finish: None,
+            iterator_helper_active: None,
         });
         Ok(())
     }
@@ -3438,6 +3459,19 @@ impl JsRuntime {
                 if name == "Promise" {
                     return self.call_promise_constructor(args, new_target, destination, host);
                 }
+                if matches!(name.as_str(), "Map" | "Set") {
+                    return self.construct_collection(&name, args, new_target, destination, host);
+                }
+                if name == "Iterator" {
+                    return self.call_iterator_helper_builtin(
+                        &name,
+                        this,
+                        args,
+                        destination,
+                        new_target,
+                        host,
+                    );
+                }
                 if name == "AsyncGeneratorFunction" {
                     return self.construct_dynamic_async_generator_function(
                         args,
@@ -4668,6 +4702,8 @@ impl JsRuntime {
         self.initialize_symbols()?;
         self.initialize_symbol_protocols()?;
         self.initialize_iterators()?;
+        self.initialize_iterator_helpers()?;
+        self.initialize_collections()?;
         self.initialize_generators()?;
         self.initialize_promises()?;
         self.initialize_async_generators()?;
@@ -4685,6 +4721,69 @@ impl JsRuntime {
         construct: bool,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
+        if matches!(
+            name,
+            "Map.prototype.clear"
+                | "Map.prototype.delete"
+                | "Map.prototype.entries"
+                | "Map.prototype.forEach"
+                | "Map.prototype.get"
+                | "Map.prototype.has"
+                | "Map.prototype.keys"
+                | "Map.prototype.set"
+                | "Map.prototype.values"
+                | "get Map.prototype.size"
+                | "get Map[Symbol.species]"
+                | "Map.groupBy"
+                | "Set.prototype.add"
+                | "Set.prototype.clear"
+                | "Set.prototype.delete"
+                | "Set.prototype.entries"
+                | "Set.prototype.forEach"
+                | "Set.prototype.has"
+                | "Set.prototype.keys"
+                | "Set.prototype.values"
+                | "get Set.prototype.size"
+                | "get Set[Symbol.species]"
+                | "Set.prototype.union"
+                | "Set.prototype.intersection"
+                | "Set.prototype.difference"
+                | "Set.prototype.symmetricDifference"
+                | "Set.prototype.isSubsetOf"
+                | "Set.prototype.isSupersetOf"
+                | "Set.prototype.isDisjointFrom"
+                | "MapIterator.prototype.next"
+                | "SetIterator.prototype.next"
+                | "[[collection]]"
+        ) {
+            return self.call_collection_builtin(name, this, args, destination, host);
+        }
+        if matches!(
+            name,
+            "Iterator.from"
+                | "Iterator.prototype.map"
+                | "Iterator.prototype.filter"
+                | "Iterator.prototype.take"
+                | "Iterator.prototype.drop"
+                | "Iterator.prototype.flatMap"
+                | "Iterator.prototype.reduce"
+                | "Iterator.prototype.toArray"
+                | "Iterator.prototype.forEach"
+                | "Iterator.prototype.some"
+                | "Iterator.prototype.every"
+                | "Iterator.prototype.find"
+                | "IteratorHelper.prototype.next"
+                | "IteratorHelper.prototype.return"
+                | "IteratorWrapper.prototype.next"
+                | "IteratorWrapper.prototype.return"
+                | "get Iterator.prototype.constructor"
+                | "set Iterator.prototype.constructor"
+                | "get Iterator.prototype.[Symbol.toStringTag]"
+                | "set Iterator.prototype.[Symbol.toStringTag]"
+                | "[[iteratorHelper]]"
+        ) {
+            return self.call_iterator_helper_builtin(name, this, args, destination, None, host);
+        }
         if matches!(
             name,
             "AsyncGenerator.prototype.next"
@@ -6320,6 +6419,22 @@ impl JsRuntime {
         );
         pending.extend(self.spread_intrinsics.iter().copied().filter(|id| *id != 0));
         pending.extend(
+            self.collection_intrinsics
+                .iter()
+                .copied()
+                .filter(|id| *id != 0),
+        );
+        pending.extend(
+            [
+                self.iterator_constructor,
+                self.iterator_helper_prototype,
+                self.iterator_wrapper_prototype,
+                self.iterator_helper_intrinsic,
+            ]
+            .into_iter()
+            .filter(|id| *id != 0),
+        );
+        pending.extend(
             self.object_utility_intrinsics
                 .iter()
                 .copied()
@@ -6418,6 +6533,8 @@ impl JsRuntime {
             + self.argument_scratch.capacity()
                 * std::mem::size_of::<arguments_list::ScratchAdmission>()
             + std::mem::size_of_val(&self.iterator_intrinsics)
+            + std::mem::size_of_val(&self.collection_intrinsics)
+            + 4 * std::mem::size_of::<u64>()
             + std::mem::size_of_val(&self.spread_intrinsics)
             + std::mem::size_of_val(&self.object_utility_intrinsics)
             + std::mem::size_of_val(&self.regexp_to_string_join)
@@ -6571,6 +6688,10 @@ impl JsRuntime {
                         ObjectKind::PromiseFunction(state) => state.trace(&mut pending),
                         ObjectKind::PromiseCombinator(state) => state.trace(&mut pending),
                         ObjectKind::IteratorRecord(state) => state.trace(&mut pending),
+                        ObjectKind::IteratorHelper(state) => state.trace(&mut pending),
+                        ObjectKind::IteratorWrapper(record) => pending.push(*record),
+                        ObjectKind::Collection(state) => state.trace(&mut pending),
+                        ObjectKind::CollectionIterator(state) => state.trace(&mut pending),
                         ObjectKind::ArgumentList(state) => state.trace(&mut pending),
                         ObjectKind::ObjectSpread(state) => state.trace(&mut pending),
                         ObjectKind::NameReference(state) => state.trace(&mut pending),
@@ -6923,6 +7044,16 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                             state.heap_bytes() + property_spare_bytes(object)
                         }
                         ObjectKind::IteratorRecord(state) => state.heap_bytes(),
+                        ObjectKind::IteratorHelper(state) => {
+                            state.heap_bytes() + property_spare_bytes(object)
+                        }
+                        ObjectKind::IteratorWrapper(_) => property_spare_bytes(object),
+                        ObjectKind::Collection(state) => {
+                            state.heap_bytes() + property_spare_bytes(object)
+                        }
+                        ObjectKind::CollectionIterator(state) => {
+                            state.heap_bytes() + property_spare_bytes(object)
+                        }
                         ObjectKind::ArgumentList(state) => state.heap_bytes(),
                         ObjectKind::ObjectSpread(state) => state.heap_bytes(),
                         ObjectKind::NameReference(state) => state.heap_bytes(),

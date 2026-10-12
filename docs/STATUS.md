@@ -3,6 +3,95 @@
 Date: 2026-10-12. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Broad compatibility milestone: Map, Set and synchronous Iterator helpers
+
+Strong `Map`/`Set`, `Map.groupBy`, the seven Set algebra methods, the abstract
+`Iterator` constructor, `Iterator.from`, lazy helpers and terminal consumers now
+run in the existing bytecode interpreter. Two AVL indexes share a reusable
+collection arena: lookup is logarithmic, live cursors preserve insertion order,
+and deletion releases key/value payloads without retaining tombstones. Iterator
+helpers retain bounded state across yielding callbacks and release owners on
+cancellation or fatal termination. No dependency or machine-code JIT is added.
+WeakMap, WeakSet and Object.groupBy remain absent. Authored Rustscript is unchanged.
+
+The full macOS native Release suite completes **80,410/80,410** with **67,975 pass /
+4,007 fail / 8,229 unsupported / 134 harness / 65 resource** and zero timeout,
+internal, verification or protocol outcomes. All **66,139 previous passes remain**,
+with **1,836 additional passes**, all previously failing. Raw pass share is
+**84.54%**, not an ES2025 conformance or project-completion percentage. Exact
+ordered identities, original sources and package pins were validated against
+committed `209b3ab`. No upstream tests, harness, verdict policy or production
+quota changed: ten million units, two seconds active work, 16 MiB accounted heap,
+and a six-second active-work diagnostic case deadline remain in force.
+
+The frozen source-selected focus covers **15,132 sources / 29,811 variants**:
+**28,055 pass / 665 fail / 1,065 unsupported / 24 harness / 2 resource**. All 26,231
+selected prior passes remain, with 1,824 gains and no parent wall timeouts.
+The full native run adds 12 gains outside the selection. The direct Map, Set and
+Iterator directories have **1,766 pass / 34 fail / 88 unsupported**; all 34 failures
+require the still-absent WeakMap or WeakSet in receiver-brand probes. These
+dependencies remain explicit failures. No new full-suite resource outcome occurs.
+The supplemental raw-diagnostic comparison retains four fail-to-fail message
+changes: the WeakMap size-brand probes and Symbol.species getter-name probes now
+reach later blockers. All 65 resource cases retain their non-statistical diagnostics.
+
+Original-source review distinguishes behavior, metadata, error-only, smoke and
+mixed assertions for every gain. TypeError-only probes can remain ambiguous
+without an existence guard; some purported iterator-close tests assert only an
+exception, and some helper tests complete without asserting their produced
+values. Four outside gains only smoke-test Object.seal, four assert subclass
+storage behavior, and four combine omitted-super errors with successful-super
+construction smoke. The 14 preexisting helper TypeError probes that passed while
+the helpers were absent remain qualified separately. Shared local controls use
+presence guards and assert successful operations, ordering and cleanup. Earlier
+async-test qualifications below still apply to the accumulated raw pass total.
+
+Portable verification passes **1,674 Rust tests / 3,381 Node tests**, formatting,
+workspace/all-target Clippy, WASM build/Clippy and the standalone native probe.
+Two old Rust ignores remain; Node skips none. All 56 shared local semantic cases
+also pass in Release with Node18 and Node24 reference observations. Node18's
+missing modern APIs are reported explicitly while Mantle executes every case.
+Additional VM tests cover storage-index invariants, slot reuse, actual payload
+release, long-key work charging, helper ownership and cancellation. Endless
+constructor/callback/helper controls yield and terminate uncatchably. Development
+compile, fixture-authoring and Clippy failures are retained with their corrections.
+Standalone probes do not establish the page-WASM native-import gate.
+
+All five serial Apple builds pass. Both macOS configurations pass **199 fixture
+assertions plus dispatch**. Release HTML5test passes **15/15**, score **23/588**,
+maximum job **281,599 us**. **Debug HTML5test still fails**, reaching **2,004,454 us**
+at `base.js:773:18`; all 13 failed/blocked assertions are retained. Full native
+Test262 UI checks pass **10/10**. Completed Test262, nonpass-filter and HTML5test
+GPU readbacks were inspected. Aggregate native acceptance remains four passed
+modes, one failed mode and five blocked physical modes. The iPhone is unavailable;
+no discovery, installation, launch or simulator was attempted. Offscreen pixels
+do not establish visible-surface presentation or physical touch behavior.
+
+Full-suite active work is **173.673 seconds**, versus 165.836 previously; increased
+execution coverage and uncontrolled host conditions prevent a speedup claim.
+Peak accounted VM heap is **6,177,408 bytes**, versus 6,140,873. Source buffers peak
+at **2,771,357 bytes** and return to zero; retained diagnostic UI uses **8,539,216
+bytes**, separately from VM heap. The raw report is **92,218,190 bytes**.
+
+Logical Release bundles including the corpus are **19.6810 MiB CLI / 22.5570 MiB
+macOS / 22.3936 MiB iOS**, below **64 MiB**. Corpus plus license remain **7,897,161
+bytes**, **33.39% of macOS / 33.63% of iOS**. All eight offscreen targets pass.
+Ten fresh processes on the cached host yield **185.315 ms median first GPU
+submission / 186.270 ms ready**, range **170.887–1,138.845 ms**, retaining the slow
+sample. Blank/demo settled footprint is **36,832,216 / 42,910,680 bytes**; valid
+30-second idle CPU is **0.07867% / 0.07450%** of one core. VM frame calls stay
+**1 / 3**, GPU submissions **2 / 3**, textures **12,443,201 / 13,491,777 bytes** and
+buffers **832 / 66,112 bytes**, excluding swapchain storage. These are offscreen
+Metal 2x observations; saved FPS preferences are unchanged.
+
+Evidence and the reproducible source patch based on `209b3ab` are under
+`artifacts/test262-es2025/collections-iterators/`: `candidate-01`,
+`development/portable-02`, `apple-final`, `focused-comparison.json`,
+`native-comparison-final.json`, `native-check-summary-final.json`, `review` and
+`final` identify source and results. Existing Xcode-generated edits remain
+untouched. ES2025 parity, broader browser runtime, physical-device validation
+and worldwide distribution remain open.
+
 ## Broad compatibility milestone: async generators and asynchronous iteration
 
 Async-generator declarations, expressions, public/private methods and dynamic
