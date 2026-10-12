@@ -7,6 +7,7 @@ enum DynamicFunctionKind {
     Ordinary,
     Generator,
     Async,
+    AsyncGenerator,
 }
 
 #[derive(Clone, Debug)]
@@ -82,6 +83,22 @@ impl JsRuntime {
             new_target,
             destination,
             DynamicFunctionKind::Async,
+            host,
+        )
+    }
+
+    pub(super) fn construct_dynamic_async_generator_function(
+        &mut self,
+        arguments: Vec<JsValue>,
+        new_target: JsValue,
+        destination: Option<u16>,
+        host: &mut impl JsHost,
+    ) -> Result<InvocationResult, Fault> {
+        self.construct_dynamic_goal(
+            arguments,
+            new_target,
+            destination,
+            DynamicFunctionKind::AsyncGenerator,
             host,
         )
     }
@@ -215,6 +232,12 @@ impl JsRuntime {
                         DynamicFunctionKind::Async => {
                             host.compile_async_function(parameters, body, "<AsyncFunction>")
                         }
+                        DynamicFunctionKind::AsyncGenerator => host
+                            .compile_async_generator_function(
+                                parameters,
+                                body,
+                                "<AsyncGeneratorFunction>",
+                            ),
                     };
                     let compiled = self.finish_host(host, result)?;
                     let function = compiled.function;
@@ -224,8 +247,18 @@ impl JsRuntime {
                         .get(function as usize)
                         .is_none_or(|f| {
                             f.arrow
-                                || f.generator != (state.kind == DynamicFunctionKind::Generator)
-                                || f.async_function != (state.kind == DynamicFunctionKind::Async)
+                                || f.generator
+                                    != matches!(
+                                        state.kind,
+                                        DynamicFunctionKind::Generator
+                                            | DynamicFunctionKind::AsyncGenerator
+                                    )
+                                || f.async_function
+                                    != matches!(
+                                        state.kind,
+                                        DynamicFunctionKind::Async
+                                            | DynamicFunctionKind::AsyncGenerator
+                                    )
                         })
                         || function == compiled.program.entry
                     {
@@ -260,6 +293,9 @@ impl JsRuntime {
                         DynamicFunctionKind::Ordinary => self.function_prototype,
                         DynamicFunctionKind::Generator => self.generator_function_prototype,
                         DynamicFunctionKind::Async => self.async_function_prototype,
+                        DynamicFunctionKind::AsyncGenerator => {
+                            self.async_generator_function_prototype
+                        }
                     },
                 };
                 // The name is metadata, not a named-expression self binding.

@@ -27,6 +27,12 @@ mod array_species;
 mod arrays;
 #[path = "async_functions.rs"]
 mod async_functions;
+#[path = "async_generator_intrinsics.rs"]
+mod async_generator_intrinsics;
+#[path = "async_generators.rs"]
+mod async_generators;
+#[path = "async_iterators.rs"]
+mod async_iterators;
 #[path = "binary_data.rs"]
 mod binary_data;
 #[path = "builtin_metadata.rs"]
@@ -310,6 +316,16 @@ pub trait JsHost {
             "bounded GeneratorFunction compilation is unavailable",
         ))
     }
+    fn compile_async_generator_function(
+        &mut self,
+        _parameters: &[Arc<[u16]>],
+        _body: &[u16],
+        _url: &str,
+    ) -> Result<JsDynamicFunction, JsException> {
+        Err(JsException::unsupported(
+            "bounded AsyncGeneratorFunction compilation is unavailable",
+        ))
+    }
     fn compile_async_function(
         &mut self,
         _parameters: &[Arc<[u16]>],
@@ -362,6 +378,8 @@ enum ObjectKind {
     Ordinary,
     IsHtmlDda,
     Generator(Box<generators::Generator>),
+    AsyncGenerator(Box<async_generators::AsyncGenerator>),
+    AsyncFromSyncIterator(Box<async_iterators::AsyncFromSyncIterator>),
     Promise(Box<promises::Promise>),
     PromiseCapability(Box<promises::Capability>),
     PromiseFunction(Box<promises::Function>),
@@ -607,6 +625,14 @@ pub struct JsRuntime {
     promise_combinator_intrinsic: u64,
     promise_unhandled: Vec<u64>,
     async_states: Vec<u64>,
+    async_generator_function_constructor: u64,
+    async_generator_function_prototype: u64,
+    async_generator_prototype: u64,
+    async_iterator_prototype: u64,
+    async_from_sync_iterator_prototype: u64,
+    async_generator_intrinsic: u64,
+    async_iterator_intrinsic: u64,
+
     array_prototype: u64,
     iterator_prototype: u64,
     array_iterator_prototype: u64,
@@ -704,6 +730,14 @@ impl JsRuntime {
             promise_combinator_intrinsic: 0,
             promise_unhandled: Vec::new(),
             async_states: Vec::new(),
+            async_generator_function_constructor: 0,
+            async_generator_function_prototype: 0,
+            async_generator_prototype: 0,
+            async_iterator_prototype: 0,
+            async_from_sync_iterator_prototype: 0,
+            async_generator_intrinsic: 0,
+            async_iterator_intrinsic: 0,
+
             array_prototype: 0,
             iterator_prototype: 0,
             array_iterator_prototype: 0,
@@ -1592,7 +1626,11 @@ impl JsRuntime {
             },
             Some(
                 if self.programs[program as usize].functions[function as usize].generator {
-                    self.generator_function_prototype
+                    if self.programs[program as usize].functions[function as usize].async_function {
+                        self.async_generator_function_prototype
+                    } else {
+                        self.generator_function_prototype
+                    }
                 } else if self.programs[program as usize].functions[function as usize]
                     .async_function
                 {
@@ -1604,14 +1642,21 @@ impl JsRuntime {
         )?;
         if let JsValue::Object(id) = &function_value {
             if !self.programs[program as usize].functions[function as usize].arrow
-                && !self.programs[program as usize].functions[function as usize].async_function
+                && (!self.programs[program as usize].functions[function as usize].async_function
+                    || self.programs[program as usize].functions[function as usize].generator)
             {
                 let generator =
                     self.programs[program as usize].functions[function as usize].generator;
                 let prototype = self.object(
                     ObjectKind::Ordinary,
                     Some(if generator {
-                        self.generator_prototype
+                        if self.programs[program as usize].functions[function as usize]
+                            .async_function
+                        {
+                            self.async_generator_prototype
+                        } else {
+                            self.generator_prototype
+                        }
                     } else {
                         self.object_prototype
                     }),
@@ -1945,9 +1990,12 @@ impl JsRuntime {
         match instruction {
             JsInstruction::GeneratorStart => self.generator_start()?,
             JsInstruction::Await { dst, value } => self.await_value(dst, self.reg(value), host)?,
-            JsInstruction::Yield { dst, value } => {
-                self.generator_yield(self.reg(value), generators::ResumePoint::Value(dst), false)?
-            }
+            JsInstruction::Yield { dst, value } => self.generator_yield(
+                self.reg(value),
+                generators::ResumePoint::Value(dst),
+                false,
+                host,
+            )?,
             JsInstruction::YieldResult {
                 mode,
                 value,
@@ -1956,6 +2004,7 @@ impl JsRuntime {
                 self.reg(result),
                 generators::ResumePoint::Result { mode, value },
                 true,
+                host,
             )?,
             JsInstruction::YieldDelegate { dst, value } => {
                 self.generator_delegate(self.reg(value), dst, host)?
@@ -2760,6 +2809,15 @@ impl JsRuntime {
                     );
                 }
             }
+            JsInstruction::GetAsyncIterator { dst, value } => {
+                self.async_iterator_get(self.reg(value), dst, host)?;
+            }
+            JsInstruction::AsyncIteratorStep { dst, iterator } => {
+                self.async_iterator_step(self.reg(iterator), dst, host)?;
+            }
+            JsInstruction::AsyncIteratorClose { iterator } => {
+                self.async_iterator_close(self.reg(iterator), host)?;
+            }
             JsInstruction::GetIterator { dst, value } => {
                 self.iterator_get(self.reg(value), dst, host)?;
             }
@@ -2774,7 +2832,9 @@ impl JsRuntime {
             }
             JsInstruction::IteratorValue { dst, iterator } => {
                 let value = self.iterator_value(&self.reg(iterator))?;
-                self.put(dst, value)?;
+                // iterator_value has admitted this payload before cloning it.
+                self.frames.last_mut().expect("executing frame").registers[usize::from(dst)] =
+                    value;
             }
             JsInstruction::IteratorClose { iterator } => {
                 self.iterator_close(self.reg(iterator), host)?;
@@ -2940,6 +3000,14 @@ impl JsRuntime {
         Ok(())
     }
     fn finish_return(&mut self, mut value: JsValue) -> Result<(), JsError> {
+        if self
+            .frames
+            .last()
+            .and_then(|f| f.generator)
+            .is_some_and(|id| self.is_async_generator(id))
+        {
+            return self.finish_async_generator(value, false);
+        }
         if self
             .frames
             .last()
@@ -3126,6 +3194,14 @@ impl JsRuntime {
                     return Ok(());
                 }
                 Completion::Throw { ref value, .. } => {
+                    if self
+                        .frames
+                        .last()
+                        .and_then(|f| f.generator)
+                        .is_some_and(|id| self.is_async_generator(id))
+                    {
+                        return self.finish_async_generator(value.clone(), true);
+                    }
                     if self
                         .frames
                         .last()
@@ -3361,6 +3437,15 @@ impl JsRuntime {
                 }
                 if name == "Promise" {
                     return self.call_promise_constructor(args, new_target, destination, host);
+                }
+                if name == "AsyncGeneratorFunction" {
+                    return self.construct_dynamic_async_generator_function(
+                        args,
+                        new_target
+                            .unwrap_or(JsValue::Object(self.async_generator_function_constructor)),
+                        destination,
+                        host,
+                    );
                 }
                 if name == "AsyncFunction" {
                     return self.construct_dynamic_async_function(
@@ -4194,7 +4279,7 @@ impl JsRuntime {
         Ok(object)
     }
     fn initialize(&mut self) -> Result<(), JsError> {
-        self.charge_bytes(9 * std::mem::size_of::<u64>() + 2 * std::mem::size_of::<Vec<u64>>())?;
+        self.charge_bytes(16 * std::mem::size_of::<u64>() + 2 * std::mem::size_of::<Vec<u64>>())?;
         self.charge_bytes(std::mem::size_of_val(&self.spread_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.object_utility_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.regexp_to_string_join))?;
@@ -4585,6 +4670,7 @@ impl JsRuntime {
         self.initialize_iterators()?;
         self.initialize_generators()?;
         self.initialize_promises()?;
+        self.initialize_async_generators()?;
         self.initialize_array_species()?;
         self.initialize_array_unscopables()?;
         self.collect();
@@ -4599,6 +4685,25 @@ impl JsRuntime {
         construct: bool,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
+        if matches!(
+            name,
+            "AsyncGenerator.prototype.next"
+                | "AsyncGenerator.prototype.return"
+                | "AsyncGenerator.prototype.throw"
+                | "[[asyncGenerator]]"
+        ) {
+            return self.call_async_generator_builtin(name, this, args, destination, host);
+        }
+        if matches!(
+            name,
+            "AsyncFromSyncIterator.prototype.next"
+                | "AsyncFromSyncIterator.prototype.return"
+                | "AsyncFromSyncIterator.prototype.throw"
+                | "[[asyncIterator]]"
+                | "[[asyncIterator.self]]"
+        ) {
+            return self.call_async_iterator_builtin(name, this, args, destination, host);
+        }
         if matches!(
             name,
             "Generator.prototype.next" | "Generator.prototype.throw" | "Generator.prototype.return"
@@ -6290,6 +6395,13 @@ impl JsRuntime {
                 self.async_function_prototype,
                 self.promise_intrinsic,
                 self.promise_combinator_intrinsic,
+                self.async_generator_function_constructor,
+                self.async_generator_function_prototype,
+                self.async_generator_prototype,
+                self.async_iterator_prototype,
+                self.async_from_sync_iterator_prototype,
+                self.async_generator_intrinsic,
+                self.async_iterator_intrinsic,
             ]
             .into_iter()
             .filter(|id| *id != 0),
@@ -6297,7 +6409,7 @@ impl JsRuntime {
         pending.extend(self.module_environments.iter().copied());
         pending.extend(self.promise_unhandled.iter().copied());
         let mut bytes = self.frames.capacity() * std::mem::size_of::<Frame>()
-            + 9 * std::mem::size_of::<u64>()
+            + 16 * std::mem::size_of::<u64>()
             + 2 * std::mem::size_of::<Vec<u64>>()
             + (self.promise_unhandled.capacity() + self.async_states.capacity())
                 * std::mem::size_of::<u64>()
@@ -6452,6 +6564,8 @@ impl JsRuntime {
                         ObjectKind::Json(state) => state.trace(&mut pending),
                         ObjectKind::DynamicFunction(state) => state.trace(&mut pending),
                         ObjectKind::Generator(state) => state.trace(&mut pending),
+                        ObjectKind::AsyncGenerator(state) => state.trace(&mut pending),
+                        ObjectKind::AsyncFromSyncIterator(state) => state.trace(&mut pending),
                         ObjectKind::Promise(state) => state.trace(&mut pending),
                         ObjectKind::PromiseCapability(state) => state.trace(&mut pending),
                         ObjectKind::PromiseFunction(state) => state.trace(&mut pending),
@@ -6640,6 +6754,9 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::RunFinally { .. }
                 | JsInstruction::EndFinally
                 | JsInstruction::PopFinally
+                | JsInstruction::GetAsyncIterator { .. }
+                | JsInstruction::AsyncIteratorStep { .. }
+                | JsInstruction::AsyncIteratorClose { .. }
                 | JsInstruction::GetIterator { .. }
                 | JsInstruction::GetIteratorFromMethod { .. }
                 | JsInstruction::ArgumentsNew { .. }
@@ -6798,6 +6915,12 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                                         object.properties.len()
                                             * (96 + std::mem::size_of::<JsValue>()),
                                     )
+                        }
+                        ObjectKind::AsyncGenerator(state) => {
+                            state.heap_bytes() + property_spare_bytes(object)
+                        }
+                        ObjectKind::AsyncFromSyncIterator(state) => {
+                            state.heap_bytes() + property_spare_bytes(object)
                         }
                         ObjectKind::IteratorRecord(state) => state.heap_bytes(),
                         ObjectKind::ArgumentList(state) => state.heap_bytes(),
@@ -7344,6 +7467,25 @@ impl JsRuntime {
         code: Vec<JsInstruction>,
         registers: u16,
     ) -> Result<JsValue, JsError> {
+        self.save_execution_helper(name, params, code, registers, false)
+    }
+    pub(super) fn save_async_helper(
+        &mut self,
+        name: String,
+        params: Vec<String>,
+        code: Vec<JsInstruction>,
+        registers: u16,
+    ) -> Result<JsValue, JsError> {
+        self.save_execution_helper(name, params, code, registers, true)
+    }
+    fn save_execution_helper(
+        &mut self,
+        name: String,
+        params: Vec<String>,
+        code: Vec<JsInstruction>,
+        registers: u16,
+        asynchronous: bool,
+    ) -> Result<JsValue, JsError> {
         let function = JsFunction {
             name,
             params,
@@ -7352,7 +7494,7 @@ impl JsRuntime {
             lexicals: Vec::new(),
             arrow: false,
             generator: false,
-            async_function: false,
+            async_function: asynchronous,
             code,
             register_count: registers,
             strict: true,

@@ -332,6 +332,7 @@ impl JsRuntime {
                 program, function, ..
             } = self.get_object(id)?.kind
             && self.programs[program as usize].functions[function as usize].async_function
+            && !self.programs[program as usize].functions[function as usize].generator
         {
             return self.invoke_async(id, this, args, destination, host);
         }

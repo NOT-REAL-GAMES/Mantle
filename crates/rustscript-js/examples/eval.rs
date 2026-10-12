@@ -50,6 +50,14 @@ impl JsHost for Host {
     ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
         self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::Async)
     }
+    fn compile_async_generator_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
+        self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::AsyncGenerator)
+    }
     fn compile_eval(
         &mut self,
         source: &[u16],
@@ -176,6 +184,7 @@ enum DynamicFunctionKind {
     Ordinary,
     Generator,
     Async,
+    AsyncGenerator,
 }
 
 impl Host {
@@ -190,6 +199,9 @@ impl Host {
             DynamicFunctionKind::Ordinary => rustscript_js::compile_function_profiled,
             DynamicFunctionKind::Generator => rustscript_js::compile_generator_function_profiled,
             DynamicFunctionKind::Async => rustscript_js::compile_async_function_profiled,
+            DynamicFunctionKind::AsyncGenerator => {
+                rustscript_js::compile_async_generator_function_profiled
+            }
         };
         let (result, profile) = compiler(
             url,

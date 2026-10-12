@@ -23,10 +23,10 @@ pub(super) enum ResumePoint {
 pub(super) struct Generator {
     pub(super) state: State,
     pub(super) frames: Vec<Frame>,
-    resume: ResumePoint,
+    pub(super) resume: ResumePoint,
 }
 impl Generator {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         Self {
             state: State::Executing,
             frames: Vec::new(),
@@ -142,15 +142,17 @@ pub(super) fn trace_frame(frame: &Frame, pending: &mut Vec<u64>) {
     }
 }
 impl JsRuntime {
-    fn generator(&self, id: u64) -> Result<&Generator, JsError> {
+    pub(super) fn generator(&self, id: u64) -> Result<&Generator, JsError> {
         match &self.get_object(id)?.kind {
             ObjectKind::Generator(state) => Ok(state),
+            ObjectKind::AsyncGenerator(state) => Ok(&state.execution),
             _ => Err(invalid()),
         }
     }
-    fn generator_mut(&mut self, id: u64) -> Result<&mut Generator, JsError> {
+    pub(super) fn generator_mut(&mut self, id: u64) -> Result<&mut Generator, JsError> {
         match &mut self.get_object_mut(id)?.kind {
             ObjectKind::Generator(state) => Ok(state),
+            ObjectKind::AsyncGenerator(state) => Ok(&mut state.execution),
             _ => Err(invalid()),
         }
     }
@@ -175,7 +177,11 @@ impl JsRuntime {
         self.own_set(id, key("done"), JsValue::Boolean(done))?;
         Ok(value_result)
     }
-    fn reserve_generator_frames(&mut self, id: u64, count: usize) -> Result<(), JsError> {
+    pub(super) fn reserve_generator_frames(
+        &mut self,
+        id: u64,
+        count: usize,
+    ) -> Result<(), JsError> {
         let old = self.generator(id)?.frames.capacity();
         if old >= count {
             return Ok(());
@@ -248,7 +254,7 @@ impl JsRuntime {
                 .ok_or_else(overflow)?,
         )
     }
-    fn yield_context(&self, private: bool) -> Result<(usize, u64), JsError> {
+    pub(super) fn yield_context(&self, private: bool) -> Result<(usize, u64), JsError> {
         let (root, id) = self.generator_root()?;
         let frame = self.frames.last().ok_or_else(invalid)?;
         let trusted =
@@ -291,6 +297,13 @@ impl JsRuntime {
         else {
             return Err(invalid().into());
         };
+        let asynchronous =
+            self.programs[frame.program as usize].functions[frame.function as usize].async_function;
+        let default_prototype = if asynchronous {
+            self.async_generator_prototype
+        } else {
+            self.generator_prototype
+        };
         let object = self.get_object(*function)?;
         // Generator functions always have a nonconfigurable own data prototype.
         // Its value is mutable, but its Get cannot invoke a guest accessor.
@@ -319,17 +332,24 @@ impl JsRuntime {
                     )
                     .into());
                 }
-                _ => self.generator_prototype,
+                _ => default_prototype,
             },
             _ => return Err(invalid().into()),
         };
         let object = self.object(
-            ObjectKind::Generator(Box::new(Generator::new())),
+            if asynchronous {
+                ObjectKind::AsyncGenerator(Box::new(async_generators::AsyncGenerator::new()))
+            } else {
+                ObjectKind::Generator(Box::new(Generator::new()))
+            },
             Some(prototype),
         )?;
         let JsValue::Object(id) = object else {
             unreachable!()
         };
+        if asynchronous {
+            self.track_async_state(id)?;
+        }
         self.frames.last_mut().ok_or_else(invalid)?.generator = Some(id);
         self.suspend_generator(id, self.frames.len() - 1, ResumePoint::Start, object)?;
         Ok(())
@@ -378,8 +398,12 @@ impl JsRuntime {
         value: JsValue,
         resume: ResumePoint,
         raw: bool,
+        host: &mut impl JsHost,
     ) -> Result<(), Fault> {
         let (root, id) = self.yield_context(raw)?;
+        if self.is_async_generator(id) {
+            return self.async_generator_yield(value, resume, raw, host);
+        }
         let result = if raw {
             value
         } else {
@@ -416,6 +440,10 @@ impl JsRuntime {
         }
     }
     pub(super) fn complete_generator(&mut self, id: u64) {
+        if self.is_async_generator(id) {
+            self.cancel_async_generator(id);
+            return;
+        }
         let result = (|| {
             let state = self.generator_mut(id)?;
             state.state = State::Completed;
@@ -555,7 +583,10 @@ impl JsRuntime {
         dst: u16,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
-        self.yield_context(false)?;
+        let (_, generator) = self.yield_context(false)?;
+        if self.is_async_generator(generator) {
+            return self.async_generator_delegate(value, dst, host);
+        }
         let helper = self.generator_delegate_helper()?;
         let read = self.iterator_intrinsic("[[iterator.read]]")?;
         let validate = self.iterator_intrinsic("[[iterator.object]]")?;

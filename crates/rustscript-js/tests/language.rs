@@ -186,7 +186,7 @@ fn regular_expression_literals_use_intrinsics_and_validate_before_execution() {
     assert_eq!(error.kind, rustscript_js::DiagnosticKind::Resource);
 }
 #[test]
-fn scope_and_syntax_errors_do_not_become_programs() {
+fn scope_and_syntax_errors_reject_while_async_generators_execute() {
     assert!(
         compile(
             "fixture:bad.js",
@@ -203,20 +203,9 @@ fn scope_and_syntax_errors_do_not_become_programs() {
         )
         .is_err()
     );
-    let generator_error = compile(
-        "fixture:future.js",
-        "async function* f(){}",
-        SourceTrust::TrustedFixture,
-    )
-    .unwrap_err();
-    assert_eq!(
-        generator_error.kind,
-        rustscript_js::DiagnosticKind::Unsupported,
-        "{generator_error:?}"
-    );
-    assert!(
-        generator_error.message.contains("generator"),
-        "{generator_error:?}"
+    number(
+        "var result=0;async function* f(){yield 42;}f().next().then(function(step){if(!step.done)result=step.value;});",
+        42.0,
     );
 }
 #[test]

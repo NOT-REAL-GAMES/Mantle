@@ -16,11 +16,11 @@ fn as_id(value: JsValue) -> u64 {
 
 #[derive(Clone, Debug)]
 pub(super) struct IteratorRecord {
-    iterator: JsValue,
-    next: JsValue,
-    current: JsValue,
-    done: bool,
-    has_value: bool,
+    pub(super) iterator: JsValue,
+    pub(super) next: JsValue,
+    pub(super) current: JsValue,
+    pub(super) done: bool,
+    pub(super) has_value: bool,
 }
 
 impl IteratorRecord {
@@ -282,7 +282,7 @@ impl JsRuntime {
                 | "Iterator.prototype.[Symbol.iterator]"
         ) || name.starts_with("[[iterator.")
     }
-    fn record(&self, value: &JsValue) -> Result<&IteratorRecord, Fault> {
+    pub(super) fn record(&self, value: &JsValue) -> Result<&IteratorRecord, Fault> {
         if let JsValue::Object(id) = value
             && let ObjectKind::IteratorRecord(record) = &self.get_object(*id)?.kind
         {
@@ -312,7 +312,7 @@ impl JsRuntime {
         iterator.complete();
         Ok(())
     }
-    fn iterator_result(&mut self, value: JsValue, done: bool) -> ResultValue {
+    pub(super) fn iterator_result(&mut self, value: JsValue, done: bool) -> ResultValue {
         let object = self.ordinary()?;
         let id = as_id(object.clone());
         self.own_set(id, key("value"), value)?;
@@ -439,7 +439,12 @@ impl JsRuntime {
         }))
     }
 
-    fn store_iterator_value(&mut self, input: &JsValue, done: bool, value: JsValue) -> ResultValue {
+    pub(super) fn store_iterator_value(
+        &mut self,
+        input: &JsValue,
+        done: bool,
+        value: JsValue,
+    ) -> ResultValue {
         self.record(input)?;
         self.charge_bytes(value_bytes(&value))?;
         let ObjectKind::IteratorRecord(record) =
@@ -457,12 +462,22 @@ impl JsRuntime {
         Ok(JsValue::Boolean(!done))
     }
 
-    pub(super) fn iterator_value(&self, value: &JsValue) -> ResultValue {
+    pub(super) fn iterator_value(&mut self, value: &JsValue) -> ResultValue {
         let record = self.record(value)?;
         if record.done || !record.has_value {
             return Err(JsError::Verification("iterator has no current value".into()).into());
         }
-        Ok(record.current.clone())
+        let work = if let JsValue::HostFunction(name) = &record.current {
+            name.len() as u64 + 1
+        } else {
+            1
+        };
+        // The destination register's fixed slot already exists. Admit its
+        // retained payload before cloning, replacing (not adding to) put's fee.
+        let bytes = value_bytes(&record.current).saturating_sub(std::mem::size_of::<JsValue>());
+        self.charge(work)?;
+        self.charge_bytes(bytes)?;
+        Ok(self.record(value)?.current.clone())
     }
     pub(super) fn iterator_get(
         &mut self,
@@ -785,16 +800,33 @@ impl JsRuntime {
                 None,
             )?,
             "[[iterator.read]]" => {
-                let record = self.record(&arg(0))?;
-                match arg(1) {
-                    JsValue::Number(0.0) => JsValue::Boolean(record.done),
-                    JsValue::Number(1.0) => record.iterator.clone(),
-                    JsValue::Number(2.0) => record.next.clone(),
+                let input = args.first().unwrap_or(&JsValue::Undefined);
+                let record = self.record(input)?;
+                let value = match args.get(1) {
+                    Some(JsValue::Number(0.0)) => {
+                        return Ok(InvocationResult::Value(JsValue::Boolean(record.done)));
+                    }
+                    Some(JsValue::Number(1.0)) => &record.iterator,
+                    Some(JsValue::Number(2.0)) => &record.next,
                     _ => {
                         return Err(
                             JsError::Verification("invalid iterator record slot".into()).into()
                         );
                     }
+                };
+                let bytes = value_bytes(value);
+                let work = if let JsValue::HostFunction(name) = value {
+                    name.len() as u64 + 1
+                } else {
+                    1
+                };
+                self.charge(work)?;
+                self.charge_bytes(bytes)?;
+                let record = self.record(input)?;
+                if args.get(1) == Some(&JsValue::Number(1.0)) {
+                    record.iterator.clone()
+                } else {
+                    record.next.clone()
                 }
             }
             "[[iterator.store]]" => {
@@ -1446,6 +1478,137 @@ mod tests {
         for id in ids {
             assert!(vm.get_object(id).is_ok());
         }
+    }
+    #[test]
+    fn private_record_reads_admit_owning_payloads_before_copying() {
+        for slot in [1.0, 2.0] {
+            let mut vm = JsRuntime::new(JsLimits::default());
+            let name = "native-callback".repeat(1024);
+            let record = vm
+                .object(
+                    ObjectKind::IteratorRecord(Box::new(IteratorRecord {
+                        iterator: JsValue::HostFunction(name.clone()),
+                        next: JsValue::HostFunction(name.clone()),
+                        current: JsValue::Undefined,
+                        done: false,
+                        has_value: false,
+                    })),
+                    None,
+                )
+                .unwrap();
+            vm.retain(record.clone());
+            let read = |vm: &mut JsRuntime| {
+                vm.call_iterator_builtin(
+                    "[[iterator.read]]",
+                    JsValue::Undefined,
+                    vec![record.clone(), JsValue::Number(slot)],
+                    None,
+                    &mut JsEmptyHost,
+                )
+            };
+            let owned = vm.stats.owned_heap_bytes;
+            vm.limits.fuel = vm.job_fuel + 32;
+            assert!(matches!(
+                read(&mut vm),
+                Err(Fault::Fatal(JsError::Resource(_)))
+            ));
+            assert_eq!(vm.stats.owned_heap_bytes, owned);
+            vm.limits.fuel = JsLimits::default().fuel;
+            vm.limits.heap_bytes = owned + 32;
+            assert!(matches!(
+                read(&mut vm),
+                Err(Fault::Fatal(JsError::Resource(_)))
+            ));
+            assert!(!vm.record(&record).unwrap().done);
+            vm.limits.heap_bytes = JsLimits::default().heap_bytes;
+            vm.collect();
+            let owned = vm.stats.owned_heap_bytes;
+            let work = vm.job_fuel;
+            let result = read(&mut vm).unwrap();
+            let InvocationResult::Value(value) = result else {
+                panic!("private record read unexpectedly suspended");
+            };
+            assert_eq!(value, JsValue::HostFunction(name.clone()));
+            assert!(vm.stats.owned_heap_bytes >= owned + name.len());
+            assert!(vm.job_fuel - work >= name.len() as u64);
+            assert_eq!(vm.record(&record).unwrap().iterator, value);
+            assert_eq!(vm.record(&record).unwrap().next, value);
+        }
+    }
+    #[test]
+    fn iterator_value_admits_before_cloning_and_charges_destination_only_once() {
+        let mut vm = JsRuntime::new(JsLimits::default());
+        let program = vm
+            .add_program(program(vec![I::Return { value: 1 }], 2))
+            .unwrap();
+        vm.push_frame(
+            program,
+            0,
+            vm.global_env,
+            JsValue::Undefined,
+            vec![],
+            None,
+            None,
+            FrameKind::Script,
+        )
+        .unwrap();
+        let name = "iterator-current".repeat(1024);
+        let record = vm
+            .object(
+                ObjectKind::IteratorRecord(Box::new(IteratorRecord {
+                    iterator: JsValue::Undefined,
+                    next: JsValue::Undefined,
+                    current: JsValue::HostFunction(name.clone()),
+                    done: false,
+                    has_value: true,
+                })),
+                None,
+            )
+            .unwrap();
+        vm.put(0, record.clone()).unwrap();
+        vm.put(1, JsValue::Boolean(true)).unwrap();
+        let execute = |vm: &mut JsRuntime| {
+            vm.execute(
+                I::IteratorValue {
+                    dst: 1,
+                    iterator: 0,
+                },
+                &mut JsEmptyHost,
+            )
+        };
+        let owned = vm.stats.owned_heap_bytes;
+        vm.limits.fuel = vm.job_fuel + 32;
+        assert!(matches!(
+            execute(&mut vm),
+            Err(Fault::Fatal(JsError::Resource(_)))
+        ));
+        assert_eq!(vm.stats.owned_heap_bytes, owned);
+        assert_eq!(
+            vm.frames.last().unwrap().registers[1],
+            JsValue::Boolean(true)
+        );
+        vm.limits.fuel = JsLimits::default().fuel;
+        vm.limits.heap_bytes = owned + name.len() - 1;
+        assert!(matches!(
+            execute(&mut vm),
+            Err(Fault::Fatal(JsError::Resource(_)))
+        ));
+        assert_eq!(
+            vm.frames.last().unwrap().registers[1],
+            JsValue::Boolean(true)
+        );
+        assert!(vm.record(&record).unwrap().has_value);
+        vm.limits.heap_bytes = JsLimits::default().heap_bytes;
+        vm.collect();
+        let owned = vm.stats.owned_heap_bytes;
+        // Exactly one destination payload fits. A second put fee would fail.
+        vm.limits.heap_bytes = owned + name.len();
+        execute(&mut vm).unwrap();
+        assert_eq!(vm.stats.owned_heap_bytes, owned + name.len());
+        assert_eq!(
+            vm.frames.last().unwrap().registers[1],
+            JsValue::HostFunction(name)
+        );
     }
     #[test]
     fn retained_guest_names_cannot_spoof_trusted_iterator_helpers() {

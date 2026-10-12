@@ -298,9 +298,6 @@ impl Compiler<'_> {
         Ok(index)
     }
     fn function(&mut self, parent: &FunctionBuilder, f: &Function<'_>) -> R<u32> {
-        if f.r#async && f.generator {
-            return Err(self.err(f.span, "async generators are not supported yet"));
-        }
         let body = f
             .body
             .as_ref()
@@ -574,9 +571,6 @@ impl Compiler<'_> {
                 Self::pop_annex_blocked(f, &names);
             }
             Statement::ForOfStatement(v) => {
-                if v.r#await {
-                    return Err(self.err(v.span, "for-await-of statements are not supported yet"));
-                }
                 let mut names = Vec::new();
                 if let ForStatementLeft::VariableDeclaration(d) = &v.left {
                     self.variable(f, d, true)?;
@@ -975,8 +969,11 @@ impl Compiler<'_> {
                 Self::finish_control(f, next);
             }
             Statement::ForOfStatement(v) => {
-                if v.r#await {
-                    return Err(self.err(span, "for-await-of statements are not supported yet"));
+                if v.r#await && !f.await_allowed {
+                    return Err(self.err(
+                        span,
+                        "for-await-of outside an async function is unsupported",
+                    ));
                 }
                 let bindings = if let ForStatementLeft::VariableDeclaration(declaration) = &v.left {
                     self.lexical_declaration(declaration)?
@@ -991,9 +988,16 @@ impl Compiler<'_> {
                 let iterator = self.reg(f, span)?;
                 self.emit(
                     f,
-                    I::GetIterator {
-                        dst: iterator,
-                        value: iterable,
+                    if v.r#await {
+                        I::GetAsyncIterator {
+                            dst: iterator,
+                            value: iterable,
+                        }
+                    } else {
+                        I::GetIterator {
+                            dst: iterator,
+                            value: iterable,
+                        }
                     },
                     v.right.span(),
                 )?;
@@ -1001,9 +1005,16 @@ impl Compiler<'_> {
                 let available = self.reg(f, span)?;
                 self.emit(
                     f,
-                    I::IteratorStep {
-                        dst: available,
-                        iterator,
+                    if v.r#await {
+                        I::AsyncIteratorStep {
+                            dst: available,
+                            iterator,
+                        }
+                    } else {
+                        I::IteratorStep {
+                            dst: available,
+                            iterator,
+                        }
                     },
                     span,
                 )?;
@@ -1059,7 +1070,15 @@ impl Compiler<'_> {
                 self.emit(f, I::PopFinally, span)?;
                 self.emit(f, I::Jump { target: start }, span)?;
                 Self::patch(f, finalizer, f.function.code.len());
-                self.emit(f, I::IteratorClose { iterator }, span)?;
+                self.emit(
+                    f,
+                    if v.r#await {
+                        I::AsyncIteratorClose { iterator }
+                    } else {
+                        I::IteratorClose { iterator }
+                    },
+                    span,
+                )?;
                 self.emit(f, I::EndFinally, span)?;
                 f.handlers -= 1;
                 Self::patch(f, end, f.function.code.len());
@@ -1098,7 +1117,23 @@ impl Compiler<'_> {
             }
             Statement::ReturnStatement(v) => {
                 let value = if let Some(e) = &v.argument {
-                    self.expr(f, e)?
+                    let value = self.expr(f, e)?;
+                    if f.function.generator && f.function.async_function {
+                        // Async generator ReturnStatement awaits before creating
+                        // the return completion, including before any finally.
+                        let awaited = self.reg(f, span)?;
+                        self.emit(
+                            f,
+                            I::Await {
+                                dst: awaited,
+                                value,
+                            },
+                            span,
+                        )?;
+                        awaited
+                    } else {
+                        value
+                    }
                 } else {
                     self.constant(f, C::Undefined, span)?
                 };

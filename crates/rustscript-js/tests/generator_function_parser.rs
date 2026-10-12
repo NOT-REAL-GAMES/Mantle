@@ -210,12 +210,20 @@ fn generator_goal_admits_nested_async_but_keeps_deferred_grammar_explicit() {
             .any(|function| function.async_function)
     );
     for body in [
-        "async function* f(){};yield 1;",
-        "async function f(){for await(var x of []){}};yield 1;",
-        "yield tag`x`;",
+        "async function* f(){yield 1;};yield f;",
+        "async function f(){for await(var x of []){}};yield f;",
     ] {
-        let (result, profile) = compile(&[], body, CompileLimits::default());
-        assert_eq!(result.unwrap_err().kind, DiagnosticKind::Unsupported);
-        assert_eq!(profile.phases.last().unwrap().phase, CompilePhase::Lowering);
+        let compiled = accepted(&[], body);
+        assert!(compiled.program.functions[compiled.function as usize].generator);
+        assert!(
+            compiled
+                .program
+                .functions
+                .iter()
+                .any(|function| function.async_function)
+        );
     }
+    let (result, profile) = compile(&[], "yield tag`x`;", CompileLimits::default());
+    assert_eq!(result.unwrap_err().kind, DiagnosticKind::Unsupported);
+    assert_eq!(profile.phases.last().unwrap().phase, CompilePhase::Lowering);
 }

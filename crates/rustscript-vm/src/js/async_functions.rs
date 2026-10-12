@@ -46,6 +46,18 @@ impl JsRuntime {
         }
     }
     fn new_async_state(&mut self, promise: u64) -> Result<u64, JsError> {
+        self.charge_bytes(std::mem::size_of::<AsyncState>())?;
+        let id = self.allocate(HeapEntry::AsyncState(Box::new(AsyncState {
+            promise,
+            frames: Vec::new(),
+            resume: 0,
+            waiting: false,
+            completed: false,
+        })))?;
+        self.track_async_state(id)?;
+        Ok(id)
+    }
+    pub(super) fn track_async_state(&mut self, id: u64) -> Result<(), JsError> {
         let old = self.async_states.capacity();
         let len = self.async_states.len();
         if old == len {
@@ -65,16 +77,8 @@ impl JsRuntime {
                 .checked_sub(old * std::mem::size_of::<u64>())
                 .ok_or_else(invalid)?;
         }
-        self.charge_bytes(std::mem::size_of::<AsyncState>())?;
-        let id = self.allocate(HeapEntry::AsyncState(Box::new(AsyncState {
-            promise,
-            frames: Vec::new(),
-            resume: 0,
-            waiting: false,
-            completed: false,
-        })))?;
         self.async_states.push(id);
-        Ok(id)
+        Ok(())
     }
     pub(super) fn invoke_async(
         &mut self,
@@ -122,6 +126,8 @@ impl JsRuntime {
         let frame = self.frames.last().ok_or_else(invalid)?;
         let definition = &self.programs[frame.program as usize].functions[frame.function as usize];
         if self.frames.len() - 1 != root
+            && (self.helper_programs[frame.program as usize / 64] & (1 << (frame.program % 64))
+                == 0)
             && (!definition.arrow || frame.context != self.frames[root].context)
         {
             return Err(JsError::Verification(
@@ -136,6 +142,40 @@ impl JsRuntime {
         value: JsValue,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
+        // The nearest owning context wins (an ordinary async function called by
+        // an async generator has its own independent Promise and suspension).
+        if let Some((root, generator)) = self
+            .frames
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, f)| {
+                if f.async_state.is_some() {
+                    Some((i, None))
+                } else {
+                    f.generator.map(|id| (i, Some(id)))
+                }
+            })
+            .and_then(|(i, g)| g.map(|g| (i, g)))
+            && self.is_async_generator(generator)
+        {
+            let frame = self.frames.last().ok_or_else(invalid)?;
+            let definition =
+                &self.programs[frame.program as usize].functions[frame.function as usize];
+            let trusted = self.helper_programs[frame.program as usize / 64]
+                & (1 << (frame.program % 64))
+                != 0;
+            if self.frames.len() - 1 != root
+                && !trusted
+                && (!definition.arrow || frame.context != self.frames[root].context)
+            {
+                return Err(JsError::Verification(
+                    "await outside its async generator context".into(),
+                )
+                .into());
+            }
+            return self.await_async_generator(generator, value, destination, host);
+        }
         let (_, state) = self.async_context()?;
         match self.invoke_promise_helper(
             "asyncAwait",
@@ -335,6 +375,10 @@ impl JsRuntime {
     }
     pub(super) fn cancel_async_states(&mut self) {
         while let Some(id) = self.async_states.pop() {
+            if self.is_async_generator(id) {
+                self.cancel_async_generator(id);
+                continue;
+            }
             let Some(HeapEntry::AsyncState(state)) = self.heap.get_mut(&id) else {
                 continue;
             };

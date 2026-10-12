@@ -1,5 +1,5 @@
 //! CreateDynamicFunction validates FormalParameters and the selected function
-//! body grammar separately (ordinary, generator, or async function body).
+//! body grammar separately (ordinary, generator, async, or async generator).
 //! The bounded wrappers are parser contexts, never executable guest scripts.
 use super::*;
 use oxc_ast::ast::{Expression, Program, Statement};
@@ -9,6 +9,7 @@ use std::sync::Arc;
 const PREFIX: &str = "(function anonymous(";
 const GENERATOR_PREFIX: &str = "(function* anonymous(";
 const ASYNC_PREFIX: &str = "(async function anonymous(";
+const ASYNC_GENERATOR_PREFIX: &str = "(async function* anonymous(";
 const MIDDLE: &str = "\n) {\n";
 const SUFFIX: &str = "\n})";
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -16,12 +17,14 @@ enum DynamicKind {
     Ordinary,
     Generator,
     Async,
+    AsyncGenerator,
 }
 fn prefix(kind: DynamicKind) -> &'static str {
     match kind {
         DynamicKind::Ordinary => PREFIX,
         DynamicKind::Generator => GENERATOR_PREFIX,
         DynamicKind::Async => ASYNC_PREFIX,
+        DynamicKind::AsyncGenerator => ASYNC_GENERATOR_PREFIX,
     }
 }
 fn overhead(kind: DynamicKind) -> usize {
@@ -150,6 +153,46 @@ pub fn compile_async_function_measured(
         trust,
         CompileLimits::default(),
         DynamicKind::Async,
+        false,
+    );
+    (result, active)
+}
+
+/// Compile AsyncGeneratorFunction with separate formal-parameter and
+/// AsyncGeneratorBody grammar passes sharing the existing source/AST quotas.
+/// Invocation performs FDI synchronously; the returned body's execution is lazy.
+pub fn compile_async_generator_function_profiled(
+    source_url: &str,
+    parameters: &[Arc<[u16]>],
+    body: &[u16],
+    trust: SourceTrust,
+    limits: CompileLimits,
+) -> (Result<JsDynamicFunction, Diagnostic>, CompileProfile) {
+    let (result, _, profile) = compile_function_goal(
+        source_url,
+        parameters,
+        body,
+        trust,
+        limits,
+        DynamicKind::AsyncGenerator,
+        true,
+    );
+    (result, profile.expect("profiling was requested"))
+}
+
+pub fn compile_async_generator_function_measured(
+    source_url: &str,
+    parameters: &[Arc<[u16]>],
+    body: &[u16],
+    trust: SourceTrust,
+) -> (Result<JsDynamicFunction, Diagnostic>, Duration) {
+    let (result, active, _) = compile_function_goal(
+        source_url,
+        parameters,
+        body,
+        trust,
+        CompileLimits::default(),
+        DynamicKind::AsyncGenerator,
         false,
     );
     (result, active)
@@ -355,8 +398,9 @@ fn validate_shape(
             .id
             .as_ref()
             .is_none_or(|id| id.name.as_str() != "anonymous")
-        || function.r#async != (kind == DynamicKind::Async)
-        || function.generator != (kind == DynamicKind::Generator)
+        || function.r#async != matches!(kind, DynamicKind::Async | DynamicKind::AsyncGenerator)
+        || function.generator
+            != matches!(kind, DynamicKind::Generator | DynamicKind::AsyncGenerator)
     {
         return Err(failure());
     }

@@ -72,8 +72,8 @@ The archived [ES5 workflow](tools/test262/README.md) remains reproducible separa
 
 `mantle://fixture/generated-content/index.html` starts with an empty body. An
 external JavaScript module creates the content and adds cards through a button
-callback. Module imports, async functions and general website compatibility
-remain work in progress.
+callback. Promises and ordinary async functions execute in the Rustscript VM.
+Module imports and general website compatibility remain work in progress.
 
 `mantle://fixture/components/index.html` builds cards through JavaScript classes
 and a live stylesheet. Its button adds another card and changes their colors.

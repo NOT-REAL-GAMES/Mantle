@@ -131,7 +131,7 @@ fn computed_class_names_suspend_transparently_without_an_extra_promise() {
 }
 
 #[test]
-fn async_generator_for_await_and_module_await_remain_explicit_boundaries() {
+fn async_iteration_is_admitted_while_module_await_remains_explicit() {
     for source in [
         "async function* f(){yield 1;}",
         "var o={async *f(){yield 1;}};",
@@ -144,8 +144,22 @@ fn async_generator_for_await_and_module_await_remain_explicit_boundaries() {
             CompileGoal::Script,
             CompileLimits::default(),
         );
-        assert_eq!(result.unwrap_err().kind, DiagnosticKind::Unsupported);
-        assert_eq!(profile.phases.last().unwrap().phase, CompilePhase::Lowering);
+        let program = result.unwrap();
+        verify_js(&program).unwrap();
+        assert!(profile.completed);
+        assert!(
+            program
+                .functions
+                .iter()
+                .any(|function| function.async_function)
+        );
+        assert!(program.functions.iter().any(|function| {
+            function.generator
+                || function
+                    .code
+                    .iter()
+                    .any(|i| matches!(i, I::GetAsyncIterator { .. }))
+        }));
     }
     let error = compile_module(URL, "await 1;", SourceTrust::UntrustedDocument).unwrap_err();
     assert_eq!(error.kind, DiagnosticKind::Unsupported);

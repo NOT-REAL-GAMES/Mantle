@@ -421,17 +421,24 @@ fn infinite_argument_spread_fuel_heap_and_cancellation_bypass_guest_cleanup() {
 }
 
 #[test]
-fn separate_optional_and_async_generator_features_stay_explicitly_unsupported() {
-    for source in [
+fn async_generator_spread_requires_sync_iteration_and_optional_calls_remain_unsupported() {
+    result(
+        r#"var created=0,body=0,called=0,caught=false,result=false;
+        async function* g(a=(created++,42)){body++;yield a;}
+        function f(){called++;}var iterator=g();
+        try{f(...iterator);}catch(e){caught=e instanceof TypeError;}
+        var before=caught && created===1 && body===0 && called===0 &&
+          typeof iterator.next==='function' && typeof iterator[Symbol.asyncIterator]==='function' &&
+          iterator[Symbol.iterator]===undefined;
+        iterator.next().then(function(step){var valid=step.value===42 && step.done===false;
+          result=before && valid && body===1 && called===0;});"#,
+        JsValue::Boolean(true),
+    );
+    let error = compile(
+        "fixture:remaining-spread.js",
         "function f(){}f?.(...[1]);",
-        "async function* g(){yield 1;}function f(){}f(...g());",
-    ] {
-        let error = compile(
-            "fixture:remaining-spread.js",
-            source,
-            SourceTrust::TrustedFixture,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, DiagnosticKind::Unsupported, "{error:?}");
-    }
+        SourceTrust::TrustedFixture,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, DiagnosticKind::Unsupported, "{error:?}");
 }

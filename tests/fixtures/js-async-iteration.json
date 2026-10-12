@@ -1,0 +1,243 @@
+{
+  "description": "ES2025 async generator and async iteration semantic controls. Each fresh realm exposes completion resolving to true. Original Test262 remains unchanged.",
+  "cases": [
+    {
+      "name": "parameter initialization is eager but the async generator body is deferred",
+      "source": "var log='';async function* f(a=(log+='p',3)){log+='b';yield a;}var g=f(),before=log;var completion=g.next().then(function(r){return before==='p'&&log==='pb'&&r.value===3&&!r.done;});"
+    },
+    {
+      "name": "parameter initialization failures throw synchronously",
+      "source": "var marker={},caught=false;async function* f(a=(function(){throw marker;})()){yield 1;}try{f();}catch(e){caught=e===marker;}var completion=Promise.resolve(caught);"
+    },
+    {
+      "name": "next requests queue in order across a pending await",
+      "source": "var release,gate=new Promise(function(r){release=r;}),log='';async function* f(){await gate;log+='a';yield 1;log+='b';yield 2;return 3;}var g=f(),a=g.next(),b=g.next(),c=g.next(),before=log;release();var completion=Promise.all([a,b,c]).then(function(r){return before===''&&log==='ab'&&r[0].value===1&&!r[0].done&&r[1].value===2&&!r[1].done&&r[2].value===3&&r[2].done;});"
+    },
+    {
+      "name": "initial next input is ignored and later inputs reach yield expressions",
+      "source": "async function* f(){var a=yield 2;var b=yield a;return b;}var g=f();var completion=g.next(99).then(function(a){return g.next(4).then(function(b){return g.next(6).then(function(c){return a.value===2&&b.value===4&&c.value===6&&c.done;});});});"
+    },
+    {
+      "name": "yield awaits thenables once and uses first resolution",
+      "source": "var calls=0;async function* f(){yield {then:function(resolve,reject){calls++;resolve(7);reject(8);}};}var g=f();var completion=g.next().then(function(r){return r.value===7&&!r.done&&calls===1;});"
+    },
+    {
+      "name": "yield rejection enters catch and finally in the generator",
+      "source": "var marker={},log='';async function* f(){try{yield Promise.reject(marker);}catch(e){log+=e===marker?'c':'x';yield 8;}finally{log+='f';}}var g=f();var completion=g.next().then(function(a){return g.next().then(function(b){return a.value===8&&!a.done&&b.done&&log==='cf';});});"
+    },
+    {
+      "name": "return expression awaits before finally runs",
+      "source": "var log='';async function* f(){try{return {then:function(resolve){log+='a';resolve(4);}};}finally{log+='f';}}var completion=f().next().then(function(r){return r.value===4&&r.done&&log==='af';});"
+    },
+    {
+      "name": "return request awaits its argument before entering finally",
+      "source": "var log='';async function* f(){try{yield 1;}finally{log+='f';}}var g=f();var completion=g.next().then(function(){return g.return({then:function(resolve){log+='a';resolve(7);}});}).then(function(r){return r.value===7&&r.done&&log==='af';});"
+    },
+    {
+      "name": "return before first next awaits without entering the body",
+      "source": "var entered=false;async function* f(){entered=true;yield 1;}var g=f();var completion=g.return(Promise.resolve(7)).then(function(r){return r.done&&r.value===7&&!entered;});"
+    },
+    {
+      "name": "throw before first next rejects and closes without entering the body",
+      "source": "var entered=false,marker={};async function* f(){entered=true;yield 1;}var g=f();var completion=g.throw(marker).then(function(){return false;},function(e){return g.next().then(function(r){return e===marker&&!entered&&r.done&&r.value===undefined;});});"
+    },
+    {
+      "name": "completed generators distinguish next return and throw",
+      "source": "var marker={};async function* f(){}var g=f();var completion=g.next().then(function(){return Promise.all([g.next(8),g.return(Promise.resolve(9)),g.throw(marker).catch(function(e){return e===marker;})]);}).then(function(r){return r[0].done&&r[0].value===undefined&&r[1].done&&r[1].value===9&&r[2];});"
+    },
+    {
+      "name": "a finally yield preserves a pending return request",
+      "source": "var log='';async function* f(){try{yield 1;}finally{log+='f';yield 2;log+='g';}}var g=f();var completion=g.next().then(function(){return g.return(9);}).then(function(a){return g.next().then(function(b){return !a.done&&a.value===2&&b.done&&b.value===9&&log==='fg';});});"
+    },
+    {
+      "name": "a throw request reaches the suspended yield catch",
+      "source": "var marker={};async function* f(){try{yield 1;}catch(e){yield e===marker;}return 7;}var g=f();var completion=g.next().then(function(){return g.throw(marker);}).then(function(a){return g.next().then(function(b){return a.value===true&&!a.done&&b.value===7&&b.done;});});"
+    },
+    {
+      "name": "interleaved instances retain separate lexical scopes and receivers",
+      "source": "var o={x:5,async *f(n){let local=n;yield this.x+local;await 0;return this.x+ ++local;}};var a=o.f(1),b=o.f(9);var completion=Promise.all([a.next(),b.next(),a.next(),b.next()]).then(function(r){return r[0].value===6&&r[1].value===14&&r[2].value===7&&r[3].value===15&&r[2].done&&r[3].done;});"
+    },
+    {
+      "name": "invalid method receivers reject intrinsic promises without synchronous throw",
+      "source": "var methods=Object.getPrototypeOf(Object.getPrototypeOf((async function*(){})())),sync=false,values=[];try{values.push(methods.next.call({}).catch(function(e){return e instanceof TypeError;}));values.push(methods.return.call(null,1).catch(function(e){return e instanceof TypeError;}));values.push(methods.throw.call(undefined,1).catch(function(e){return e instanceof TypeError;}));}catch(e){sync=true;}var completion=Promise.all(values).then(function(v){return !sync&&v.length===3&&v[0]&&v[1]&&v[2];});"
+    },
+    {
+      "name": "async generator prototypes have correct identities and nonconstructor behavior",
+      "source": "async function* f(){}var g=f(),p=Object.getPrototypeOf(g),common=Object.getPrototypeOf(p),iterator=Object.getPrototypeOf(common),caught=false;try{new f();}catch(e){caught=e instanceof TypeError;}var completion=Promise.resolve(caught&&p===f.prototype&&Object.getPrototypeOf(f).prototype===common&&iterator[Symbol.asyncIterator].call(g)===g&&g[Symbol.iterator]===undefined&&Object.prototype.toString.call(g)==='[object AsyncGenerator]'&&Object.prototype.toString.call(f)==='[object AsyncGeneratorFunction]');"
+    },
+    {
+      "name": "async generator methods ignore replacement of the global Promise binding",
+      "source": "var Original=Promise;Promise=function(){throw 'wrong constructor';};async function* f(){yield 3;return 4;}var g=f(),p=g.next();var completion=p.then(function(r){return r.value===3&&!r.done&&Object.getPrototypeOf(p)===Original.prototype;});"
+    },
+    {
+      "name": "private async generator methods preserve super arguments and eval context",
+      "source": "class A{get x(){return 3;}}class B extends A{#n=4;async *#f(v){await 0;yield super.x+this.#n+arguments[0];return eval('this.#n+v');}start(){return this.#f(2);}}var g=new B().start();var completion=Promise.all([g.next(),g.next()]).then(function(r){return r[0].value===9&&r[1].value===6&&r[1].done;});"
+    },
+    {
+      "name": "dynamic AsyncGeneratorFunction compiles in the global environment",
+      "source": "var n=7,AG=(async function*(){}).constructor;var g=(function(){var n=99;return AG('a','yield await a; return n;')(Promise.resolve(3));})();var completion=Promise.all([g.next(),g.next()]).then(function(r){return r[0].value===3&&r[1].value===7&&r[1].done&&AG.name==='AsyncGeneratorFunction'&&AG.length===1;});"
+    },
+    {
+      "name": "dynamic AsyncGeneratorFunction converts arguments in order and preserves syntax errors",
+      "source": "var AG=(async function*(){}).constructor,log='',caught=false;var g=AG({toString:function(){log+='p';return 'a';}},{toString:function(){log+='b';return 'yield a';}})(4);try{AG('a)', 'yield 1');}catch(e){caught=e instanceof SyntaxError;}var completion=g.next().then(function(r){return caught&&log==='pb'&&r.value===4;});"
+    },
+    {
+      "name": "for await prefers the async iterator and leaves async values unwrapped",
+      "source": "var log='',value=Promise.resolve(3),items={};items[Symbol.iterator]=function(){throw 'sync selected';};items[Symbol.asyncIterator]=function(){return {next:function(){log+='n';return Promise.resolve({value:value,done:false});},return:function(){log+='r';return Promise.resolve({done:true});}};};var completion=(async function(){for await(var v of items){return v===value;}})().then(function(v){return v&&log==='nr';});"
+    },
+    {
+      "name": "for await unwraps values from the synchronous fallback",
+      "source": "var completion=(async function(){var values=[];for await(var v of [Promise.resolve(2),4])values.push(v);return values.join(',')==='2,4';})();"
+    },
+    {
+      "name": "null async iterator falls back while a noncallable async iterator rejects",
+      "source": "var a=[1],b=[2];a[Symbol.asyncIterator]=null;b[Symbol.asyncIterator]=3;var completion=(async function(){var n=0,caught=false;for await(var v of a)n+=v;try{for await(var x of b)n+=x;}catch(e){caught=e instanceof TypeError;}return n===1&&caught;})();"
+    },
+    {
+      "name": "iterator next is captured once and called without arguments in for await",
+      "source": "var gets=0,calls=0,arity=true,items={};items[Symbol.asyncIterator]=function(){return {get next(){gets++;return function(){arity=arity&&arguments.length===0;calls++;return {value:3,done:calls>1};};}};};var completion=(async function(){var n=0;for await(var v of items)n+=v;return n===3&&gets===1&&calls===2&&arity;})();"
+    },
+    {
+      "name": "async iterator close on break awaits return exactly once",
+      "source": "var log='',items={};items[Symbol.asyncIterator]=function(){return {next:function(){return {value:1,done:false};},return:function(){log+='r';return {then:function(resolve){log+='a';resolve({});}};}};};var completion=(async function(){for await(var v of items){log+='b';break;}log+='e';return log==='brae';})();"
+    },
+    {
+      "name": "body throw wins over an async iterator close rejection",
+      "source": "var marker={},other={},items={};items[Symbol.asyncIterator]=function(){return {next:function(){return {value:1,done:false};},return:function(){return Promise.reject(other);}};};var completion=(async function(){try{for await(var v of items)throw marker;}catch(e){return e===marker;}return false;})();"
+    },
+    {
+      "name": "successful break rejects a nonobject async return result",
+      "source": "var items={};items[Symbol.asyncIterator]=function(){return {next:function(){return {value:1,done:false};},return:function(){return 3;}};};var completion=(async function(){try{for await(var v of items)break;}catch(e){return e instanceof TypeError;}return false;})();"
+    },
+    {
+      "name": "next rejection does not close an async iterator",
+      "source": "var marker={},closed=0,items={};items[Symbol.asyncIterator]=function(){return {next:function(){return Promise.reject(marker);},return:function(){closed++;return {};}};};var completion=(async function(){try{for await(var v of items){}}catch(e){return e===marker&&closed===0;}return false;})();"
+    },
+    {
+      "name": "abrupt done and value getters do not close async iterators",
+      "source": "var marker={},closed=0;function items(key){var o={};o[Symbol.asyncIterator]=function(){return {next:function(){var r={done:false,value:1};Object.defineProperty(r,key,{get:function(){throw marker;}});return r;},return:function(){closed++;return {};}};};return o;}var completion=(async function(){var failures=0;try{for await(var a of items('done')){}}catch(e){if(e===marker)failures++;}try{for await(var b of items('value')){}}catch(e){if(e===marker)failures++;}return failures===2&&closed===0;})();"
+    },
+    {
+      "name": "destructuring failure closes the outer async iterator",
+      "source": "var closed=0,items={};items[Symbol.asyncIterator]=function(){return {next:function(){return {value:null,done:false};},return:function(){closed++;return {};}};};var completion=(async function(){try{for await(var [v] of items){}}catch(e){return e instanceof TypeError&&closed===1;}return false;})();"
+    },
+    {
+      "name": "per iteration lexical environments survive await and closure capture",
+      "source": "var completion=(async function(){var f=[];for await(let v of [1,2,3]){await 0;f.push(function(){return v;});}return f[0]()===1&&f[1]()===2&&f[2]()===3;})();"
+    },
+    {
+      "name": "continue within a loop does not close but a labelled outer continue does",
+      "source": "var closes=0,calls=0,items={};items[Symbol.asyncIterator]=function(){var n=0;return {next:function(){calls++;return {value:++n,done:n>2};},return:function(){closes++;return {};}};};var completion=(async function(){for await(var a of items){continue;}outer:for(var i=0;i<2;i++){for await(var b of items){continue outer;}}return closes===2&&calls===5;})();"
+    },
+    {
+      "name": "rejected sync values close the fallback iterator in ES2025",
+      "source": "var marker={},closed=0,items={};items[Symbol.iterator]=function(){return {next:function(){return {value:Promise.reject(marker),done:false};},return:function(){closed++;return {};}};};var completion=(async function(){try{for await(var v of items){}}catch(e){return e===marker&&closed===1;}return false;})();",
+      "referenceDifferences": {
+        "18": {
+          "value": false,
+          "reason": "Node18 predates ES2025 AsyncFromSyncIteratorContinuation closeOnRejection (§27.1.6.4). Mantle must close and return true; Node24 agrees."
+        }
+      }
+    },
+    {
+      "name": "sync fallback close awaits the return value even when done is false",
+      "source": "var log='',items={};items[Symbol.iterator]=function(){return {next:function(){return {value:1,done:false};},return:function(){log+='r';return {value:{then:function(resolve){log+='a';resolve(9);}},done:false};}};};var completion=(async function(){for await(var v of items)break;return log==='ra';})();"
+    },
+    {
+      "name": "sync fallback reads done before value and assimilates only once",
+      "source": "var log='',n=0,items={};items[Symbol.iterator]=function(){return {next:function(){if(n++)return {done:true};return {get done(){log+='d';return false;},get value(){log+='v';return {then:function(resolve){log+='a';resolve(3);}};}};}};};var completion=(async function(){var total=0;for await(var v of items)total+=v;return total===3&&log==='dva';})();"
+    },
+    {
+      "name": "yield delegation unwraps synchronous values and returns its final value",
+      "source": "function* inner(){yield Promise.resolve(3);return 8;}async function* outer(){return yield* inner();}var g=outer();var completion=Promise.all([g.next(),g.next()]).then(function(r){return r[0].value===3&&!r[0].done&&r[1].value===8&&r[1].done;});"
+    },
+    {
+      "name": "async yield delegation preserves a raw async iterator value",
+      "source": "var value=Promise.resolve(3),items={};items[Symbol.asyncIterator]=function(){return {next:function(){return Promise.resolve({value:value,done:false});}};};async function* f(){yield* items;}var completion=f().next().then(function(r){return r.value===value&&!r.done;});",
+      "referenceDifferences": {
+        "18": {
+          "value": false,
+          "reason": "Node18 awaits delegated async iterator values. ES2025 yield* (§15.5.5) invokes AsyncGeneratorYield directly, preserving the raw value; Node24 agrees."
+        }
+      }
+    },
+    {
+      "name": "yield delegation forwards next input and return completion",
+      "source": "var log='',items={};items[Symbol.asyncIterator]=function(){return {next:function(v){log+='n'+String(v)+',';return {value:1,done:false};},return:function(v){log+='r'+v;return Promise.resolve({value:v+1,done:true});}};};async function* f(){yield* items;}var g=f();var completion=g.next(99).then(function(){return g.next(4);}).then(function(){return g.return(7);}).then(function(r){return log==='nundefined,n4,r7'&&r.done&&r.value===8;});"
+    },
+    {
+      "name": "yield delegation awaits a missing throw cleanup before TypeError",
+      "source": "var log='',items={};items[Symbol.asyncIterator]=function(){return {next:function(){return {value:1,done:false};},return:function(){log+='r';return Promise.resolve({}).then(function(v){log+='a';return v;});}};};async function* f(){yield* items;}var g=f();var completion=g.next().then(function(){return g.throw(3);}).then(function(){return false;},function(e){return e instanceof TypeError&&log==='ra';});"
+    },
+    {
+      "name": "delegated throw can yield a value and keep iteration alive",
+      "source": "var marker={},n=0,items={};items[Symbol.asyncIterator]=function(){return {next:function(){return {value:++n,done:n>1};},throw:function(e){return Promise.resolve({value:e===marker,done:false});}};};async function* f(){return yield* items;}var g=f();var completion=g.next().then(function(){return g.throw(marker);}).then(function(a){return g.next().then(function(b){return a.value===true&&!a.done&&b.value===2&&b.done;});});"
+    },
+    {
+      "name": "pending return completion can be replaced by finally throw",
+      "source": "var marker={};async function* f(){try{yield 1;}finally{await 0;throw marker;}}var g=f();var completion=g.next().then(function(){return g.return(4);}).then(function(){return false;},function(e){return e===marker;});"
+    },
+    {
+      "name": "queued requests settle after an uncaught generator failure",
+      "source": "var marker={};async function* f(){await 0;throw marker;}var g=f(),a=g.next().catch(function(e){return e===marker;}),b=g.next(),c=g.return(8);var completion=Promise.all([a,b,c]).then(function(r){return r[0]&&r[1].done&&r[1].value===undefined&&r[2].done&&r[2].value===8;});"
+    },
+    {
+      "name": "a reentrant next queues without recursively resuming the active body",
+      "source": "var queued,g;async function* f(){queued=g.next();yield 1;return 2;}g=f();var first=g.next();var completion=first.then(function(a){return queued.then(function(b){return a.value===1&&!a.done&&b.value===2&&b.done;});});"
+    },
+    {
+      "name": "pending return before start blocks later requests in FIFO order",
+      "source": "var release,gate=new Promise(function(r){release=r;}),entered=false,marker={},log='';async function* f(){entered=true;yield 1;}var g=f(),a=g.return(gate).then(function(r){log+='r';return r.done&&r.value===7;}),b=g.next().then(function(r){log+='n';return r.done&&r.value===undefined;}),c=g.throw(marker).catch(function(e){log+='t';return e===marker;});release(7);var completion=Promise.all([a,b,c]).then(function(r){return !entered&&log==='rnt'&&r[0]&&r[1]&&r[2];});"
+    },
+    {
+      "name": "queued rejected returns do not poison later completed requests",
+      "source": "var marker={};async function* f(){}var g=f();var completion=g.next().then(function(){return Promise.all([g.return(Promise.reject(marker)).catch(function(e){return e===marker;}),g.return(9),g.next()]);}).then(function(r){return r[0]&&r[1].done&&r[1].value===9&&r[2].done&&r[2].value===undefined;});"
+    },
+    {
+      "name": "sync fallback close keeps the original rejection when return throws",
+      "source": "var marker={},other={},closed=0,items={};items[Symbol.iterator]=function(){return {next:function(){return {value:Promise.reject(marker),done:false};},return:function(){closed++;throw other;}};};var completion=(async function(){try{for await(var v of items){}}catch(e){return e===marker&&closed===1;}return false;})();",
+      "referenceDifferences": {
+        "18": {
+          "value": false,
+          "reason": "Node18 predates ES2025 AsyncFromSyncIteratorContinuation closeOnRejection (§27.1.6.4). Mantle must call return and preserve the original rejection; Node24 agrees."
+        }
+      }
+    },
+    {
+      "name": "sync fallback abrupt done getter rejects without invoking return",
+      "source": "var marker={},closed=0,items={};items[Symbol.iterator]=function(){return {next:function(){return {get done(){throw marker;},value:1};},return:function(){closed++;return {};}};};var completion=(async function(){try{for await(var v of items){}}catch(e){return e===marker&&closed===0;}return false;})();",
+      "referenceDifferences": {
+        "24.19.0": {
+          "value": false,
+          "reason": "Observed Node24.19.0 closes on a throwing done getter. Pinned ES2025 §27.1.6.4 steps2–3 rejects before closeOnRejection and §14.7.5.7 step6.b propagates Await failure without IteratorClose. Mantle must return true (closed=0); Node18 agrees."
+        }
+      }
+    },
+    {
+      "name": "async close lookup failure preserves a pending body exception",
+      "source": "var marker={},other={},gets=0,items={};items[Symbol.asyncIterator]=function(){return {next:function(){return {value:1,done:false};},get return(){gets++;throw other;}};};var completion=(async function(){try{for await(var v of items)throw marker;}catch(e){return e===marker&&gets===1;}return false;})();"
+    },
+    {
+      "name": "a done async iterator does not read value or call return",
+      "source": "var values=0,closes=0,items={};items[Symbol.asyncIterator]=function(){return {next:function(){return {done:true,get value(){values++;throw 'value';}};},return:function(){closes++;return {};}};};var completion=(async function(){for await(var v of items)throw 'body';return values===0&&closes===0;})();"
+    },
+    {
+      "name": "yield delegation with no return method awaits and propagates a return",
+      "source": "var items={},log='';items[Symbol.asyncIterator]=function(){return {next:function(){return {value:1,done:false};}};};async function* f(){try{yield* items;}finally{log+='f';}}var g=f();var completion=g.next().then(function(){return g.return({then:function(r){log+='a';r(7);}});}).then(function(r){return r.done&&r.value===7&&log==='af';});"
+    },
+    {
+      "name": "resolving a yielded result cannot reenter the generator before the then getter returns",
+      "source": "var log='',queued,g;async function* f(){yield 1;log+='b';yield 2;}g=f();Object.defineProperty(Object.prototype,'then',{configurable:true,get:function(){if(this.value===1&&this.done===false){delete Object.prototype.then;log+='g';queued=g.next();log+='h';}return undefined;}});var completion=g.next().then(function(a){return queued.then(function(b){return a.value===1&&b.value===2&&!b.done&&log==='ghb';});});",
+      "referenceDifferences": {
+        "18.16.1": {
+          "value": false,
+          "reason": "Pinned ES2025 AsyncGeneratorYield §27.6.3.8 step9 completes the request while still executing; CompleteStep §27.6.3.5 step7d invokes Resolve and its then getter before step11 resumes queued requests. Expected ghb; the recorded Node version instead resumes reentrantly (gbh)."
+        },
+        "24.19.0": {
+          "value": false,
+          "reason": "Pinned ES2025 AsyncGeneratorYield §27.6.3.8 step9 completes the request while still executing; CompleteStep §27.6.3.5 step7d invokes Resolve and its then getter before step11 resumes queued requests. Expected ghb; the recorded Node version instead resumes reentrantly (gbh)."
+        }
+      }
+    }
+  ]
+}

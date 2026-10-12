@@ -4,8 +4,9 @@ mod dynamic_function;
 mod eval_context;
 mod lower;
 pub use dynamic_function::{
-    compile_async_function_measured, compile_async_function_profiled, compile_function_measured,
-    compile_function_profiled, compile_generator_function_measured,
+    compile_async_function_measured, compile_async_function_profiled,
+    compile_async_generator_function_measured, compile_async_generator_function_profiled,
+    compile_function_measured, compile_function_profiled, compile_generator_function_measured,
     compile_generator_function_profiled,
 };
 pub mod test262;

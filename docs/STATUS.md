@@ -3,6 +3,93 @@
 Date: 2026-10-12. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Broad compatibility milestone: async generators and asynchronous iteration
+
+Async-generator declarations, expressions, public/private methods and dynamic
+AsyncGeneratorFunction now run in the existing bytecode interpreter. Parameters
+initialize synchronously; an initial `next` starts the body. Intrinsic Promises
+queue `next`/`return`/`throw`, and movable frames retain await/cleanup state without
+a native call stack. `for await`, async delegation and async-from-sync adapters
+reuse the existing Promise jobs and iterator machinery. Yield-result settlement
+preserves reentrant request order. Cancellation drops actual queue/frame storage
+and invalidates stale reactions. Iterator copies admit owning payloads before
+cloning. No dependency or machine-code JIT is added.
+
+The full macOS native Release suite completes **80,410/80,410** with **66,139 pass /
+5,843 fail / 8,229 unsupported / 134 harness / 65 resource**, and zero timeout,
+internal, verification or protocol outcomes. All **57,448 previous passes remain**.
+All **8,691 gains** were previously unsupported; raw pass share is **82.25%**, not
+an ES2025 conformance or project-completion percentage. Exact source hashes,
+metadata, ordered identities and package pins were validated against committed
+`8756d27`. No upstream test, harness, verdict policy or production quota changed.
+The profile remains ten million units, two seconds active work and 16 MiB
+accounted heap; the diagnostic case deadline remains six seconds active work.
+
+The frozen focused selection covers **10,742 sources / 21,020 variants**:
+**20,662 pass / 51 fail / 261 unsupported / 46 harness**. All 12,109 selected prior
+passes remain, with 8,553 additional passes and no parent wall timeouts. The
+independent full native run adds 138 further gains outside that selection.
+The CLI parent wall deadline and native cooperative active-work deadline remain
+separate evidence. Full-suite gains have 8,689 positive-metadata variants and two
+runtime-negative lexical-scope variants. Positive metadata includes property,
+error-only, smoke and definition checks as well as actual async execution.
+
+Source review preserves original-test caveats: conditional legacy caller probes,
+uncalled-generator/definition checks, two rejection-message variants using an
+assignment assertion, and 48 variants with unreturned nested async assertion
+chains. Their raw outcomes are retained; they do not independently establish full
+behavioral coverage. Shared local controls separately exercise queues, returns,
+throws, awaited cleanup, reentrancy, brands and resource ownership. The two newly
+reached failing variants depend on absent Proxy after their direct/bound async
+nonconstructor checks. Twenty newly reached harness variants stop in the unchanged
+4,096-unit regex source limit for `nativeFunctionMatcher.js`; their bodies never
+run. These are explicit blockers, not regressions in previous passes.
+
+Portable verification passes **1,648 Rust tests / 3,325 Node tests**, formatting,
+workspace/all-target Clippy, WASM build/Clippy and the standalone native probe.
+Two old Rust ignores remain; Node skips none. All 51 shared semantic cases also
+pass in Release with both Node18 and Node24 reference observations. Pinned
+edition-16 behavior remains normative where those specific Node versions differ;
+Mantle assertions are not weakened to match them. Initial stale syntax-rejection
+controls and Clippy failures are retained in the development evidence. Corrected
+controls test successful async execution or real synchronous-iteration TypeErrors,
+while unrelated unsupported syntax and fatal resource checks remain intact.
+Standalone probes do not establish the browser page-WASM native-import gate.
+
+All five serial Apple builds pass. Both macOS configurations pass **199 fixture
+assertions plus dispatch**. Release HTML5test passes **15/15**, score **23/588**,
+maximum job **281,853 us**. **Debug HTML5test still fails**, reaching **2,000,342 us**
+at `base.js:757:15` against the unchanged two-second limit; all 13 failed/blocked
+assertions are retained. Full native Test262 UI checks pass **10/10**, and the
+completed Test262/HTML5test GPU readbacks were inspected. Native acceptance remains
+four passed modes, one failed mode and five blocked physical modes. The iPhone
+remains unavailable; no device discovery, installation, launch or simulator was
+attempted. Offscreen pixels do not establish physical presentation/touch behavior.
+
+Full-suite active work is **165.836 seconds**, versus 146.505 previously; greater
+execution coverage and uncontrolled host conditions prevent a speedup claim.
+Peak accounted VM heap is **6,140,873 bytes**, versus 6,133,764. Source buffers peak
+at **2,771,357 bytes** and return to zero; retained diagnostic UI uses **8,604,102
+bytes**, separately from VM heap. The raw report is **92,887,099 bytes**.
+
+Logical Release bundles including the corpus are **19.5200 MiB CLI / 22.3854 MiB
+macOS / 22.2533 MiB iOS**, below **64 MiB**. Corpus plus license remain **7,897,161
+bytes**, **33.64% of macOS / 33.84% of iOS**. All eight offscreen targets pass.
+Ten fresh processes on the cached host yield **184.710 ms median first GPU
+submission / 185.432 ms ready**, range **177.026–1,362.066 ms**, preserving the slow
+sample. Blank/demo settled footprint is **36,635,608 / 42,484,672 bytes**; valid
+30-second idle CPU is **0.06746% / 0.07358%** of one core. VM frame calls stay
+**1 / 3**, GPU submissions **2 / 3**, textures **12,443,201 / 13,491,777 bytes** and
+buffers **832 / 66,112 bytes**, excluding swapchain storage. These are offscreen
+Metal 2x observations; saved FPS preferences are unchanged.
+
+Evidence and the reproducible source patch based on `8756d27` are under
+`artifacts/test262-es2025/async-iteration/`: `candidate-01`, `development/portable-05`,
+`apple-final`, `focused-comparison.json`, `native-comparison-final.json`,
+`native-check-summary-final.json`, `review` and `final` identify source and results.
+Existing Xcode-generated edits remain untouched. ES2025 parity, broader browser
+runtime, physical-device validation and worldwide distribution remain open.
+
 ## Broad compatibility milestone: Promises and ordinary async functions
 
 Promises and ordinary async declarations, expressions, arrows and methods now run
@@ -11,8 +98,9 @@ Async functions create their intrinsic Promise before parameter initialization,
 execute eagerly until `await`, and resume through microtasks. Suspended frames
 retain lexical/private environments, receivers, arguments and pending finally
 completions without retaining a native call stack. Dynamic AsyncFunction uses
-the same bounded frontend as other dynamic constructors. Async generators,
-`for await`, module evaluation and other unsupported dependencies remain explicit.
+the same bounded frontend as other dynamic constructors. At this earlier
+checkpoint, async generators, `for await`, module evaluation and other
+unsupported dependencies remained explicit blockers.
 
 Promise construction, resolving pairs, thenable assimilation, reactions, species,
 `then`/`catch`/`finally`, `resolve`/`reject`, `all`/`allSettled`/`any`/`race`,

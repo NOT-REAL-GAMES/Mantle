@@ -24,7 +24,14 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Promise.resolve"
         | "Promise.reject"
         | "Promise.try" => 1,
-        "GeneratorFunction"
+        "AsyncGeneratorFunction"
+        | "AsyncGenerator.prototype.next"
+        | "AsyncGenerator.prototype.return"
+        | "AsyncGenerator.prototype.throw"
+        | "AsyncFromSyncIterator.prototype.next"
+        | "AsyncFromSyncIterator.prototype.return"
+        | "AsyncFromSyncIterator.prototype.throw"
+        | "GeneratorFunction"
         | "Generator.prototype.next"
         | "Generator.prototype.return"
         | "Generator.prototype.throw" => 1,
@@ -101,6 +108,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Array.prototype.entries"
         | "ArrayIterator.prototype.next"
         | "StringIterator.prototype.next"
+        | "[[asyncIterator.self]]"
         | "Iterator.prototype.[Symbol.iterator]"
         | "String.prototype.[Symbol.iterator]"
         | "String.prototype.toString"
@@ -380,6 +388,7 @@ pub(super) fn is_constructor(name: &str) -> bool {
             | "Function"
             | "GeneratorFunction"
             | "AsyncFunction"
+            | "AsyncGeneratorFunction"
             | "Promise"
             | "AggregateError"
             | "Array"
@@ -415,6 +424,7 @@ impl JsRuntime {
             | "ArrayBuffer.get [Symbol.species]"
             | "TypedArray.get [Symbol.species]"
             | "get Promise[Symbol.species]" => "get [Symbol.species]",
+            "[[asyncIterator.self]]" => "[Symbol.asyncIterator]",
             "Iterator.prototype.[Symbol.iterator]" | "String.prototype.[Symbol.iterator]" => {
                 "[Symbol.iterator]"
             }

@@ -609,8 +609,8 @@ remain indirect. Bound calls retain their receiver and argument-prefix order;
 construction and `super()` retain the appropriate `new.target`. Implicit derived
 constructors forward their original internal argument list without acquiring an
 Array or Arguments iterator. This differs observably from an authored
-`super(...arguments)` call. Global Iterator and its helpers, async iteration and
-`with` name resolution remain incomplete.
+`super(...arguments)` call. Global Iterator and its helpers and `with` name
+resolution remain incomplete.
 Number typed-array iteration uses internal view length and current bounds,
 including when Array iterator methods are borrowed; abrupt completion closes
 that iterator permanently.
@@ -705,8 +705,28 @@ lexical/private environments, transparent computed-class-name helpers, receivers
 arguments, and pending catch/finally completions. Resumption is a microtask;
 suspension retains no native call stack. Dynamic AsyncFunction uses the same
 bounded three-pass frontend and global environment as other dynamic constructors.
-Async functions are nonconstructible. Async generators and `for await` remain
-separate unsupported features.
+Async functions are nonconstructible.
+
+Async generator declarations, expressions, object methods and public/private class
+methods share that stackless machinery. Their parameters initialize synchronously before
+the generator is returned; an initial `next` starts the body. Intrinsic
+Promise capabilities queue `next`, `return` and `throw` requests in FIFO order.
+Suspended frames retain lexical environments and pending cleanup. Ordinary
+`yield` awaits its value; async `yield*` awaits the delegate's result object and
+preserves its value, as specified in edition 16. Return expressions await before
+entering `finally`. Dynamic AsyncGeneratorFunction uses the same bounded
+three-pass compiler and global environment as the other function constructors.
+
+`for await` prefers `Symbol.asyncIterator` and otherwise wraps the synchronous
+iterator. The wrapper awaits synchronous values. An unfinished value rejection
+closes that synchronous iterator; an abrupt `done` or `value` getter rejects
+before that closing path. Async loop cleanup awaits `return`, preserves a pending
+body exception over cleanup errors, and runs for abrupt binding/body completion.
+Acquisition/stepping failures do not enter the body's close handler. Queue and
+frame storage remains accounted and traced; cancellation releases actual backing
+buffers and prevents stale await reactions from restoring cancelled execution.
+These implementation paths require the separate verification results in STATUS.md;
+they do not establish complete async-iteration conformance.
 
 Promise supports constructor/executor resolution, thenable assimilation,
 `then`, `catch`, `finally`, `resolve`, `reject`, `all`, `allSettled`, `any`, `race`,
@@ -743,6 +763,15 @@ reference API, including `Promise.try` and `withResolvers`. This variable affect
 only the new suite; the established portable reference remains Node18. Older
 references explicitly report missing reference APIs while still checking Mantle's
 fixed normative result. Original Test262 and harness sources remain unchanged.
+
+The shared async-iteration controls likewise execute in the modern runner and
+the eval driver. `MANTLE_ASYNC_ITERATION_REFERENCE_NODE` selects their reference
+independently. Fixture metadata records observed Node18 differences in rejected
+synchronous-value cleanup and delegated async values. It also records exact
+Node24.19.0 behavior for a failing synchronous `done` getter, and Node18.16.1 /
+Node24.19.0 behavior when a yielded result's inherited `then` getter reenters the
+generator. The pinned edition-16 algorithms determine Mantle's expected result;
+recorded reference differences do not skip or weaken its assertions.
 
 ## Bounds and limitations
 
@@ -849,8 +878,8 @@ Finally handlers preserve pending normal, return, throw and labeled loop-exit
 completions. Cleanup can replace a pending completion through its own abrupt exit;
 fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
-The supported language is incomplete: async generators, for-await-of,
-colon-form object-literal `__proto__` initializers, optional chaining,
+The supported language is incomplete: colon-form object-literal `__proto__`
+initializers, optional chaining,
 and explicit resource-management declarations (`using`/`await using`)
 are explicit compilation errors. Anonymous function name inference and restricted
 function `caller`/`arguments` reflection remain incomplete. Two constructor/super

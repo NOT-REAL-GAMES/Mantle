@@ -114,6 +114,74 @@ fn promise_microtasks_finish_before_the_next_parser_script_and_async_events_upda
 }
 
 #[test]
+fn async_generator_events_and_dynamic_constructors_update_the_real_document() {
+    let mut browser = Browser::new();
+    browser
+        .open(
+            "mantle://fixture/javascript/async-iteration.html",
+            r#"
+        <p id="result"></p><button id="button">Run</button>
+        <script>var log='a';
+        async function* values(){try{yield await 2;yield 4;}finally{log+='f';}}
+        document.getElementById('button').onclick=async function(){
+            var AG=(async function*(){}).constructor;
+            var dynamic=AG('yield 7; return 8;')();
+            var first=await dynamic.next();
+            for await(var value of values()){
+                log+=value;
+                break;
+            }
+            document.getElementById('result').textContent=log+first.value;
+        };</script><script>log+='b';</script>
+    "#,
+        )
+        .unwrap();
+    pump(&mut browser);
+    let document = browser.document.as_ref().unwrap().clone();
+    let button = document.borrow().find("button").unwrap();
+    browser.event(button, "click", "", "").unwrap();
+    let scene = pump(&mut browser);
+    let result = document.borrow().find("result").unwrap();
+    assert_eq!(document.borrow().web_text(result).unwrap(), "ab2f7");
+    assert!(
+        scene["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["text"] == "ab2f7")
+    );
+}
+
+#[test]
+fn navigating_away_cancels_pending_async_generator_requests() {
+    let mut browser = Browser::new();
+    browser
+        .open(
+            "mantle://fixture/javascript/pending-iteration.html",
+            r#"<p id="result">old</p><script>
+            async function* pending(){await new Promise(function(){});yield 'late';}
+            var g=pending();
+            g.next().then(function(r){document.getElementById('result').textContent=r.value;});
+            g.next();g.return(8);
+            </script>"#,
+        )
+        .unwrap();
+    pump(&mut browser);
+    browser
+        .open(
+            "mantle://fixture/javascript/after-iteration.html",
+            r#"<p id="result">new</p><script>
+            Promise.resolve().then(function(){document.getElementById('result').textContent='ready';});
+            </script>"#,
+        )
+        .unwrap();
+    pump(&mut browser);
+    let document = browser.document.as_ref().unwrap();
+    let result = document.borrow().find("result").unwrap();
+    assert_eq!(document.borrow().web_text(result).unwrap(), "ready");
+}
+
+#[test]
 fn unhandled_promise_diagnostics_do_not_stop_later_scripts_or_report_handled_rejections() {
     let mut browser = Browser::new();
     browser

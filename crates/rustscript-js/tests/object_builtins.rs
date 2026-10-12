@@ -433,17 +433,25 @@ fn fatal_resources_and_cancellation_do_not_run_iterator_or_guest_cleanup() {
 }
 
 #[test]
-fn unrelated_async_generators_and_literal_proto_syntax_still_reject_explicitly() {
-    for source in [
-        "async function* entries(){yield ['x',1];}Object.fromEntries(entries());",
+fn from_entries_requires_sync_iteration_while_literal_proto_remains_unsupported() {
+    result(
+        r#"var created=0,body=0,keys=0,caught=false,result=false;
+        var key={toString:function(){keys++;return 'x';}},entry=[key,1];
+        async function* entries(a=(created++,entry)){body++;yield a;}
+        var iterator=entries();
+        try{Object.fromEntries(iterator);}catch(e){caught=e instanceof TypeError;}
+        var before=caught && created===1 && body===0 && keys===0 &&
+          typeof iterator.next==='function' && typeof iterator[Symbol.asyncIterator]==='function' &&
+          iterator[Symbol.iterator]===undefined;
+        iterator.next().then(function(step){result=before && body===1 && keys===0 &&
+          step.value===entry && step.done===false && Object.fromEntries([['ok',42]]).ok===42;});"#,
+        JsValue::Boolean(true),
+    );
+    let error = compile(
+        "fixture:unsupported-object-context.js",
         "Object.hasOwn({__proto__:null},'x');",
-    ] {
-        let error = compile(
-            "fixture:unsupported-object-context.js",
-            source,
-            SourceTrust::TrustedFixture,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, DiagnosticKind::Unsupported, "{error:?}");
-    }
+        SourceTrust::TrustedFixture,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, DiagnosticKind::Unsupported, "{error:?}");
 }

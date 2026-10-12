@@ -244,7 +244,7 @@ fn for_of_completion_values_include_empty_and_abrupt_bodies() {
 }
 
 #[test]
-fn for_of_patterns_execute_while_async_iteration_remains_explicit() {
+fn for_of_patterns_and_function_for_await_execute_while_module_await_stays_unsupported() {
     for source in [
         "var result=0;for(var [x] of [[1]]){result+=x;}",
         "var result=0;for(let {x} of [{x:1}]){result+=x;}",
@@ -254,6 +254,10 @@ fn for_of_patterns_execute_while_async_iteration_remains_explicit() {
         finish(&mut vm);
         assert_eq!(vm.get_global("result"), JsValue::Number(1.0));
     }
+    result(
+        "var result=0;async function f(){var sum=0;for await(var x of [1,Promise.resolve(2)]){sum+=x;}return sum;}f().then(function(sum){result=sum;});",
+        JsValue::Number(3.0),
+    );
     let error = compile_module(
         "fixture:async-iterator",
         "for await(var x of []){}",

@@ -311,7 +311,7 @@ fn generator_errors_retain_original_body_and_delegate_locations() {
 }
 
 #[test]
-fn invalid_yield_contexts_and_async_generators_remain_distinct() {
+fn invalid_yield_contexts_remain_distinct_from_async_generator_execution() {
     positive(
         "var result=false;function* g(){yield async function(x){return await x+1;};}var f=g().next().value;var a=async x=>await f(x);a(41).then(function(value){result=value===42;});",
     );
@@ -330,17 +330,11 @@ fn invalid_yield_contexts_and_async_generators_remain_distinct() {
         assert_eq!(error.kind, DiagnosticKind::Syntax, "{source}: {error:?}");
     }
     for source in [
-        "async function* g(){yield 1;}",
-        "async function f(){for await(var value of []){}}",
-        "var f=async function*(){yield 1;};",
+        "var result=false;async function* g(){yield 1;}var i=g();i.next().then(function(step){result=step.value===1&&step.done===false;});",
+        "var result=false;async function f(){var sum=0;for await(var value of [Promise.resolve(1),2]){sum+=value;}return sum;}f().then(function(sum){result=sum===3;});",
+        "var result=false;var f=async function*(){yield 1;return 2;};var i=f();i.next().then(function(first){return i.next().then(function(last){result=first.value===1&&!first.done&&last.value===2&&last.done;});});",
     ] {
-        let error = compile(
-            "fixture:async-still-unsupported.js",
-            source,
-            SourceTrust::UntrustedDocument,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, DiagnosticKind::Unsupported);
+        positive(source);
     }
 }
 

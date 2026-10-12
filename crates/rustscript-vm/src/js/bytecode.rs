@@ -517,6 +517,17 @@ pub enum JsInstruction {
     EndFinally,
     /// Discard a pending (not active) cleanup on normal loop continuation.
     PopFinally,
+    GetAsyncIterator {
+        dst: u16,
+        value: u16,
+    },
+    AsyncIteratorStep {
+        dst: u16,
+        iterator: u16,
+    },
+    AsyncIteratorClose {
+        iterator: u16,
+    },
     GetIterator {
         dst: u16,
         value: u16,
@@ -595,7 +606,6 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
         }
         if function.generator
             && (function.arrow
-                || function.async_function
                 || function
                     .code
                     .iter()
@@ -801,8 +811,10 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 | JsInstruction::PrimitiveToString { dst, value: src }
                 | JsInstruction::ToPropertyKey { dst, value: src }
                 | JsInstruction::PrimitiveToPropertyKey { dst, value: src }
+                | JsInstruction::GetAsyncIterator { dst, value: src }
                 | JsInstruction::GetIterator { dst, value: src }
                 | JsInstruction::IteratorStep { dst, iterator: src }
+                | JsInstruction::AsyncIteratorStep { dst, iterator: src }
                 | JsInstruction::IteratorSkip { dst, iterator: src }
                 | JsInstruction::IteratorValue { dst, iterator: src }
                 | JsInstruction::ToString { dst, value: src } => registers.extend([*dst, *src]),
@@ -845,6 +857,7 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 }
                 JsInstruction::SetName { src, .. }
                 | JsInstruction::RequireObjectCoercible { value: src }
+                | JsInstruction::AsyncIteratorClose { iterator: src }
                 | JsInstruction::IteratorClose { iterator: src }
                 | JsInstruction::InitializeName { src, .. }
                 | JsInstruction::Return { value: src }

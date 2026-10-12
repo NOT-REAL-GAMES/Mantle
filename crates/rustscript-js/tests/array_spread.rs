@@ -200,25 +200,24 @@ fn retained_spread_values_cannot_bypass_accounted_heap_limit() {
 }
 
 #[test]
-fn async_spread_runs_while_optional_and_async_generator_contexts_stay_explicit() {
+fn async_spread_and_async_generators_run_while_optional_calls_stay_explicit() {
     result(
         "var result=false;async function f(){return [0,...await [1,2],3];}f().then(function(values){result=values.length===4&&values.join(',')==='0,1,2,3';});",
         JsValue::Boolean(true),
     );
-    for source in [
-        "async function* f(){yield [...await []];}",
+    result(
+        "var result=false;async function* f(){yield [0,...await [1,2],3];}f().next().then(function(step){result=!step.done&&step.value.join(',')==='0,1,2,3';});",
+        JsValue::Boolean(true),
+    );
+    let diagnostic = compile(
+        "fixture:other-spread.js",
         "function f(){}f?.(...[1]);",
-    ] {
-        let diagnostic = compile(
-            "fixture:other-spread.js",
-            source,
-            SourceTrust::TrustedFixture,
-        )
-        .unwrap_err();
-        assert_eq!(
-            diagnostic.kind,
-            DiagnosticKind::Unsupported,
-            "{diagnostic:?}"
-        );
-    }
+        SourceTrust::TrustedFixture,
+    )
+    .unwrap_err();
+    assert_eq!(
+        diagnostic.kind,
+        DiagnosticKind::Unsupported,
+        "{diagnostic:?}"
+    );
 }

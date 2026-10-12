@@ -218,6 +218,14 @@ impl JsHost for Host {
     ) -> Result<JsDynamicFunction, JsException> {
         self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::Async)
     }
+    fn compile_async_generator_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<JsDynamicFunction, JsException> {
+        self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::AsyncGenerator)
+    }
     fn compile_eval(
         &mut self,
         source: &[u16],
@@ -649,6 +657,7 @@ enum DynamicFunctionKind {
     Ordinary,
     Generator,
     Async,
+    AsyncGenerator,
 }
 
 impl Host {
@@ -663,6 +672,7 @@ impl Host {
             DynamicFunctionKind::Ordinary => crate::compile_function_profiled,
             DynamicFunctionKind::Generator => crate::compile_generator_function_profiled,
             DynamicFunctionKind::Async => crate::compile_async_function_profiled,
+            DynamicFunctionKind::AsyncGenerator => crate::compile_async_generator_function_profiled,
         };
         let (result, profile) = compiler(
             url,
@@ -740,7 +750,10 @@ mod tests {
 
     #[test]
     fn unsupported_dynamic_source_is_never_a_passing_syntax_exception() {
-        let result = case("", "try { eval('async function* g() {}'); } catch(e) {};");
+        let result = case(
+            "",
+            "try { eval('var value = object?.property;'); } catch(e) {};",
+        );
         assert_eq!(result["phase"], "test_runtime", "{result}");
         assert_eq!(result["category"], "unsupported");
         assert_eq!(result["dynamicCompilation"], true);
@@ -851,7 +864,10 @@ mod tests {
         assert_eq!(report["phase"], "test_runtime", "{report}");
         assert_eq!(report["category"], "resource");
         assert_eq!(report["harnessPreflight"], "passed");
-        let report = case("throw new Error('harness');\n", "async function* g(){}");
+        let report = case(
+            "throw new Error('harness');\n",
+            "var value = object?.property;",
+        );
         assert_eq!(report["phase"], "harness_runtime", "{report}");
         assert_eq!(report["harnessPreflight"], "failed");
         assert_eq!(report["combinedFailure"]["category"], "unsupported");

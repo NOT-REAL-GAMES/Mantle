@@ -102,6 +102,7 @@ pub(super) enum Function {
         then: JsValue,
     },
     Combinator(promise_combinators::CombinatorFunction),
+    AsyncGeneratorAwait(async_generators::AwaitContinuation),
     Await {
         state: u64,
         rejected: bool,
@@ -121,6 +122,7 @@ impl Function {
         match self {
             Self::Combinator(function) => function.trace(pending),
             Self::Await { state, .. } => pending.push(*state),
+            Self::AsyncGeneratorAwait(continuation) => pending.push(continuation.generator),
             Self::Resolve { promise, cell, .. } => pending.extend([*promise, *cell]),
             Self::Executor { capability } => pending.push(*capability),
             Self::Reaction { reaction, argument } => {
@@ -239,7 +241,7 @@ impl JsRuntime {
         let cap = self.capability(id)?;
         Ok((cap.promise.clone(), cap.resolve.clone(), cap.reject.clone()))
     }
-    fn resolving_capability(&mut self, promise: u64) -> Result<u64, JsError> {
+    pub(super) fn resolving_capability(&mut self, promise: u64) -> Result<u64, JsError> {
         let cell = self.allocate(HeapEntry::PromiseResolved(false))?;
         let resolve = self.promise_function(
             Function::Resolve {
@@ -606,6 +608,12 @@ impl JsRuntime {
             Function::Combinator(function) => {
                 self.call_promise_combinator_function(function, args, destination, host)
             }
+            Function::AsyncGeneratorAwait(continuation) => self.resume_async_generator_await(
+                continuation,
+                args.into_iter().next().unwrap_or(JsValue::Undefined),
+                destination,
+                host,
+            ),
             Function::Await { state, rejected } => self.resume_async(
                 state,
                 args.into_iter().next().unwrap_or(JsValue::Undefined),
