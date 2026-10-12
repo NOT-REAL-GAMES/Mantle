@@ -11,6 +11,30 @@ fn exhausted() -> JsError {
 }
 
 impl JsRuntime {
+    fn admit_fill_proof_scan(&mut self, id: u64) -> Result<(), JsError> {
+        let count =
+            u64::try_from(self.get_object(id)?.properties.len()).map_err(|_| exhausted())?;
+        // Admit the metadata pass before inspecting key variants or lengths.
+        // Both passes visit every property. Only strings of at most ten units
+        // can reach array_index's character loop; other keys reject in O(1).
+        self.charge(count.checked_add(1).ok_or_else(exhausted)?)?;
+        let walk = self
+            .get_object(id)?
+            .properties
+            .iter()
+            .try_fold(count, |work, property| {
+                let units = property
+                    .key
+                    .as_string()
+                    .filter(|key| key.len() <= 10)
+                    .map_or(0, |key| key.len() as u64);
+                work.checked_add(units).ok_or_else(exhausted)
+            })?;
+        // No callbacks, allocation or collection separates these admissions
+        // from the proof walk, so its key-length bound remains current.
+        self.charge(walk)
+    }
+
     pub(super) fn array_fill_chunk(
         &mut self,
         receiver: &JsValue,
@@ -42,9 +66,7 @@ impl JsRuntime {
         if own_count > remaining_proof {
             return Ok(start);
         }
-        // array_index examines at most ten UTF-16 units; longer keys reject
-        // from their length alone. Charge the bound before each property walk.
-        self.charge(1 + own_count as u64 * 11)?;
+        self.admit_fill_proof_scan(*id)?;
         remaining_proof -= own_count;
         let mut slots = [ABSENT; CHUNK];
         let object = self.get_object(*id)?;
@@ -81,7 +103,7 @@ impl JsRuntime {
                 if properties > remaining_proof {
                     return Ok(start);
                 }
-                self.charge(1 + properties as u64 * 11)?;
+                self.admit_fill_proof_scan(parent_id)?;
                 remaining_proof -= properties;
                 let ancestor = self.get_object(parent_id)?;
                 for property in &ancestor.properties {

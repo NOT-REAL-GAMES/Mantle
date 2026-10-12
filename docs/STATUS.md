@@ -1,7 +1,92 @@
 # Mantle implementation status
 
-Date: 2026-10-08. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
+Date: 2026-10-12. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
+
+## Compact interpreter: Array fill proof accounting
+
+The VM now admits each fill proof using actual bounded key lengths. It charges
+the metadata pass before reading key variants/lengths, then charges all property
+visits and short-key character work before parsing. Both passes count; Symbols
+and keys longer than ten UTF-16 units reject without traversing their contents.
+The existing 1,024-write chunk, 32,768-property proof cap, descriptor/prototype
+checks, fallback, storage admission and production limits remain unchanged.
+There is no persistent proof cache or new language API.
+
+The ten-constructor setup workload now completes under the unchanged profile,
+using **8,227,657 maximum job units**, with a **152.674 ms median wall time** over
+three fresh Release processes. Its previously incomplete runs receive no speedup
+ratio. A single 10,000-element fill falls from **642,881 to 400,271 maximum job
+units**; instructions and peak heap are unchanged. Its observed median wall time
+is essentially unchanged, **6.017 to 5.998 ms**. These are local cached-host
+observations including process startup, not general or iPhone throughput claims.
+
+Both full native Release runs complete **80,410/80,410** with **39,880 pass /
+6,144 fail / 34,249 unsupported / 72 harness / 65 resource**. Exactly six resource
+cases become passes, retaining all **39,874 prior passes**, with no new resource
+cases or native timeout/internal/verification/protocol outcomes. The six unchanged
+variants from three source files finish all ten Number typed-array constructor callbacks and the
+intended detached `copyWithin` assertions. A separate three-realm positive
+control checks populated contents, real buffer detachment, exactly one coercion,
+the intrinsic TypeError, prototype barriers and complete callback counts. Successful
+upstream jobs use **8,232,136–8,232,286 units**. All 66 historical incidental-negative
+qualifications remain; this recovery establishes these specific paths, not broad
+new typed-array support. Raw pass share is **49.60%**, not conformance or project
+completion. macOS and iPhone agree on every category, reason and non-timing field.
+
+The frozen **18-directory / 10,309-source / 20,316-variant** CLI selection records
+**16,251 pass / 580 fail / 3,467 unsupported / 7 resource / 11 parent timeouts**.
+Seven former passes and four unsupported cases hit the CLI wall deadline. Those
+seven prior-pass losses remain a failed gate despite their independent native
+passes. Original sources, variants, prerequisites and raw results are preserved.
+
+Portable checks pass **1,428 Rust tests / 3,052 Node checks**, formatting,
+all-target workspace Clippy, WASM build/Clippy and standalone native probe (42,
+three native calls). Two existing Rust ignores remain; Node skips none. All 62
+local Array checks pass with both Node 18 and 24 reference wrappers, retaining the
+four documented reference qualifications. The seven new Rust tests cover proof
+admission boundaries and complete end-to-end setup/detachment. Standalone probes
+remain separate from the page-WASM native-import gate.
+
+All five serial Apple builds pass. Both macOS configurations pass **199 fixture
+assertions plus native dispatch**. Release HTML5test passes **15/15**, **17/588**,
+maximum job **311,074 microseconds**. **macOS Debug HTML5test remains blocked** by
+the two-second active limit, now at `base.js:754:15`; all 13 failed/blocked
+assertions remain recorded. The physical iPhone passes **113 fixture assertions
+and 15 HTML5test checks in both configurations**, including expansion, filtering,
+navigation and reload. Maximum HTML jobs are **1,926,108 / 257,389 microseconds**
+(Debug/Release); Debug has only **73.9 ms** headroom. Ten desktop and nine phone
+full-run UI checks pass. GPU score/completion captures were inspected on both
+platforms. The verified Release build remains installed. No simulator was started;
+automated physical execution does not establish manual touch quality.
+
+The full suite records **137.912 seconds wall / 122.909 seconds active** on macOS
+and **87.241 seconds active** on iPhone. These totals differ in completed work from
+the resource-failing baseline and are not an equal-work speed comparison. Both
+peak at **4,629,688 bytes** VM heap and **2,771,357 bytes** source buffers, with
+source buffers returning to zero. Retained diagnostics are **11,297,712 /
+11,297,709 bytes** and reports **87,854,055 / 87,770,512 bytes** (macOS/iPhone).
+Final desktop process footprint is **139,330,592 bytes**.
+
+Logical Release bundles including the corpus are **18.9212 MiB CLI / 21.7216 MiB
+macOS / 21.5737 MiB iOS**, below **64 MiB**. CLI size is unchanged; both Xcode
+bundles grow **128 bytes**. Corpus plus license remain **7,897,161 bytes (7.5313
+MiB)**, **34.67% of macOS / 34.91% of iOS**. All eight offscreen performance
+targets pass. Ten launches give **198.514 ms median first GPU submission /
+199.178 ms ready**, range **189.671–1,319.857 ms**, retaining the slow sample.
+Blank/demo idle footprint is **36,848,576 / 42,337,216 bytes**; 30-second idle CPU is
+**0.08612% / 0.11873%** of one core. VM frame calls stay **1 / 3**, GPU submissions
+**2 / 3**, owned textures **12,443,201 / 13,491,777 bytes** and buffers **832 /
+66,112 bytes**, excluding swapchain storage. These are offscreen observations,
+not display refresh measurements.
+
+Evidence, qualifications and the reproducible source patch are retained in
+`artifacts/test262-es2025/fill-proof/` (`source.patch`, `source-reproduction.json`,
+based on `12287a2`). Aggregate verification exits **1** for macOS Debug HTML5test
+and seven prior-pass CLI timeouts; native success does not waive them. Existing
+Xcode-generated edits remain separate. ES2025 parity, browser-runtime feasibility,
+manual interaction and worldwide iOS distribution remain open. Earlier checkpoint
+results below, including the former six fuel failures, are historical.
 
 ## Compact interpreter: bounded Array setup optimization
 

@@ -247,3 +247,232 @@ fn fill_revalidates_after_yield_and_cancellation_releases_retained_values() {
     vm.collect();
     assert_eq!(Arc::strong_count(&text), 1);
 }
+
+#[test]
+fn own_proof_admission_tracks_bounded_key_width_without_charging_symbol_descriptions() {
+    let cases = [
+        ("short", pkey("4"), true),
+        ("four digits", pkey("4444"), true),
+        ("ten digits", pkey("4294967294"), false),
+        ("eleven digits", pkey("42949672950"), true),
+        ("long", Key::String(vec![49; 4096]), true),
+        (
+            "symbol",
+            Key::Symbol(JsSymbol::new(Some(Arc::from(vec![49; 4096])))),
+            true,
+        ),
+    ];
+    for (label, key, fits_small_budget) in cases {
+        for (budget, succeeds) in [(32, fits_small_budget), (40, true)] {
+            let mut vm = JsRuntime::new(JsLimits::default());
+            let value = array(&mut vm, u32::MAX);
+            vm.own_set(oid(&value), pkey("0"), JsValue::Number(1.0))
+                .unwrap();
+            vm.own_set(oid(&value), key.clone(), JsValue::Number(9.0))
+                .unwrap();
+            let before_heap = vm.stats.owned_heap_bytes;
+            vm.limits.fuel = vm.job_fuel + budget;
+            let result = vm.array_fill_chunk(&value, 0.0, 1.0, &JsValue::Number(7.0));
+            if succeeds {
+                assert_eq!(result.unwrap(), 1.0, "{label}, budget {budget}");
+            } else {
+                assert!(
+                    matches!(result, Err(JsError::Resource(ref message)) if message.contains("fuel")),
+                    "{label}, budget {budget}: {result:?}"
+                );
+                assert_eq!(vm.stats.owned_heap_bytes, before_heap);
+            }
+            assert_eq!(
+                property(&vm, &value, "0").unwrap().value,
+                JsValue::Number(if succeeds { 7.0 } else { 1.0 }),
+                "{label}, budget {budget}"
+            );
+            assert_eq!(
+                vm.own_descriptor(oid(&value), &key).unwrap().unwrap().value,
+                JsValue::Number(9.0)
+            );
+            assert_eq!(vm.get_object(oid(&value)).unwrap().properties.len(), 3);
+        }
+    }
+}
+
+#[test]
+fn ancestor_proofs_use_the_same_width_bound_and_ignore_unrelated_accessors() {
+    let cases = [
+        (pkey("4"), true),
+        (pkey("4444"), true),
+        (pkey("4294967294"), false),
+        (pkey("42949672950"), true),
+        (Key::String(vec![49; 4096]), true),
+        (Key::Symbol(JsWellKnownSymbol::Iterator.symbol()), true),
+    ];
+    for (key, fits_small_budget) in cases {
+        for (budget, succeeds) in [(30, fits_small_budget), (40, true)] {
+            let mut vm = JsRuntime::new(JsLimits::default());
+            let value = array(&mut vm, u32::MAX);
+            let ancestor = vm.ordinary().unwrap();
+            vm.define_accessor(
+                oid(&ancestor),
+                key.clone(),
+                None,
+                Some(JsValue::HostFunction("must-not-call".into())),
+            )
+            .unwrap();
+            vm.get_object_mut(oid(&ancestor)).unwrap().prototype = None;
+            vm.get_object_mut(oid(&value)).unwrap().prototype = Some(oid(&ancestor));
+            let before_heap = vm.stats.owned_heap_bytes;
+            vm.limits.fuel = vm.job_fuel + budget;
+            let result = vm.array_fill_chunk(&value, 0.0, 1.0, &JsValue::Number(7.0));
+            if succeeds {
+                assert_eq!(result.unwrap(), 1.0, "{key:?}, budget {budget}");
+                assert_eq!(
+                    property(&vm, &value, "0").unwrap().value,
+                    JsValue::Number(7.0)
+                );
+            } else {
+                assert!(
+                    matches!(result, Err(JsError::Resource(ref message)) if message.contains("fuel")),
+                    "{key:?}, budget {budget}: {result:?}"
+                );
+                assert!(property(&vm, &value, "0").is_none());
+                assert_eq!(vm.stats.owned_heap_bytes, before_heap);
+            }
+            assert!(
+                vm.own_descriptor(oid(&ancestor), &key)
+                    .unwrap()
+                    .unwrap()
+                    .accessor
+            );
+        }
+    }
+}
+
+#[test]
+fn own_metadata_parse_and_write_admissions_fail_before_mutation_or_allocation() {
+    // Three actual properties: length, 0 and 4444. Place the fuel boundary
+    // before each successive pass; no admission may be refunded on failure.
+    for (budget, charged) in [(3, 4), (4, 18), (18, 31)] {
+        let mut vm = JsRuntime::new(JsLimits::default());
+        let value = array(&mut vm, 5000);
+        for name in ["0", "4444"] {
+            vm.own_set(oid(&value), pkey(name), JsValue::Number(1.0))
+                .unwrap();
+        }
+        let before_fuel = vm.job_fuel;
+        let before_heap = vm.stats.owned_heap_bytes;
+        let before_capacity = vm.get_object(oid(&value)).unwrap().properties.capacity();
+        vm.limits.fuel = before_fuel + budget;
+        let error = vm
+            .array_fill_chunk(&value, 0.0, 1.0, &JsValue::Number(7.0))
+            .unwrap_err();
+        assert!(matches!(error, JsError::Resource(ref message) if message.contains("fuel")));
+        assert_eq!(vm.job_fuel - before_fuel, charged, "budget {budget}");
+        assert_eq!(vm.stats.owned_heap_bytes, before_heap);
+        assert_eq!(
+            vm.get_object(oid(&value)).unwrap().properties.capacity(),
+            before_capacity
+        );
+        for name in ["0", "4444"] {
+            assert_eq!(
+                property(&vm, &value, name).unwrap().value,
+                JsValue::Number(1.0)
+            );
+        }
+    }
+}
+
+#[test]
+fn ancestor_metadata_parse_and_write_admissions_fail_before_creating_a_hole_property() {
+    // The own length proof completes first. Each remaining boundary occurs
+    // before the ancestor metadata pass, its parse pass, or the actual write.
+    for (budget, charged) in [(9, 11), (11, 13), (13, 26)] {
+        let mut vm = JsRuntime::new(JsLimits::default());
+        let value = array(&mut vm, 1);
+        let ancestor = vm.ordinary().unwrap();
+        vm.own_set(oid(&ancestor), pkey("0"), JsValue::Number(1.0))
+            .unwrap();
+        vm.get_object_mut(oid(&value)).unwrap().prototype = Some(oid(&ancestor));
+        let before_fuel = vm.job_fuel;
+        let before_heap = vm.stats.owned_heap_bytes;
+        let before_capacity = vm.get_object(oid(&value)).unwrap().properties.capacity();
+        vm.limits.fuel = before_fuel + budget;
+        let error = vm
+            .array_fill_chunk(&value, 0.0, 1.0, &JsValue::Number(7.0))
+            .unwrap_err();
+        assert!(matches!(error, JsError::Resource(ref message) if message.contains("fuel")));
+        assert_eq!(vm.job_fuel - before_fuel, charged, "budget {budget}");
+        assert_eq!(vm.stats.owned_heap_bytes, before_heap);
+        assert_eq!(
+            vm.get_object(oid(&value)).unwrap().properties.capacity(),
+            before_capacity
+        );
+        assert!(property(&vm, &value, "0").is_none());
+        assert_eq!(
+            property(&vm, &ancestor, "0").unwrap().value,
+            JsValue::Number(1.0)
+        );
+    }
+}
+
+#[test]
+fn full_parse_admission_precedes_an_unsafe_descriptor_early_exit() {
+    for inherited in [false, true] {
+        let mut vm = JsRuntime::new(JsLimits::default());
+        let value = array(&mut vm, 1);
+        let owner = if inherited {
+            let ancestor = vm.ordinary().unwrap();
+            vm.get_object_mut(oid(&value)).unwrap().prototype = Some(oid(&ancestor));
+            ancestor
+        } else {
+            value.clone()
+        };
+        vm.define_accessor(
+            oid(&owner),
+            pkey("0"),
+            None,
+            Some(JsValue::HostFunction("setter".into())),
+        )
+        .unwrap();
+        // Enough for metadata only. Even though parsing will discover the
+        // accessor immediately, the complete parse walk must be admitted first.
+        vm.limits.fuel = vm.job_fuel + if inherited { 11 } else { 3 };
+        let error = vm
+            .array_fill_chunk(&value, 0.0, 1.0, &JsValue::Number(7.0))
+            .unwrap_err();
+        assert!(matches!(error, JsError::Resource(ref message) if message.contains("fuel")));
+        assert!(property(&vm, &owner, "0").unwrap().accessor);
+        // With sufficient fuel the exact same descriptor makes the proof
+        // decline without invoking it or creating an own data property.
+        vm.limits.fuel = vm.job_fuel + 64;
+        assert_eq!(fill(&mut vm, &value, 0.0, 1.0), 0.0);
+        assert!(property(&vm, &owner, "0").unwrap().accessor);
+        if inherited {
+            assert!(property(&vm, &value, "0").is_none());
+        }
+    }
+}
+
+#[test]
+fn fresh_multichunk_fill_fits_a_reduced_budget_with_all_proof_work_metered() {
+    let mut vm = JsRuntime::new(JsLimits::default());
+    let value = array(&mut vm, 10_000);
+    vm.get_object_mut(oid(&value)).unwrap().prototype = None;
+    vm.limits.fuel = vm.job_fuel + 450_000;
+    let mut next = 0.0;
+    while next < 10_000.0 {
+        let finish = fill(&mut vm, &value, next, 10_000.0);
+        assert!(finish > next && finish - next <= CHUNK as f64);
+        next = finish;
+    }
+    let object = vm.get_object(oid(&value)).unwrap();
+    assert_eq!(object.properties.len(), 10_001);
+    for (index, property) in object.properties[1..].iter().enumerate() {
+        assert_eq!(property.key, pkey(&index.to_string()));
+        assert_eq!(property.value, JsValue::Number(7.0));
+        assert!(property.writable && property.enumerable && property.configurable);
+    }
+    assert_eq!(
+        property(&vm, &value, "length").unwrap().value,
+        JsValue::Number(10_000.0)
+    );
+}
