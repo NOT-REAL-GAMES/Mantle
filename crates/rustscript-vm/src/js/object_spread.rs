@@ -1,4 +1,4 @@
-//! Edition 16 CopyDataProperties with an empty exclusion list. A private key
+//! Edition 16 CopyDataProperties with prepared property-key exclusions. A private key
 //! snapshot belongs to one trusted continuation frame, never a guest Array.
 use super::*;
 use JsConstant as C;
@@ -337,6 +337,15 @@ impl JsRuntime {
         source: JsValue,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
+        self.copy_data_properties_except(target, source, &[], host)
+    }
+    pub(super) fn copy_data_properties_except(
+        &mut self,
+        target: JsValue,
+        source: JsValue,
+        excluded: &[u16],
+        host: &mut impl JsHost,
+    ) -> Result<(), Fault> {
         let JsValue::Object(target) = target else {
             return Err(
                 JsError::Verification("spread target must be an ordinary object".into()).into(),
@@ -394,6 +403,7 @@ impl JsRuntime {
         };
         let result = (|| {
             self.spread_snapshot(state)?;
+            self.spread_exclude_keys(state, excluded)?;
             self.invoke(
                 helper,
                 JsValue::Undefined,
@@ -426,6 +436,58 @@ impl JsRuntime {
                 Err(error)
             }
         }
+    }
+    fn spread_exclude_keys(&mut self, state: u64, excluded: &[u16]) -> Result<(), JsError> {
+        if excluded.is_empty() {
+            return Ok(());
+        }
+        // The compiler has already applied ToPropertyKey in source order.
+        // Read only variants/lengths here, after admitting that metadata walk.
+        self.charge(1 + excluded.len() as u64)?;
+        let registers = &self.frames.last().ok_or_else(invalid)?.registers;
+        let work_per_key = excluded.iter().try_fold(1u64, |work, index| {
+            let units = match registers.get(usize::from(*index)).ok_or_else(invalid)? {
+                JsValue::String(text) => {
+                    1u64.checked_add(text.len() as u64).ok_or_else(overflow)?
+                }
+                JsValue::Symbol(_) => 1,
+                _ => {
+                    return Err(JsError::Verification(
+                        "object rest exclusion is not a property key".into(),
+                    ));
+                }
+            };
+            work.checked_add(units).ok_or_else(overflow)
+        })?;
+        // Every possible comparison is paid before any key is removed. There
+        // are no callbacks or collections between admission and this walk.
+        let work = (self.spread_state(state)?.keys.len() as u64)
+            .checked_mul(work_per_key)
+            .ok_or_else(overflow)?;
+        self.charge(work)?;
+        let registers = &self.frames.last().ok_or_else(invalid)?.registers;
+        let Some(HeapEntry::Object(Object {
+            kind: ObjectKind::ObjectSpread(snapshot),
+            ..
+        })) = self.heap.get_mut(&state)
+        else {
+            return Err(invalid());
+        };
+        snapshot.keys.retain(|entry| {
+            !excluded.iter().any(
+                |index| match (&entry.key, &registers[usize::from(*index)]) {
+                    (Key::String(left), JsValue::String(right)) => {
+                        left.as_slice() == right.as_ref()
+                    }
+                    (Key::Symbol(left), JsValue::Symbol(right)) => left == right,
+                    _ => false,
+                },
+            )
+        });
+        // Keep the original snapshot admission until its owning continuation
+        // releases it. retain() allocates nothing; exclusions need no storage
+        // across user getters, yields, cancellation or collection.
+        Ok(())
     }
     pub(super) fn spread_intrinsic(&mut self, index: usize) -> Result<JsValue, JsError> {
         const NAMES: [&str; 3] = [

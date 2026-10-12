@@ -1251,13 +1251,10 @@ mod tests {
     }
     #[test]
     fn unsupported_lowering_and_dynamic_compilation_are_not_syntax_passes() {
-        let mut request = input("function f(...args){}", "sloppy");
+        let mut request = input("function* g(){}", "sloppy");
         request["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
         category(&case(request), "unsupported");
-        let report = case(input(
-            "try{eval('function f(...args){}');}catch(e){}",
-            "sloppy",
-        ));
+        let report = case(input("try{eval('function* g(){}');}catch(e){}", "sloppy"));
         category(&report, "unsupported");
         assert_eq!(report["dynamicCompilation"], true);
     }

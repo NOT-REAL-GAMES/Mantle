@@ -9,6 +9,7 @@ fn program(text: Arc<[u16]>) -> JsProgram {
         functions: vec![JsFunction {
             name: "<script>".into(),
             params: vec![],
+            parameter_plan: None,
             locals: vec![],
             lexicals: vec![],
             arrow: false,

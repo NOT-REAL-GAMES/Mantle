@@ -244,19 +244,15 @@ fn for_of_completion_values_include_empty_and_abrupt_bodies() {
 }
 
 #[test]
-fn unsupported_for_of_consumers_remain_explicit() {
+fn for_of_patterns_execute_while_async_iteration_remains_explicit() {
     for source in [
-        "for(var [x] of [[1]]){}",
-        "for(let {x} of [{x:1}]){}",
-        "var x;for([x] of [[1]]){}",
+        "var result=0;for(var [x] of [[1]]){result+=x;}",
+        "var result=0;for(let {x} of [{x:1}]){result+=x;}",
+        "var x,result=0;for([x] of [[1]]){result+=x;}",
     ] {
-        let error = compile(
-            "fixture:iterator-pattern",
-            source,
-            SourceTrust::TrustedFixture,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, DiagnosticKind::Unsupported, "{error:?}");
+        let mut vm = runtime(source, JsLimits::default());
+        finish(&mut vm);
+        assert_eq!(vm.get_global("result"), JsValue::Number(1.0));
     }
     let error = compile_module(
         "fixture:async-iterator",

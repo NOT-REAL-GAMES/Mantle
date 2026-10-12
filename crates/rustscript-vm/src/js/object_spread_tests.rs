@@ -23,6 +23,7 @@ fn program(code: Vec<I>, registers: u16) -> JsProgram {
         functions: vec![JsFunction {
             name: "<script>".into(),
             params: Vec::new(),
+            parameter_plan: None,
             locals: Vec::new(),
             lexicals: Vec::new(),
             arrow: false,
@@ -537,6 +538,7 @@ fn strict_arguments_callee_has_real_restricted_attributes_and_still_throws() {
     source.functions.push(JsFunction {
         name: "strictArguments".into(),
         params: Vec::new(),
+        parameter_plan: None,
         locals: Vec::new(),
         lexicals: Vec::new(),
         arrow: false,
@@ -570,4 +572,101 @@ fn strict_arguments_callee_has_real_restricted_attributes_and_still_throws() {
             JsValue::string("TypeError")
         );
     }
+}
+
+#[test]
+fn rest_exclusions_use_prepared_keys_and_keep_snapshot_order() {
+    let mut vm = JsRuntime::new(JsLimits::default());
+    let source = id(vm.ordinary().unwrap());
+    let target = id(vm.ordinary().unwrap());
+    let symbol = JsSymbol::new(Some(Arc::from(vec![65u16])));
+    let other = JsSymbol::new(Some(Arc::from(vec![65u16])));
+    for name in [
+        pkey("a"),
+        pkey("keep"),
+        pkey("0"),
+        Key::String(vec![0xd800]),
+        Key::Symbol(symbol.clone()),
+        Key::Symbol(other.clone()),
+    ] {
+        vm.own_set(source, name, JsValue::Number(7.0)).unwrap();
+    }
+    // A real continuation supplies rooted registers without running a guest.
+    vm.copy_data_properties(JsValue::Object(target), JsValue::Object(source), &mut Host)
+        .unwrap();
+    let owner = vm.frames.last_mut().unwrap();
+    owner.registers[0] = JsValue::string("a");
+    owner.registers[1] = JsValue::Symbol(symbol);
+    owner.registers[2] = JsValue::utf16(vec![0xd800]);
+    let snapshot = owner.spread_state.unwrap();
+    let admission = vm.spread_state(snapshot).unwrap().admission;
+    vm.spread_exclude_keys(snapshot, &[0, 1, 2, 0]).unwrap();
+    let remaining: Vec<_> = vm
+        .spread_state(snapshot)
+        .unwrap()
+        .keys
+        .iter()
+        .map(|entry| entry.key.clone())
+        .collect();
+    assert_eq!(remaining, vec![pkey("0"), pkey("keep"), Key::Symbol(other)]);
+    assert_eq!(vm.spread_state(snapshot).unwrap().admission, admission);
+    vm.cancel();
+    assert!(vm.frames.is_empty());
+    assert!(vm.deferred_fault.is_none());
+}
+
+#[test]
+fn rest_comparison_admission_precedes_snapshot_mutation() {
+    let mut vm = JsRuntime::new(JsLimits::default());
+    let source = id(vm.ordinary().unwrap());
+    let target = id(vm.ordinary().unwrap());
+    vm.own_set(source, pkey("a"), JsValue::Null).unwrap();
+    vm.own_set(source, pkey("b"), JsValue::Null).unwrap();
+    vm.copy_data_properties(JsValue::Object(target), JsValue::Object(source), &mut Host)
+        .unwrap();
+    let owner = vm.frames.last_mut().unwrap();
+    owner.registers[0] = JsValue::string("a");
+    let snapshot = owner.spread_state.unwrap();
+    let before: Vec<_> = vm
+        .spread_state(snapshot)
+        .unwrap()
+        .keys
+        .iter()
+        .map(|entry| entry.key.clone())
+        .collect();
+    vm.limits.fuel = vm.job_fuel + 2;
+    assert!(matches!(
+        vm.spread_exclude_keys(snapshot, &[0]),
+        Err(JsError::Resource(_))
+    ));
+    let after: Vec<_> = vm
+        .spread_state(snapshot)
+        .unwrap()
+        .keys
+        .iter()
+        .map(|entry| entry.key.clone())
+        .collect();
+    assert_eq!(before, after);
+    vm.cancel();
+    assert!(vm.deferred_fault.is_none());
+}
+
+#[test]
+fn rest_exclusions_reject_unprepared_values_without_coercion() {
+    let mut vm = JsRuntime::new(JsLimits::default());
+    let source = id(vm.ordinary().unwrap());
+    let target = id(vm.ordinary().unwrap());
+    vm.own_set(source, pkey("a"), JsValue::Null).unwrap();
+    vm.copy_data_properties(JsValue::Object(target), JsValue::Object(source), &mut Host)
+        .unwrap();
+    let owner = vm.frames.last_mut().unwrap();
+    owner.registers[0] = JsValue::Object(source);
+    let snapshot = owner.spread_state.unwrap();
+    assert!(matches!(
+        vm.spread_exclude_keys(snapshot, &[0]),
+        Err(JsError::Verification(_))
+    ));
+    assert_eq!(vm.spread_state(snapshot).unwrap().keys.len(), 1);
+    vm.cancel();
+    assert!(vm.deferred_fault.is_none());
 }

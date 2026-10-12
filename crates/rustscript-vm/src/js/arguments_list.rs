@@ -490,6 +490,33 @@ impl JsRuntime {
         }
         Ok(list)
     }
+    /// Native accessor calls may supply a small, previously unreceipted Vec.
+    /// Admit its retained storage before a parameter prologue adopts it. An
+    /// existing receipt must still satisfy arguments_adopt's exact checks.
+    pub(super) fn parameter_arguments_adopt(
+        &mut self,
+        values: Vec<JsValue>,
+    ) -> Result<JsValue, JsError> {
+        let pointer = values.as_ptr() as usize;
+        if values.capacity() != 0
+            && !self
+                .argument_scratch
+                .iter()
+                .any(|entry| entry.bytes != 0 && entry.buffer == pointer)
+        {
+            self.charge_category(values.len() as u64, ChargeKind::Arguments)?;
+            let bytes = values.iter().try_fold(
+                values
+                    .capacity()
+                    .checked_mul(std::mem::size_of::<JsValue>())
+                    .ok_or_else(overflow)?,
+                |bytes, value| bytes.checked_add(payload(value)).ok_or_else(overflow),
+            )?;
+            let receipt = self.begin_argument_scratch(bytes)?;
+            self.attach_argument_scratch(receipt, &values);
+        }
+        self.arguments_adopt(values)
+    }
     pub(super) fn arguments_drop(&mut self, list: &JsValue) -> Result<(), JsError> {
         let state = self.argument_list(list)?;
         let released = state.heap_bytes() - std::mem::size_of::<ArgumentList>();
@@ -592,7 +619,7 @@ impl JsRuntime {
         object.properties = properties;
         Ok(())
     }
-    fn fresh_index_key(&mut self, mut index: usize) -> Result<Key, JsError> {
+    pub(super) fn fresh_index_key(&mut self, mut index: usize) -> Result<Key, JsError> {
         let mut units = [0u16; 20];
         let mut start = units.len();
         loop {

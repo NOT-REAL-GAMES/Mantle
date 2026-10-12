@@ -3,9 +3,11 @@ use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 use rustscript_vm::js::{
     JsBinaryOp as B, JsClassMethodKind, JsConstant as C, JsFunction, JsInstruction as I,
-    JsLexicalBinding, JsLocation, JsProgram, JsUnaryOp as U,
+    JsLexicalBinding, JsLocation, JsParameterPlan, JsProgram, JsUnaryOp as U,
 };
 
+#[path = "bindings.rs"]
+mod bindings;
 #[path = "declarations.rs"]
 mod declarations;
 use std::collections::{BTreeMap, BTreeSet};
@@ -127,6 +129,7 @@ impl Compiler<'_> {
         JsFunction {
             name,
             params,
+            parameter_plan: None,
             locals: vec![],
             lexicals: vec![],
             arrow: false,
@@ -204,6 +207,19 @@ impl Compiler<'_> {
         strict: bool,
         span: Span,
     ) -> R<u32> {
+        self.body_with_parameters(name, params, None, body, strict, span, false)
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn body_with_parameters(
+        &mut self,
+        name: String,
+        params: Vec<String>,
+        parameters: Option<&FormalParameters<'_>>,
+        body: &[Statement<'_>],
+        strict: bool,
+        span: Span,
+        arrow: bool,
+    ) -> R<u32> {
         if self.functions.len() >= self.limits.functions {
             return Err(self.err(span, "JavaScript function limit exceeded"));
         }
@@ -220,6 +236,13 @@ impl Compiler<'_> {
             annex_names: BTreeMap::new(),
             annex_declarations: BTreeMap::new(),
         };
+        f.function.arrow = arrow;
+        if let Some(parameters) = parameters {
+            let (names, plan) = self.parameter_metadata(parameters, body)?;
+            f.function.params = names;
+            f.function.parameter_plan = plan;
+            self.parameter_prologue(&mut f, parameters)?;
+        }
         f.function.lexicals = self.lexicals(body)?;
         let blocked: Vec<_> = f
             .function
@@ -252,28 +275,12 @@ impl Compiler<'_> {
         self.functions[index as usize] = f.function;
         Ok(index)
     }
-    fn name(&self, pattern: &BindingPattern<'_>) -> R<String> {
-        match pattern {
-            BindingPattern::BindingIdentifier(n) => Ok(n.name.to_string()),
-            _ => Err(self.err(
-                pattern.span(),
-                "destructuring bindings are not supported yet",
-            )),
-        }
-    }
     fn function(&mut self, parent: &FunctionBuilder, f: &Function<'_>) -> R<u32> {
-        if f.r#async || f.generator || f.params.rest.is_some() {
+        if f.r#async || f.generator {
             return Err(self.err(
                 f.span,
-                "async, generator, and rest-parameter functions are not supported yet",
+                "async and generator functions are not supported yet",
             ));
-        }
-        let mut params = vec![];
-        for p in &f.params.items {
-            if p.initializer.is_some() {
-                return Err(self.err(p.span, "default parameters are not supported yet"));
-            }
-            params.push(self.name(&p.pattern)?);
         }
         let body = f
             .body
@@ -284,13 +291,15 @@ impl Compiler<'_> {
                 .directives
                 .iter()
                 .any(|d| d.directive.as_str() == "use strict");
-        self.body(
+        self.body_with_parameters(
             f.id.as_ref()
                 .map_or_else(String::new, |id| id.name.to_string()),
-            params,
+            vec![],
+            Some(&f.params),
             &body.statements,
             strict,
             f.span,
+            false,
         )
     }
     fn declare(&mut self, f: &mut FunctionBuilder, name: String, span: Span) -> R<()> {
@@ -320,19 +329,28 @@ impl Compiler<'_> {
             return Ok(());
         }
         for item in &d.declarations {
-            let name = self.name(&item.id)?;
             if hoist {
-                self.declare(f, name, item.span)?;
+                for name in self.bound_names(&item.id)? {
+                    self.declare(f, name, item.span)?;
+                }
             } else if lexical {
                 let src = if let Some(expr) = &item.init {
-                    self.named_initializer(f, expr, &name)?
+                    if let BindingPattern::BindingIdentifier(id) = &item.id {
+                        self.named_initializer(f, expr, id.name.as_str())?
+                    } else {
+                        self.expr(f, expr)?
+                    }
                 } else {
                     self.constant(f, C::Undefined, item.span)?
                 };
-                self.emit(f, I::InitializeName { name, src }, item.span)?;
+                self.binding(f, &item.id, src, true)?;
             } else if let Some(expr) = &item.init {
-                let src = self.named_initializer(f, expr, &name)?;
-                self.emit(f, I::SetName { name, src }, item.span)?;
+                let src = if let BindingPattern::BindingIdentifier(id) = &item.id {
+                    self.named_initializer(f, expr, id.name.as_str())?
+                } else {
+                    self.expr(f, expr)?
+                };
+                self.binding(f, &item.id, src, false)?;
             }
         }
         Ok(())
@@ -353,16 +371,18 @@ impl Compiler<'_> {
         if declaration.kind == VariableDeclarationKind::Var {
             return Ok(Vec::new());
         }
-        declaration
-            .declarations
-            .iter()
-            .map(|item| {
-                Ok(JsLexicalBinding {
-                    name: self.name(&item.id)?,
-                    mutable: declaration.kind == VariableDeclarationKind::Let,
-                })
-            })
-            .collect()
+        let mut bindings = Vec::new();
+        for item in &declaration.declarations {
+            bindings.extend(
+                self.bound_names(&item.id)?
+                    .into_iter()
+                    .map(|name| JsLexicalBinding {
+                        name,
+                        mutable: declaration.kind == VariableDeclarationKind::Let,
+                    }),
+            );
+        }
+        Ok(bindings)
     }
     fn lexicals(&self, body: &[Statement<'_>]) -> R<Vec<JsLexicalBinding>> {
         let mut bindings = Vec::new();
@@ -414,18 +434,8 @@ impl Compiler<'_> {
         self.leave_lexicals(f, entered, span)
     }
     fn arrow(&mut self, parent: &FunctionBuilder, arrow: &ArrowFunctionExpression<'_>) -> R<u32> {
-        if arrow.r#async || arrow.params.rest.is_some() {
-            return Err(self.err(
-                arrow.span,
-                "async and rest-parameter arrows are not supported yet",
-            ));
-        }
-        let mut params = Vec::new();
-        for parameter in &arrow.params.items {
-            if parameter.initializer.is_some() {
-                return Err(self.err(parameter.span, "default parameters are not supported yet"));
-            }
-            params.push(self.name(&parameter.pattern)?);
+        if arrow.r#async {
+            return Err(self.err(arrow.span, "async arrows are not supported yet"));
         }
         if let ArrowFunctionBody::FunctionBody(body) = &arrow.body {
             let strict = parent.function.strict
@@ -433,14 +443,21 @@ impl Compiler<'_> {
                     .directives
                     .iter()
                     .any(|directive| directive.directive.as_str() == "use strict");
-            let index = self.body(String::new(), params, &body.statements, strict, arrow.span)?;
-            self.functions[index as usize].arrow = true;
-            return Ok(index);
+            return self.body_with_parameters(
+                String::new(),
+                vec![],
+                Some(&arrow.params),
+                &body.statements,
+                strict,
+                arrow.span,
+                true,
+            );
         }
         if self.functions.len() >= self.limits.functions {
             return Err(self.err(arrow.span, "JavaScript function limit exceeded"));
         }
         let index = self.functions.len() as u32;
+        let (params, plan) = self.parameter_metadata(&arrow.params, &[])?;
         self.functions.push(Self::empty(
             String::new(),
             params.clone(),
@@ -457,6 +474,8 @@ impl Compiler<'_> {
             annex_declarations: BTreeMap::new(),
         };
         builder.function.arrow = true;
+        builder.function.parameter_plan = plan;
+        self.parameter_prologue(&mut builder, &arrow.params)?;
         let expression = arrow
             .body
             .as_expression()
@@ -561,7 +580,20 @@ impl Compiler<'_> {
             Statement::TryStatement(v) => {
                 self.hoist_block(f, &[&v.block.body])?;
                 if let Some(c) = &v.handler {
+                    let names = if let Some(parameter) = &c.param {
+                        if matches!(parameter.pattern, BindingPattern::BindingIdentifier(_)) {
+                            Vec::new()
+                        } else {
+                            self.bound_names(&parameter.pattern)?
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    // Unlike the Annex B simple-catch exception, a pattern
+                    // binding conflicts with a var bridge of the same name.
+                    Self::push_annex_blocked(f, &names);
                     self.hoist_block(f, &[&c.body.body])?;
+                    Self::pop_annex_blocked(f, &names);
                 }
                 if let Some(finalizer) = &v.finalizer {
                     self.hoist_block(f, &[&finalizer.body])?;
@@ -886,28 +918,22 @@ impl Compiler<'_> {
                     },
                     span,
                 )?;
-                let place = match &v.left {
+                let iteration = self.enter_lexicals(f, bindings.clone(), span)?;
+                match &v.left {
                     ForStatementLeft::VariableDeclaration(d) if d.declarations.len() == 1 => {
-                        Place::Name(self.name(&d.declarations[0].id)?)
+                        self.binding(
+                            f,
+                            &d.declarations[0].id,
+                            key,
+                            d.kind != VariableDeclarationKind::Var,
+                        )?;
                     }
-                    left => self.assignment_place(
+                    left => self.assignment_pattern(
                         f,
                         left.as_assignment_target()
                             .ok_or_else(|| self.err(span, "unsupported for-in target"))?,
+                        key,
                     )?,
-                };
-                let iteration = self.enter_lexicals(f, bindings.clone(), span)?;
-                if let Some(binding) = bindings.first() {
-                    self.emit(
-                        f,
-                        I::InitializeName {
-                            name: binding.name.clone(),
-                            src: key,
-                        },
-                        span,
-                    )?;
-                } else {
-                    self.store(f, place, key, span)?;
                 }
                 self.statement(f, &v.body, &[])?;
                 self.leave_lexicals(f, iteration, span)?;
@@ -987,27 +1013,21 @@ impl Compiler<'_> {
                     .expect("for-of control")
                     .break_handlers -= 1;
                 let iteration = self.enter_lexicals(f, bindings.clone(), span)?;
-                if let Some(binding) = bindings.first() {
-                    self.emit(
-                        f,
-                        I::InitializeName {
-                            name: binding.name.clone(),
-                            src: value,
-                        },
-                        v.left.span(),
-                    )?;
-                } else {
-                    let place = match &v.left {
-                        ForStatementLeft::VariableDeclaration(d) if d.declarations.len() == 1 => {
-                            Place::Name(self.name(&d.declarations[0].id)?)
-                        }
-                        left => self.assignment_place(
+                match &v.left {
+                    ForStatementLeft::VariableDeclaration(d) if d.declarations.len() == 1 => {
+                        self.binding(
                             f,
-                            left.as_assignment_target()
-                                .ok_or_else(|| self.err(span, "unsupported for-of target"))?,
-                        )?,
-                    };
-                    self.store(f, place, value, v.left.span())?;
+                            &d.declarations[0].id,
+                            value,
+                            d.kind != VariableDeclarationKind::Var,
+                        )?;
+                    }
+                    left => self.assignment_pattern(
+                        f,
+                        left.as_assignment_target()
+                            .ok_or_else(|| self.err(span, "unsupported for-of target"))?,
+                        value,
+                    )?,
                 }
                 self.statement(f, &v.body, &[])?;
                 self.leave_lexicals(f, iteration, span)?;
@@ -1106,20 +1126,24 @@ impl Compiler<'_> {
                         )?;
                     }
                     let handler = v.handler.as_ref().expect("catch handler");
-                    let name = handler
-                        .param
-                        .as_ref()
-                        .map(|p| self.name(&p.pattern))
-                        .transpose()?;
-                    self.emit(
-                        f,
-                        I::EnterScope {
-                            names: name.iter().cloned().collect(),
-                        },
-                        handler.span,
-                    )?;
-                    f.scopes += 1;
-                    if let Some(name) = name {
+                    let simple_name = handler.param.as_ref().and_then(|parameter| {
+                        if let BindingPattern::BindingIdentifier(id) = &parameter.pattern {
+                            Some(id.name.to_string())
+                        } else {
+                            None
+                        }
+                    });
+                    let entered = if let Some(name) = simple_name {
+                        // Retain the existing Annex B simple-catch var/eval
+                        // treatment; pattern catch cells instead begin in TDZ.
+                        self.emit(
+                            f,
+                            I::EnterScope {
+                                names: vec![name.clone()],
+                            },
+                            handler.span,
+                        )?;
+                        f.scopes += 1;
                         self.emit(
                             f,
                             I::SetName {
@@ -1128,10 +1152,27 @@ impl Compiler<'_> {
                             },
                             handler.span,
                         )?;
-                    }
+                        true
+                    } else {
+                        let bindings = if let Some(parameter) = &handler.param {
+                            self.bound_names(&parameter.pattern)?
+                                .into_iter()
+                                .map(|name| JsLexicalBinding {
+                                    name,
+                                    mutable: true,
+                                })
+                                .collect()
+                        } else {
+                            Vec::new()
+                        };
+                        let entered = self.enter_lexicals(f, bindings, handler.span)?;
+                        if let Some(parameter) = &handler.param {
+                            self.binding(f, &parameter.pattern, register, true)?;
+                        }
+                        entered
+                    };
                     self.block(f, &handler.body.body, handler.body.span)?;
-                    self.emit(f, I::ExitScope, handler.span)?;
-                    f.scopes -= 1;
+                    self.leave_lexicals(f, entered, handler.span)?;
                     Self::patch(f, end, f.function.code.len());
                 }
                 if let Some(finalizer) = finalizer {
@@ -1439,7 +1480,25 @@ impl Compiler<'_> {
         if let Expression::ClassExpression(class) = expression.get_inner_expression() {
             self.class_expression(f, class, Some(name))
         } else {
-            self.expr(f, expression)
+            let value = self.expr(f, expression)?;
+            let anonymous = match expression.get_inner_expression() {
+                Expression::FunctionExpression(function) => function.id.is_none(),
+                Expression::ArrowFunctionExpression(_) => true,
+                _ => false,
+            };
+            if anonymous {
+                let key = self.text(f, name, expression.span())?;
+                self.emit(
+                    f,
+                    I::SetFunctionName {
+                        function: value,
+                        key,
+                        kind: JsClassMethodKind::Method,
+                    },
+                    expression.span(),
+                )?;
+            }
+            Ok(value)
         }
     }
     fn class_key(
@@ -2024,6 +2083,19 @@ impl Compiler<'_> {
                     }
                     let key = self.key(f, &p.key)?;
                     let value = self.expr(f, &p.value)?;
+                    if p.method || p.kind != PropertyKind::Init {
+                        // Concise methods and accessors retain their defining
+                        // object for super, including parameter initializers.
+                        // Ordinary function-valued properties stay constructors.
+                        self.emit(
+                            f,
+                            I::MakeMethod {
+                                function: value,
+                                home: dst,
+                            },
+                            p.span,
+                        )?;
+                    }
                     let anonymous = match p.value.get_inner_expression() {
                         Expression::FunctionExpression(function) => function.id.is_none(),
                         Expression::ArrowFunctionExpression(_) => true,
@@ -2348,6 +2420,15 @@ impl Compiler<'_> {
                 Ok(dst)
             }
             Expression::AssignmentExpression(v) => {
+                if matches!(
+                    v.left,
+                    AssignmentTarget::ArrayAssignmentTarget(_)
+                        | AssignmentTarget::ObjectAssignmentTarget(_)
+                ) {
+                    let value = self.expr(f, &v.right)?;
+                    self.assignment_pattern(f, &v.left, value)?;
+                    return Ok(value);
+                }
                 let mut place = self.assignment_place(f, &v.left)?;
                 let left = if v.operator.as_str() != "=" {
                     Some(self.load(f, &mut place, span)?)

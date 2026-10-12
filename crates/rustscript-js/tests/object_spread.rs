@@ -290,10 +290,8 @@ fn fatal_resources_and_cancellation_bypass_guest_catch_and_finally() {
 }
 
 #[test]
-fn object_rest_and_prototype_initializer_syntax_remain_explicitly_unsupported() {
+fn prototype_initializer_syntax_remains_explicitly_unsupported() {
     for source in [
-        "var {...rest}={a:1};",
-        "var rest;({...rest}={a:1});",
         "var o={...{},__proto__:null};",
         "var o={'__proto__':null,...{}};",
     ] {

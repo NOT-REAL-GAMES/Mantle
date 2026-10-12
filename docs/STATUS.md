@@ -3,6 +3,104 @@
 Date: 2026-10-12. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Broad compatibility milestone: parameters, bindings and destructuring
+
+The interpreter now supports synchronous default/rest parameters and recursive
+array/object binding and assignment patterns, including declarations, catch
+bindings, loop heads, arrows, methods and dynamic `Function` code. Parameter
+initialization preserves TDZ, unmapped arguments and separate parameter/body
+environments when required. Destructuring preserves reference capture, key/value
+ordering, iterator closing and object-rest exclusions. Concise object methods and
+accessors retain their home object for `super` and are not constructors. Authored
+Rustscript behavior and the production JavaScript profile remain unchanged.
+
+This is a feature-family checkpoint rather than an isolated test-count fix.
+Both full native Release runs complete **80,410/80,410**, with **45,062 pass /
+6,130 fail / 29,079 unsupported / 74 harness / 65 resource**, and zero timeout,
+internal, verification or protocol outcomes. All **39,880 prior passes remain**;
+**5,182 additional variants pass** (5,118 previously unsupported, 64 previously
+failing). Every gain has positive Test262 metadata; positive tests can still
+contain expected-error assertions. All historical incidental-negative
+qualifications remain. The raw pass share is **56.04%**, not a conformance or
+project-completion percentage. macOS and physical iPhone agree on every case's
+category, reason and non-timing evidence. No upstream source, variant, resource
+quota or outcome classification was changed to obtain these results.
+
+The frozen focused selection covers **27 directories / 14,526 sources / 27,793
+variants**, selected before execution by complete directories and five feature
+tags. It records **17,833 pass / 495 fail / 9,369 unsupported / 74 harness /
+9 resource / 13 external parent timeouts**. It gains 5,033 passes and retains
+12,800/12,802 selected prior native passes. The two prior-pass losses are CLI
+wall-deadline failures with no VM verdict; they remain a failed gate despite
+their independent native passes. The CLI's six-second parent wall deadline and
+UTC environment differ from the native cooperative active-work case deadline.
+
+Newly reachable native failures remain explicit: missing `Set` (22), iterator
+helpers/`Iterator` (14), `Proxy` (8), and `Atomics` (4), plus two Annex B semantic
+gaps. `var-env-lower-lex-catch-non-strict.js` rejects the first ordinary function
+declaration in direct eval under a simple catch binding; later generator/async
+probes are not reached. `block-decl-func-skip-arguments.js` incorrectly copies a
+legacy block function named `arguments` into the outer binding. These were
+previously whole-source unsupported and are not prior-pass regressions. Two new
+harness failures reach the existing `nativeFunctionMatcher.js` regex limit.
+The remaining 72 harness failures and all 65 resource outcomes are retained.
+
+Portable checks pass **1,454 Rust tests / 3,112 Node tests**, formatting,
+all-target workspace Clippy, WASM build/Clippy and standalone native probe.
+Two pre-existing Rust ignores remain; Node skips none. Sixty local semantic
+cases pass against Mantle, with Node 18 and Node 24 reference checks. Two explicit
+Node/V8 differences retain specification-based expected results for assignment
+references captured before defaults/getters change scope; the fixture records
+both reference outcomes rather than silently accepting them. Separate VM tests
+exercise rest-copy yielding, GC roots, cancellation, resource termination and
+allocation-debt cleanup after GC. Existing local rejection controls were updated
+for newly supported syntax; pinned Test262 tests were unchanged. Standalone WASM
+and native probes do not establish the page-WASM native-import gate.
+
+All five serial Apple builds pass using existing caches and one compiler job.
+Both macOS configurations pass **199 fixture assertions plus native dispatch**;
+Release HTML5test passes **15/15**, score **17/588**, maximum job **304,523 us**.
+**macOS Debug HTML5test remains blocked** by the two-second active limit at
+`base.js:773:57`; all 13 failed/blocked assertions remain recorded. The physical
+iPhone passes **113 fixture assertions and 15 HTML5test checks in each
+configuration**, with maximum HTML jobs **1,923,133 / 251,885 us** (Debug/Release).
+The Debug run has only 76.9 ms headroom. Ten desktop and nine phone full-run UI
+checks pass, including filtering and pagination. GPU completion captures were
+inspected on both platforms. The verified Release app remains installed on the
+iPhone. No simulator was started; these automated checks do not establish manual
+touch quality or worldwide distribution eligibility.
+
+Full-suite active work is **117.309 seconds macOS / 95.619 seconds iPhone**.
+Different completed work and uncontrolled host conditions prevent an equal-work
+speedup claim. Both runs peak at **4,628,316 bytes accounted VM heap** and
+**2,771,357 bytes source buffers**, with source buffers returning to zero.
+Retained diagnostic UI bytes are **10,498,764 / 10,498,761**; complete reports are
+**86,136,962 / 86,054,115 bytes** (macOS/iPhone).
+
+Logical Release bundles including the corpus are **18.9856 MiB CLI / 21.7749 MiB
+macOS / 21.6270 MiB iOS**, below **64 MiB**. Compared with the preceding checkpoint,
+they grow **67,520 / 55,824 / 55,888 bytes** respectively. Corpus plus license
+remain **7,897,161 bytes (7.5313 MiB)**, **34.59% of macOS / 34.82% of iOS**.
+All eight existing offscreen performance targets pass. Ten launches give
+**240.966 ms median first GPU submission / 242.154 ms ready**, range
+**198.479–1,564.812 ms**, retaining the slow sample. This is higher than the prior
+198.514 ms median; it is an uncontrolled observation, not an isolated cost of
+this feature. Blank/demo settled footprint is **36,979,648 / 42,091,456 bytes**;
+30-second idle CPU is **0.16324% / 0.08406%** of one core. VM frame calls stay
+**1 / 3**, GPU submissions **2 / 3**, textures **12,443,201 / 13,491,777 bytes**,
+and buffers **832 / 66,112 bytes**, excluding swapchain storage. These measurements
+use offscreen Metal, not physical display refresh.
+
+Evidence, exact identities/transitions, independent source reviews, initial
+development failures and the reproducible patch based on `badbe68` are retained
+in `artifacts/test262-es2025/bindings/`. Aggregate acceptance remains failed for
+macOS Debug HTML5test and the two prior-pass CLI timeouts; native passes do not
+waive either. Existing Xcode-generated edits remain separate. The next broad
+language milestone is synchronous generators: exact source/span-matched analysis
+identifies at least 3,897 focused first blockers, not a promised pass count.
+ES2025 parity, browser-runtime feasibility, manual interaction and worldwide iOS
+distribution remain open. Earlier checkpoint results below are historical.
+
 ## Compact interpreter: Array fill proof accounting
 
 The VM now admits each fill proof using actual bounded key lengths. It charges

@@ -186,11 +186,36 @@ Date, RegExp and native Error constructor subclassing is supported. Symbol and
 abstract TypedArray are valid superclasses, although their construction throws.
 Remaining intrinsic and native-function subclassing is unsupported.
 Accessor-based superclass prototypes are explicitly rejected
-until class creation can suspend for that getter. Method parameters retain the
-existing destructuring/rest/default-parameter limits. Class name inference covers
+until class creation can suspend for that getter. Synchronous method parameters
+share default, rest and destructuring initialization with ordinary functions.
+Class name inference covers
 declarations and variable initializers; assignment/property inference is incomplete.
 Computed object/class method names retain Symbol descriptions, including accessor
 prefixes, without converting the Symbol key into a string property.
+
+Synchronous functions, arrows and methods support default/rest parameters and
+nested array/object binding patterns. Declarations, catch clauses, loop heads and
+destructuring assignments use the same pattern lowering. Parameter bindings start
+uninitialized and initialize left to right; defaults run only for `undefined`.
+Functions with parameter expressions separate their parameter and body variable
+environments, preserving closures, direct eval and body hoisting. Non-simple
+parameter lists use unmapped arguments; function length counts parameters before
+the first top-level default or rest parameter. Rest arrays use intrinsic own data
+properties and copy at most 256 arguments per native slice.
+
+Array patterns consume iterators lazily. Elisions omit the value read, rest
+exhausts the iterator, and ordinary early or abrupt completion closes it according
+to the original completion. Fatal resource termination and cancellation bypass
+guest cleanup but release retained argument storage. Object patterns perform live
+property reads; rest shares the object-spread key snapshot and descriptor checks,
+excluding prepared string/Symbol keys before reading copied values. Assignment
+patterns capture identifier environments and raw property references before
+getter/default effects, delaying property-key conversion until assignment.
+
+Object-literal methods and accessors retain their defining home object for `super`
+and are nonconstructible. Ordinary function-valued properties retain constructor
+behavior. Named function-expression self bindings are immutable: sloppy writes
+are ignored, strict writes throw, and lexical constants still throw in either mode.
 
 Symbols have opaque identities and optional UTF-16 descriptions. The foundation
 includes `Symbol`, `Symbol.for`/`keyFor`, wrappers, the description getter and
@@ -517,8 +542,8 @@ remain indirect. Bound calls retain their receiver and argument-prefix order;
 construction and `super()` retain the appropriate `new.target`. Implicit derived
 constructors forward their original internal argument list without acquiring an
 Array or Arguments iterator. This differs observably from an authored
-`super(...arguments)` call. Global Iterator and its helpers, destructuring, object
-rest, async iteration and `with` name resolution remain incomplete.
+`super(...arguments)` call. Global Iterator and its helpers, async iteration and
+`with` name resolution remain incomplete.
 Number typed-array iteration uses internal view length and current bounds,
 including when Array iterator methods are borrowed; abrupt completion closes
 that iterator permanently.
@@ -533,9 +558,9 @@ and can yield or collect through ordinary VM frames. Copied properties become
 writable, enumerable, configurable own data properties without invoking inherited
 setters. Symbol keys retain their identities, and string sources expose UTF-16
 code units, including lone surrogates. Null and undefined sources are empty.
-A copied `__proto__` key is ordinary data; colon-form prototype initializers,
-object rest and destructuring remain unsupported. Native host objects and
-functions are explicitly unsupported spread sources until their own-property
+A copied `__proto__` key is ordinary data; colon-form prototype initializers
+remain unsupported. Native host objects and functions are explicitly unsupported
+spread/rest sources until their own-property
 descriptor interface is implemented.
 
 JavaScript strings preserve UTF-16 code units, including lone surrogates. The
@@ -711,8 +736,7 @@ completions. Cleanup can replace a pending completion through its own abrupt exi
 fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
 The supported language is incomplete: class fields/private members/static blocks,
-async/generator functions,
-for-await-of, destructuring (including for-of heads and object rest),
+async/generator functions, for-await-of,
 colon-form object-literal `__proto__` initializers, optional chaining,
 and explicit resource-management declarations (`using`/`await using`)
 are explicit compilation errors. Anonymous function name inference and restricted
@@ -727,6 +751,12 @@ Seven spread checks also use fixed normative expectations: six direct-eval cases
 and implicit derived-constructor argument forwarding. Node's observations remain
 diagnostic evidence rather than the oracle for those cases; the remaining checks
 in those regression suites compare directly against Node.
+Two destructuring identifier-reference controls use edition-16
+KeyedDestructuringAssignmentEvaluation and PutValue requirements: a getter cannot
+resolve an originally unresolvable reference, and a default's direct eval cannot
+retarget an already captured outer binding. Node 18.16.1 and 24.19.0 both disagree;
+the local fixture records and checks their observations separately from Mantle's
+normative expectations, without changing upstream Test262 sources.
 Five `Object.fromEntries` checks likewise use explicit edition-16 expectations:
 a throwing `next`, a primitive next result, throwing `done` or `value` getters,
 and a noncallable `next` must not access the iterator's `return` property.

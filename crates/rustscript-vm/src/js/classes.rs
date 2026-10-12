@@ -103,9 +103,8 @@ impl JsRuntime {
         self.class_data(id, key("prototype"), prototype.clone(), false, false)?;
         self.class_data(prototype_id, key("constructor"), value.clone(), true, true)?;
         self.class_data(id, key("name"), JsValue::string(name), false, true)?;
-        let length = self.programs[program as usize].functions[constructor as usize]
-            .params
-            .len();
+        let length =
+            self.programs[program as usize].functions[constructor as usize].expected_length();
         self.class_data(
             id,
             key("length"),
@@ -114,6 +113,55 @@ impl JsRuntime {
             true,
         )?;
         Ok(value)
+    }
+    pub(super) fn make_method(&mut self, function: JsValue, home: JsValue) -> Result<(), Fault> {
+        let (JsValue::Object(function), JsValue::Object(home)) = (function, home) else {
+            return Err(
+                JsError::Verification("method metadata requires local objects".into()).into(),
+            );
+        };
+        self.get_object(home)?;
+        let object = self.get_object(function)?;
+        let ObjectKind::Function {
+            program,
+            function: definition,
+            class_derived: None,
+            ..
+        } = object.kind
+        else {
+            return Err(JsError::Verification(
+                "method metadata requires an ordinary closure".into(),
+            )
+            .into());
+        };
+        if self.programs[program as usize].functions[definition as usize].arrow {
+            return Err(
+                JsError::Verification("an arrow cannot be made into a method".into()).into(),
+            );
+        }
+        // The intrinsic transition cannot invoke guest property behavior. Its
+        // one descriptor scan compares only this fixed nine-unit string key.
+        self.charge(
+            (object.properties.len() as u64)
+                .saturating_mul(10)
+                .saturating_add(1),
+        )?;
+        let object = self.get_object_mut(function)?;
+        let ObjectKind::Function {
+            home_object,
+            constructible,
+            ..
+        } = &mut object.kind
+        else {
+            unreachable!("validated method closure")
+        };
+        *home_object = Some(home);
+        *constructible = false;
+        const PROTOTYPE: &[u16] = &[112, 114, 111, 116, 111, 116, 121, 112, 101];
+        object
+            .properties
+            .retain(|property| property.key.as_string() != Some(PROTOTYPE));
+        Ok(())
     }
     pub(super) fn class_method(
         &mut self,
@@ -158,18 +206,7 @@ impl JsRuntime {
         let JsValue::Object(id) = method else {
             unreachable!()
         };
-        let object = self.get_object_mut(id)?;
-        let ObjectKind::Function {
-            home_object,
-            constructible,
-            ..
-        } = &mut object.kind
-        else {
-            unreachable!()
-        };
-        *home_object = Some(target);
-        *constructible = false;
-        object.properties.retain(|p| p.key != key("prototype"));
+        self.make_method(method.clone(), JsValue::Object(target))?;
         let mut method_name = match kind {
             JsClassMethodKind::Method => vec![],
             JsClassMethodKind::Getter => key("get "),
@@ -186,9 +223,7 @@ impl JsRuntime {
             }
         }
         self.class_data(id, key("name"), JsValue::utf16(method_name), false, true)?;
-        let length = self.programs[program as usize].functions[function as usize]
-            .params
-            .len();
+        let length = self.programs[program as usize].functions[function as usize].expected_length();
         self.class_data(
             id,
             key("length"),
@@ -334,6 +369,9 @@ impl JsRuntime {
             *home = home_object;
         }
         if !self.programs[program as usize].functions[function as usize].strict
+            && self.programs[program as usize].functions[function as usize]
+                .parameter_plan
+                .is_none()
             && let Some(arguments) = self.frames.last().and_then(|frame| frame.arguments)
         {
             self.hidden(arguments, "callee", JsValue::Object(id))?;

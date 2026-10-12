@@ -549,7 +549,28 @@ impl JsRuntime {
                 Err(fault) => return Err(fault),
             }
         }
-        let helper = self.iterator_step_helper()?;
+        self.iterator_step_with_value(value, dst, true, host)
+    }
+    pub(super) fn iterator_skip(
+        &mut self,
+        value: JsValue,
+        dst: u16,
+        host: &mut impl JsHost,
+    ) -> Result<(), Fault> {
+        if self.record(&value)?.done {
+            self.put(dst, JsValue::Boolean(false))?;
+            return Ok(());
+        }
+        self.iterator_step_with_value(value, dst, false, host)
+    }
+    fn iterator_step_with_value(
+        &mut self,
+        value: JsValue,
+        dst: u16,
+        read_value: bool,
+        host: &mut impl JsHost,
+    ) -> Result<(), Fault> {
+        let helper = self.iterator_step_helper(read_value)?;
         let read = self.iterator_intrinsic("[[iterator.read]]")?;
         let store = self.iterator_intrinsic("[[iterator.store]]")?;
         let validate = self.iterator_intrinsic("[[iterator.object]]")?;
@@ -777,7 +798,17 @@ impl JsRuntime {
                 }
             }
             "[[iterator.store]]" => {
-                self.store_iterator_value(&arg(0), arg(1).is_truthy(), arg(2))?
+                let input = arg(0);
+                let available = self.store_iterator_value(&input, arg(1).is_truthy(), arg(2))?;
+                if args.get(3) == Some(&JsValue::Boolean(false)) {
+                    let ObjectKind::IteratorRecord(record) =
+                        &mut self.get_object_mut(as_id(input))?.kind
+                    else {
+                        unreachable!()
+                    };
+                    record.has_value = false;
+                }
+                available
             }
             "[[iterator.string]]" => {
                 let JsValue::String(text) = arg(0) else {
@@ -938,8 +969,12 @@ impl JsRuntime {
             8,
         )
     }
-    fn iterator_step_helper(&mut self) -> Result<JsValue, JsError> {
-        let name = "[[IteratorStepValue]]";
+    fn iterator_step_helper(&mut self, read_value: bool) -> Result<JsValue, JsError> {
+        let name = if read_value {
+            "[[IteratorStepValue]]"
+        } else {
+            "[[IteratorStep]]"
+        };
         if let Some(value) = self.cached_helper(name) {
             return Ok(value);
         }
@@ -979,10 +1014,18 @@ impl JsRuntime {
         c.emit(I::PopCatch);
         c.ret(10);
         c.patch(available, c.at());
-        c.constant(5, C::String(key("value").into()));
-        c.get(9, 9, 5);
+        if read_value {
+            c.constant(5, C::String(key("value").into()));
+            c.get(9, 9, 5);
+        } else {
+            c.constant(9, C::Undefined);
+        }
         c.constant(6, C::Boolean(false));
-        c.call(10, 2, 4, &[0, 6, 9]);
+        if read_value {
+            c.call(10, 2, 4, &[0, 6, 9]);
+        } else {
+            c.call(10, 2, 4, &[0, 6, 9, 6]);
+        }
         c.emit(I::PopCatch);
         c.ret(10);
         c.patch(catch, c.at());
@@ -1199,6 +1242,7 @@ mod tests {
             functions: vec![JsFunction {
                 name: "<script>".into(),
                 params: vec![],
+                parameter_plan: None,
                 locals: vec![],
                 lexicals: vec![],
                 arrow: false,

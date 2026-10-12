@@ -433,9 +433,8 @@ fn fatal_resources_and_cancellation_do_not_run_iterator_or_guest_cleanup() {
 }
 
 #[test]
-fn unrelated_rest_generators_and_literal_proto_syntax_still_reject_explicitly() {
+fn unrelated_generators_and_literal_proto_syntax_still_reject_explicitly() {
     for source in [
-        "var {...rest}=Object.fromEntries([]);",
         "function* entries(){yield ['x',1];}Object.fromEntries(entries());",
         "Object.hasOwn({__proto__:null},'x');",
     ] {

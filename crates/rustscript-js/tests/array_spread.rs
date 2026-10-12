@@ -200,10 +200,9 @@ fn retained_spread_values_cannot_bypass_accounted_heap_limit() {
 }
 
 #[test]
-fn unrelated_spread_consumers_remain_explicitly_unsupported() {
+fn optional_and_async_spread_contexts_remain_explicitly_unsupported() {
     for source in [
-        "var {...rest}={a:1};",
-        "function f(...items){}",
+        "async function f(){return [...await []];}",
         "function f(){}f?.(...[1]);",
     ] {
         let diagnostic = compile(

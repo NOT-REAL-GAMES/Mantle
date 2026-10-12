@@ -785,6 +785,7 @@ fn descriptor_reads_live_mapped_argument_and_delete_removes_the_mapping() {
             functions: vec![JsFunction {
                 name: "mapped".into(),
                 params: vec!["x".into()],
+                parameter_plan: None,
                 locals: Vec::new(),
                 lexicals: Vec::new(),
                 arrow: false,

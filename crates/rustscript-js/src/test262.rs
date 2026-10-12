@@ -686,7 +686,7 @@ mod tests {
 
     #[test]
     fn unsupported_dynamic_source_is_never_a_passing_syntax_exception() {
-        let result = case("", "try { eval('function f(...args) {}'); } catch(e) {};");
+        let result = case("", "try { eval('function* g() {}'); } catch(e) {};");
         assert_eq!(result["phase"], "test_runtime", "{result}");
         assert_eq!(result["category"], "unsupported");
         assert_eq!(result["dynamicCompilation"], true);
@@ -797,7 +797,7 @@ mod tests {
         assert_eq!(report["phase"], "test_runtime", "{report}");
         assert_eq!(report["category"], "resource");
         assert_eq!(report["harnessPreflight"], "passed");
-        let report = case("throw new Error('harness');\n", "function f(...args){}");
+        let report = case("throw new Error('harness');\n", "function* g(){}");
         assert_eq!(report["phase"], "harness_runtime", "{report}");
         assert_eq!(report["harnessPreflight"], "failed");
         assert_eq!(report["combinedFailure"]["category"], "unsupported");

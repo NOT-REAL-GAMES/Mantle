@@ -247,6 +247,7 @@ fn old_list_receipt_promotes_into_forwarding_frame_without_fresh_payload_debt() 
         functions: vec![JsFunction {
             name: "forward".into(),
             params: vec!["arguments".into()],
+            parameter_plan: None,
             locals: vec![],
             lexicals: vec![],
             arrow: false,

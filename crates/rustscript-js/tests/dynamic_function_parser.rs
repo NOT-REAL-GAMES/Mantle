@@ -103,7 +103,7 @@ fn rejects_cross_fragment_comments_and_delimiter_breakout_as_genuine_syntax() {
 }
 
 #[test]
-fn combined_early_errors_precede_unsupported_parameter_lowering() {
+fn combined_early_errors_are_rejected_before_parameter_lowering() {
     accepted(&["a", "a"], "return a;");
     accepted(&["eval", "arguments"], "return eval;");
     for (parameters, body) in [
@@ -125,16 +125,19 @@ fn combined_early_errors_precede_unsupported_parameter_lowering() {
 }
 
 #[test]
-fn unsupported_language_remains_lowering_failure() {
-    for (parameters, body) in [
-        (vec!["...a"], "return a;"),
-        (vec!["a=1"], "return a;"),
-        (vec![], "return tag`text`;"),
-    ] {
-        let (result, profile) = compile(&parameters, body, CompileLimits::default());
-        assert_eq!(result.unwrap_err().kind, DiagnosticKind::Unsupported);
-        assert_eq!(profile.phases.last().unwrap().phase, CompilePhase::Lowering);
+fn parameter_plans_are_admitted_while_unsupported_body_syntax_stays_explicit() {
+    for (parameter, expressions) in [("...a", false), ("a=1", true)] {
+        let compiled = accepted(&[parameter], "return a;");
+        let function = &compiled.program.functions[compiled.function as usize];
+        assert_eq!(function.expected_length(), 0);
+        assert_eq!(
+            function.parameter_plan.as_ref().unwrap().has_expressions,
+            expressions
+        );
     }
+    let (result, profile) = compile(&[], "return tag`text`;", CompileLimits::default());
+    assert_eq!(result.unwrap_err().kind, DiagnosticKind::Unsupported);
+    assert_eq!(profile.phases.last().unwrap().phase, CompilePhase::Lowering);
 }
 
 #[test]

@@ -27,9 +27,20 @@ pub enum JsClassMethodKind {
     Setter,
 }
 #[derive(Clone, Debug)]
+pub struct JsParameterPlan {
+    /// Defaults and computed binding keys require a separate body var scope.
+    pub has_expressions: bool,
+    /// ExpectedArgumentCount, before the first default or rest parameter.
+    pub expected_length: u32,
+    /// Body function declarations suppress initial copies of matching params.
+    pub body_functions: Vec<String>,
+}
+#[derive(Clone, Debug)]
 pub struct JsFunction {
     pub name: String,
+    /// Positional names for simple lists; unique BoundNames for a parameter plan.
     pub params: Vec<String>,
+    pub parameter_plan: Option<JsParameterPlan>,
     pub locals: Vec<String>,
     pub lexicals: Vec<JsLexicalBinding>,
     pub arrow: bool,
@@ -38,6 +49,13 @@ pub struct JsFunction {
     pub strict: bool,
     /// Empty, or one original source position per instruction.
     pub locations: Vec<JsLocation>,
+}
+impl JsFunction {
+    pub fn expected_length(&self) -> usize {
+        self.parameter_plan
+            .as_ref()
+            .map_or(self.params.len(), |plan| plan.expected_length as usize)
+    }
 }
 #[derive(Clone, Debug)]
 pub enum JsConstant {
@@ -126,10 +144,29 @@ pub enum JsInstruction {
         name: String,
         src: u16,
     },
+    /// Capture an identifier Reference before destructuring performs guest Gets.
+    ResolveNameReference {
+        dst: u16,
+        name: String,
+    },
+    StoreNameReference {
+        reference: u16,
+        src: u16,
+    },
     InitializeName {
         name: String,
         src: u16,
     },
+    GetArgument {
+        dst: u16,
+        index: u32,
+    },
+    RestArguments {
+        dst: u16,
+        start: u32,
+    },
+    /// Finish parameter initialization before installing body declarations.
+    EnterFunctionBody,
     /// Returns whether Annex B may create/update this optional outer var.
     DeclareAnnexB {
         dst: u16,
@@ -258,6 +295,11 @@ pub enum JsInstruction {
     },
     /// Contextual SetFunctionName for an anonymous literal definition. The key
     /// has already been converted once and retains String or Symbol identity.
+    /// Complete an object/class method closure with its lexical super base.
+    MakeMethod {
+        function: u16,
+        home: u16,
+    },
     SetFunctionName {
         function: u16,
         key: u16,
@@ -279,6 +321,11 @@ pub enum JsInstruction {
     CopyDataProperties {
         target: u16,
         source: u16,
+    },
+    CopyDataPropertiesExcept {
+        target: u16,
+        source: u16,
+        excluded: Vec<u16>,
     },
     GetProperty {
         dst: u16,
@@ -408,6 +455,11 @@ pub enum JsInstruction {
         dst: u16,
         iterator: u16,
     },
+    /// IteratorStep for elisions: inspect next/done but never get value.
+    IteratorSkip {
+        dst: u16,
+        iterator: u16,
+    },
     IteratorValue {
         dst: u16,
         iterator: u16,
@@ -441,6 +493,28 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
         if !function.locations.is_empty() && function.locations.len() != function.code.len() {
             return Err(fail("source locations do not match instructions"));
         }
+        if let Some(plan) = &function.parameter_plan {
+            let names: std::collections::BTreeSet<_> = function.params.iter().collect();
+            if names.len() != function.params.len()
+                || plan.body_functions.len() > function.locals.len()
+                || plan
+                    .body_functions
+                    .iter()
+                    .any(|name| !function.locals.contains(name))
+                || function
+                    .code
+                    .iter()
+                    .filter(|op| matches!(op, JsInstruction::EnterFunctionBody))
+                    .count()
+                    != 1
+                || function
+                    .code
+                    .iter()
+                    .any(|op| matches!(op, JsInstruction::ForwardSuper { .. }))
+            {
+                return Err(fail("invalid parameter initialization plan"));
+            }
+        }
         let mut lexical_names = std::collections::BTreeSet::new();
         for binding in &function.lexicals {
             if !lexical_names.insert(&binding.name)
@@ -468,12 +542,25 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 JsInstruction::Constant { dst, .. }
                 | JsInstruction::WellKnownSymbol { dst, .. }
                 | JsInstruction::GetName { dst, .. }
+                | JsInstruction::ResolveNameReference { dst, .. }
                 | JsInstruction::TypeOfName { dst, .. }
                 | JsInstruction::This { dst }
                 | JsInstruction::NewTarget { dst }
                 | JsInstruction::SuperConstructor { dst }
                 | JsInstruction::ForwardSuper { dst }
                 | JsInstruction::Object { dst } => registers.push(*dst),
+                JsInstruction::GetArgument { dst, .. }
+                | JsInstruction::RestArguments { dst, .. } => {
+                    if function.parameter_plan.is_none() {
+                        return Err(fail("argument prologue instruction without parameter plan"));
+                    }
+                    registers.push(*dst);
+                }
+                JsInstruction::EnterFunctionBody => {
+                    if function.parameter_plan.is_none() {
+                        return Err(fail("body transition without parameter plan"));
+                    }
+                }
                 JsInstruction::Class {
                     dst,
                     constructor,
@@ -522,12 +609,17 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     registers.extend([*dst, *callee]);
                     registers.extend(args);
                 }
-                JsInstruction::Move { dst, src }
+                JsInstruction::StoreNameReference {
+                    reference: dst,
+                    src,
+                }
+                | JsInstruction::Move { dst, src }
                 | JsInstruction::PrimitiveToString { dst, value: src }
                 | JsInstruction::ToPropertyKey { dst, value: src }
                 | JsInstruction::PrimitiveToPropertyKey { dst, value: src }
                 | JsInstruction::GetIterator { dst, value: src }
                 | JsInstruction::IteratorStep { dst, iterator: src }
+                | JsInstruction::IteratorSkip { dst, iterator: src }
                 | JsInstruction::IteratorValue { dst, iterator: src }
                 | JsInstruction::ToString { dst, value: src } => registers.extend([*dst, *src]),
                 JsInstruction::GetIteratorFromMethod { dst, value, method } => {
@@ -603,6 +695,9 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 | JsInstruction::DeleteProperty { dst, object, key } => {
                     registers.extend([*dst, *object, *key])
                 }
+                JsInstruction::MakeMethod { function, home } => {
+                    registers.extend([*function, *home])
+                }
                 JsInstruction::SetFunctionName { function, key, .. } => {
                     registers.extend([*function, *key])
                 }
@@ -625,6 +720,17 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 }
                 JsInstruction::CopyDataProperties { target, source } => {
                     registers.extend([*target, *source])
+                }
+                JsInstruction::CopyDataPropertiesExcept {
+                    target,
+                    source,
+                    excluded,
+                } => {
+                    if excluded.len() > 100_000 {
+                        return Err(fail("object-rest exclusion list exceeds instruction limit"));
+                    }
+                    registers.extend([*target, *source]);
+                    registers.extend(excluded);
                 }
                 JsInstruction::Unary { dst, value, .. } => registers.extend([*dst, *value]),
                 JsInstruction::Binary {

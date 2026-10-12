@@ -52,12 +52,16 @@ mod json;
 mod legacy_builtins;
 #[path = "math_coercion.rs"]
 mod math_coercion;
+#[path = "name_references.rs"]
+mod name_references;
 #[path = "number_builtins.rs"]
 mod number_builtins;
 #[path = "object_builtins.rs"]
 mod object_builtins;
 #[path = "object_spread.rs"]
 mod object_spread;
+#[path = "parameters.rs"]
+mod parameters;
 #[path = "reflect_construct.rs"]
 mod reflect_construct;
 #[path = "reflect_operations.rs"]
@@ -283,6 +287,7 @@ enum ObjectKind {
     IteratorRecord(Box<iterators::IteratorRecord>),
     ArgumentList(Box<arguments_list::ArgumentList>),
     ObjectSpread(Box<object_spread::SpreadState>),
+    NameReference(Box<name_references::NameReference>),
     NativeIterator(Box<iterators::NativeIterator>),
     Json(Box<json::JsonState>),
     LegacyString(Box<legacy_builtins::StringTransform>),
@@ -426,6 +431,7 @@ struct Frame {
     scopes: Vec<u64>,
     arguments: Option<u64>,
     incoming_arguments: Option<Vec<JsValue>>,
+    parameters: Option<Box<parameters::ParameterState>>,
     kind: FrameKind,
     typeof_return: bool,
     caught_origin: Option<(String, JsLocation)>,
@@ -846,6 +852,9 @@ impl JsRuntime {
     }
     pub fn cancel(&mut self) {
         while let Some(frame) = self.frames.pop() {
+            if let Some(state) = frame.parameters {
+                self.release_parameters(*state);
+            }
             if let Some(state) = frame.spread_state {
                 self.release_object_spread(state);
             }
@@ -1292,7 +1301,17 @@ impl JsRuntime {
             );
         }
         if !binding.mutable {
-            return Err(JsException::type_error(format!("assignment to constant {name}")).into());
+            let strict = self.frames.last().is_none_or(|frame| {
+                self.programs[frame.program as usize].functions[frame.function as usize].strict
+            });
+            // Named function expressions use CreateImmutableBinding(false);
+            // const/class bindings use its strict variant even in sloppy code.
+            if binding.lexical || strict {
+                return Err(
+                    JsException::type_error(format!("assignment to constant {name}")).into(),
+                );
+            }
+            return Ok(());
         }
         self.charge_bytes(name.len() + value_bytes(&value))?;
         if let Some(HeapEntry::Environment { bindings, .. }) = self.heap.get_mut(&environment) {
@@ -1359,7 +1378,7 @@ impl JsRuntime {
                 JsError::Verification("initialization without a lexical binding".into()).into(),
             );
         };
-        if !binding.lexical || binding.value.is_some() {
+        if binding.value.is_some() {
             return Err(
                 JsError::Verification("lexical binding initialized more than once".into()).into(),
             );
@@ -1442,7 +1461,7 @@ impl JsRuntime {
             }
             let definition = &self.programs[program as usize].functions[function as usize];
             let name = definition.name.clone();
-            let length = definition.params.len();
+            let length = definition.expected_length();
             self.hidden(*id, "name", JsValue::string(name))?;
             self.hidden(*id, "length", JsValue::Number(length as f64))?;
             // SetFunctionName/SetFunctionLength use readonly configurable data.
@@ -1481,6 +1500,15 @@ impl JsRuntime {
         let locals = definition.locals.clone();
         let lexicals = definition.lexicals.clone();
         let params = definition.params.clone();
+        let non_simple = definition.parameter_plan.is_some();
+        let parameter_expressions = definition
+            .parameter_plan
+            .as_ref()
+            .is_some_and(|plan| plan.has_expressions);
+        let parameter_body_function_count = definition
+            .parameter_plan
+            .as_ref()
+            .map_or(0, |plan| plan.body_functions.len());
         let register_count = definition.register_count;
         if self.frames.len() >= self.limits.frames {
             return Err(JsError::Resource("call frame limit exceeded".into()).into());
@@ -1496,6 +1524,13 @@ impl JsRuntime {
         {
             return Err(JsError::Resource("register limit exceeded".into()).into());
         }
+        if parameter_body_function_count != 0 {
+            self.charge((parameter_body_function_count as u64).saturating_mul(10))?;
+        }
+        let parameter_body_arguments = self.programs[program as usize].functions[function as usize]
+            .parameter_plan
+            .as_ref()
+            .is_some_and(|plan| plan.body_functions.iter().any(|name| name == "arguments"));
         if !strict && kind != FrameKind::Arrow {
             this = match this {
                 JsValue::Undefined | JsValue::Null => JsValue::Object(self.global_object),
@@ -1506,7 +1541,10 @@ impl JsRuntime {
                 value => value,
             };
         }
-        let environment = if kind == FrameKind::Script {
+        if non_simple && !matches!(kind, FrameKind::Function | FrameKind::Arrow) {
+            return Err(JsError::Verification("parameter plan on a script entry".into()).into());
+        }
+        let mut environment = if kind == FrameKind::Script {
             parent
         } else {
             self.allocate(HeapEntry::Environment {
@@ -1519,6 +1557,12 @@ impl JsRuntime {
         } else {
             environment
         };
+        if !strict && parameter_expressions {
+            environment = self.allocate(HeapEntry::Environment {
+                parent: Some(environment),
+                bindings: BTreeMap::new(),
+            })?;
+        }
         if let FrameKind::Eval { variable } = kind
             && !strict
         {
@@ -1527,7 +1571,10 @@ impl JsRuntime {
                 while let Some(HeapEntry::Environment { parent, bindings }) =
                     self.heap.get(&current)
                 {
-                    if bindings.get(name).is_some_and(|binding| binding.lexical) {
+                    if bindings
+                        .get(name)
+                        .is_some_and(|binding| current != variable || binding.lexical)
+                    {
                         return Err(JsException::syntax_error(format!(
                             "eval var conflicts with lexical {name}"
                         ))
@@ -1567,33 +1614,41 @@ impl JsRuntime {
                 }
             }
         }
-        self.declare_lexicals(environment, &lexicals)?;
-        for name in locals {
-            self.declare(
-                variable_environment,
-                name,
-                matches!(kind, FrameKind::Eval { .. }),
-            )?;
+        if !non_simple {
+            self.declare_lexicals(environment, &lexicals)?;
+            for name in locals {
+                self.declare(
+                    variable_environment,
+                    name,
+                    matches!(kind, FrameKind::Eval { .. }),
+                )?;
+            }
         }
         if kind == FrameKind::Module {
             self.charge_bytes(std::mem::size_of::<u64>())?;
             self.module_environments.push(environment);
         }
-        for (index, name) in params.iter().enumerate() {
-            self.declare(environment, name.clone(), false)?;
-            self.set_name(
-                environment,
-                name.clone(),
-                args.get(index).cloned().unwrap_or(JsValue::Undefined),
-            )?;
+        if non_simple {
+            self.declare_parameters(environment, &params)?;
+        } else {
+            for (index, name) in params.iter().enumerate() {
+                self.declare(environment, name.clone(), false)?;
+                self.set_name(
+                    environment,
+                    name.clone(),
+                    args.get(index).cloned().unwrap_or(JsValue::Undefined),
+                )?;
+            }
         }
         let arguments = if kind == FrameKind::Function
             && !params.iter().any(|name| name == "arguments")
-            && !lexicals.iter().any(|binding| binding.name == "arguments")
+            && (parameter_expressions
+                || (!lexicals.iter().any(|binding| binding.name == "arguments")
+                    && !parameter_body_arguments))
         {
             let mut mapped = BTreeMap::new();
             let mut names = BTreeSet::new();
-            if !strict {
+            if !strict && !non_simple {
                 for (index, name) in params.iter().enumerate().rev() {
                     if names.insert(name.clone()) && index < args.len() {
                         mapped.insert(index as u32, name.clone());
@@ -1614,7 +1669,7 @@ impl JsRuntime {
             self.fresh_arguments_properties(id, &args)?;
             self.hidden(id, "length", JsValue::Number(length as f64))?;
             self.initialize_arguments_iterator(id)?;
-            if strict {
+            if strict || non_simple {
                 let poison = self.builtin("ThrowTypeError")?;
                 self.define_accessor(id, key("callee"), Some(poison.clone()), Some(poison))?;
                 // CreateUnmappedArgumentsObject uses the realm's shared
@@ -1640,6 +1695,7 @@ impl JsRuntime {
             registers * std::mem::size_of::<JsValue>()
                 + std::mem::size_of::<Option<(String, JsLocation)>>()
                 + 5 * std::mem::size_of::<Option<u64>>()
+                + std::mem::size_of::<Option<Box<parameters::ParameterState>>>()
                 + std::mem::size_of::<Option<Vec<JsValue>>>(),
         )?;
         let context = self.allocate(HeapEntry::FunctionContext {
@@ -1648,9 +1704,14 @@ impl JsRuntime {
             function: None,
             home_object: None,
         })?;
-        if forward_arguments {
-            self.promote_argument_scratch(&args)?;
-        }
+        let (incoming_arguments, parameters) = if non_simple {
+            (None, Some(self.new_parameter_state(environment, args)?))
+        } else {
+            if forward_arguments {
+                self.promote_argument_scratch(&args)?;
+            }
+            (forward_arguments.then_some(args), None)
+        };
         self.frames.push(Frame {
             program,
             function,
@@ -1667,7 +1728,8 @@ impl JsRuntime {
             handlers: Vec::new(),
             scopes: Vec::new(),
             arguments,
-            incoming_arguments: forward_arguments.then_some(args),
+            incoming_arguments,
+            parameters,
             kind,
             typeof_return: false,
             caught_origin: None,
@@ -1695,6 +1757,9 @@ impl JsRuntime {
                 self.put(dst, value)?;
             }
             JsInstruction::Move { dst, src } => self.put(dst, self.reg(src))?,
+            JsInstruction::GetArgument { dst, index } => self.parameter_argument(dst, index)?,
+            JsInstruction::RestArguments { dst, start } => self.parameter_rest(dst, start)?,
+            JsInstruction::EnterFunctionBody => self.enter_function_body()?,
             JsInstruction::ToString { dst, value } => {
                 let operand = self.reg(value);
                 if is_object(&operand) {
@@ -1788,6 +1853,12 @@ impl JsRuntime {
             }
             JsInstruction::ThrowTypeError { message } => {
                 return Err(JsException::type_error(message).into());
+            }
+            JsInstruction::ResolveNameReference { dst, name } => {
+                self.resolve_name_reference(dst, name)?;
+            }
+            JsInstruction::StoreNameReference { reference, src } => {
+                self.store_name_reference(self.reg(reference), self.reg(src), host)?;
             }
             JsInstruction::GetName { dst, name } => {
                 self.read_name(dst, &name, false, host)?;
@@ -2038,8 +2109,20 @@ impl JsRuntime {
                 })?;
                 self.declare(environment, name.clone(), false)?;
                 let value = self.closure(program, function, environment)?;
-                self.set_name(environment, name, value.clone())?;
+                self.charge_bytes(name.len())?;
+                self.set_name(environment, name.clone(), value.clone())?;
+                let Some(HeapEntry::Environment { bindings, .. }) = self.heap.get_mut(&environment)
+                else {
+                    unreachable!("named closure environment")
+                };
+                bindings
+                    .get_mut(&name)
+                    .expect("named closure self binding")
+                    .mutable = false;
                 self.put(dst, value)?;
+            }
+            JsInstruction::MakeMethod { function, home } => {
+                self.make_method(self.reg(function), self.reg(home))?;
             }
             JsInstruction::SetFunctionName {
                 function,
@@ -2092,6 +2175,18 @@ impl JsRuntime {
             }
             JsInstruction::CopyDataProperties { target, source } => {
                 self.copy_data_properties(self.reg(target), self.reg(source), host)?;
+            }
+            JsInstruction::CopyDataPropertiesExcept {
+                target,
+                source,
+                excluded,
+            } => {
+                self.copy_data_properties_except(
+                    self.reg(target),
+                    self.reg(source),
+                    &excluded,
+                    host,
+                )?;
             }
             JsInstruction::SetProperty { object, key, value } => {
                 let object = self.reg(object);
@@ -2398,6 +2493,9 @@ impl JsRuntime {
             JsInstruction::IteratorStep { dst, iterator } => {
                 self.iterator_step(self.reg(iterator), dst, host)?;
             }
+            JsInstruction::IteratorSkip { dst, iterator } => {
+                self.iterator_skip(self.reg(iterator), dst, host)?;
+            }
             JsInstruction::IteratorValue { dst, iterator } => {
                 let value = self.iterator_value(&self.reg(iterator))?;
                 self.put(dst, value)?;
@@ -2547,6 +2645,9 @@ impl JsRuntime {
     }
     fn finish_return(&mut self, mut value: JsValue) -> Result<(), JsError> {
         if let Some(frame) = self.frames.pop() {
+            if let Some(state) = frame.parameters {
+                self.release_parameters(*state);
+            }
             if let Some(state) = frame.spread_state {
                 self.release_object_spread(state);
             }
@@ -2733,6 +2834,9 @@ impl JsRuntime {
                 }
                 Completion::Throw { .. } => {
                     if let Some(frame) = self.frames.pop() {
+                        if let Some(state) = frame.parameters {
+                            self.release_parameters(*state);
+                        }
                         if let Some(state) = frame.spread_state {
                             self.release_object_spread(state);
                         }
@@ -5789,6 +5893,11 @@ impl JsRuntime {
             pending.extend(frame.array_copy_scratch);
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.caught_origin));
             bytes = bytes.saturating_add(std::mem::size_of_val(&frame.incoming_arguments));
+            bytes = bytes.saturating_add(std::mem::size_of_val(&frame.parameters));
+            if let Some(state) = &frame.parameters {
+                bytes = bytes.saturating_add(std::mem::size_of::<parameters::ParameterState>());
+                state.trace(&mut pending);
+            }
             if let Some(values) = &frame.incoming_arguments {
                 bytes = bytes.saturating_add(
                     (values.capacity() - values.len()) * std::mem::size_of::<JsValue>(),
@@ -5926,6 +6035,7 @@ impl JsRuntime {
                         ObjectKind::IteratorRecord(state) => state.trace(&mut pending),
                         ObjectKind::ArgumentList(state) => state.trace(&mut pending),
                         ObjectKind::ObjectSpread(state) => state.trace(&mut pending),
+                        ObjectKind::NameReference(state) => state.trace(&mut pending),
                         ObjectKind::NativeIterator(state) => state.trace(&mut pending),
                         _ => {}
                     }
@@ -5955,6 +6065,9 @@ impl JsRuntime {
 #[cfg(test)]
 #[path = "constant_string_tests.rs"]
 mod constant_string_tests;
+#[cfg(test)]
+#[path = "parameters_tests.rs"]
+mod parameters_tests;
 #[cfg(test)]
 #[path = "program_accounting_tests.rs"]
 mod program_accounting_tests;
@@ -6000,6 +6113,9 @@ fn program_bytes(program: &JsProgram) -> usize {
             .saturating_add(lexicals_bytes(&function.lexicals))
             .saturating_add(function.locations.capacity() * std::mem::size_of::<JsLocation>())
             .saturating_add(function.code.capacity() * std::mem::size_of::<JsInstruction>());
+        if let Some(plan) = &function.parameter_plan {
+            bytes = bytes.saturating_add(names_bytes(&plan.body_functions));
+        }
         for instruction in &function.code {
             let owned = match instruction {
                 JsInstruction::Constant {
@@ -6010,6 +6126,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                     (source.capacity() + flags.capacity()) * 2
                 }
                 JsInstruction::GetName { name, .. }
+                | JsInstruction::ResolveNameReference { name, .. }
                 | JsInstruction::DeleteName { name, .. }
                 | JsInstruction::TypeOfName { name, .. }
                 | JsInstruction::SetName { name, .. }
@@ -6034,7 +6151,14 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::DirectEval { args, .. } => {
                     args.capacity() * std::mem::size_of::<u16>()
                 }
+                JsInstruction::CopyDataPropertiesExcept { excluded, .. } => {
+                    excluded.capacity() * std::mem::size_of::<u16>()
+                }
                 JsInstruction::Constant { .. }
+                | JsInstruction::GetArgument { .. }
+                | JsInstruction::RestArguments { .. }
+                | JsInstruction::EnterFunctionBody
+                | JsInstruction::StoreNameReference { .. }
                 | JsInstruction::Move { .. }
                 | JsInstruction::This { .. }
                 | JsInstruction::NewTarget { .. }
@@ -6054,6 +6178,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::ExitScope
                 | JsInstruction::Object { .. }
                 | JsInstruction::Closure { .. }
+                | JsInstruction::MakeMethod { .. }
                 | JsInstruction::SetFunctionName { .. }
                 | JsInstruction::DefineAccessor { .. }
                 | JsInstruction::DefineDataProperty { .. }
@@ -6085,6 +6210,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::DirectEvalArguments { .. }
                 | JsInstruction::SuperCallArguments { .. }
                 | JsInstruction::IteratorStep { .. }
+                | JsInstruction::IteratorSkip { .. }
                 | JsInstruction::IteratorValue { .. }
                 | JsInstruction::IteratorClose { .. }
                 | JsInstruction::ForInKeys { .. } => 0,
@@ -6200,6 +6326,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         ObjectKind::IteratorRecord(state) => state.heap_bytes(),
                         ObjectKind::ArgumentList(state) => state.heap_bytes(),
                         ObjectKind::ObjectSpread(state) => state.heap_bytes(),
+                        ObjectKind::NameReference(state) => state.heap_bytes(),
                         ObjectKind::NativeIterator(state) => state.heap_bytes(),
                         ObjectKind::Bound { target, this, args } => {
                             (object.properties.capacity() * std::mem::size_of::<Property>())
@@ -6613,6 +6740,7 @@ impl JsRuntime {
         let function = JsFunction {
             name: name.into(),
             params: vec!["callback".into(), "entries".into(), "suffix".into()],
+            parameter_plan: None,
             locals: Vec::new(),
             lexicals: Vec::new(),
             arrow: false,
@@ -6737,6 +6865,7 @@ impl JsRuntime {
         let function = JsFunction {
             name,
             params,
+            parameter_plan: None,
             locals: Vec::new(),
             lexicals: Vec::new(),
             arrow: false,

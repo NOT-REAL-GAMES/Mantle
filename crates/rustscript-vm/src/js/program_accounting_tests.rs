@@ -13,6 +13,7 @@ fn constant_program(units: usize) -> JsProgram {
     functions.push(JsFunction {
         name: "<script>".into(),
         params: Vec::new(),
+        parameter_plan: None,
         locals: Vec::new(),
         lexicals: Vec::new(),
         arrow: false,

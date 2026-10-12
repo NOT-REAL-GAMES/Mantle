@@ -15,6 +15,7 @@ fn program(code: Vec<JsInstruction>, registers: u16) -> JsProgram {
         functions: vec![JsFunction {
             name: "<script>".into(),
             params: Vec::new(),
+            parameter_plan: None,
             locals: Vec::new(),
             lexicals: Vec::new(),
             arrow: false,

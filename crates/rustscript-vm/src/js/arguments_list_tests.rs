@@ -8,6 +8,7 @@ fn program(code: Vec<I>, register_count: u16) -> JsProgram {
         functions: vec![JsFunction {
             name: "<script>".into(),
             params: Vec::new(),
+            parameter_plan: None,
             locals: Vec::new(),
             lexicals: Vec::new(),
             arrow: false,
