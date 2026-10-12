@@ -150,6 +150,7 @@ impl Compiler<'_> {
                 .push(Self::empty(String::new(), vec![], true));
             let mut builder = FunctionBuilder {
                 function: Self::empty(String::new(), vec![], true),
+                await_allowed: false,
                 controls: vec![],
                 scopes: 0,
                 handlers: 0,
@@ -315,6 +316,7 @@ impl Compiler<'_> {
             .push(Self::empty(String::new(), params.clone(), true));
         let mut builder = FunctionBuilder {
             function: Self::empty(String::new(), params, true),
+            await_allowed: false,
             controls: vec![],
             scopes: 0,
             handlers: 0,

@@ -199,10 +199,19 @@ fn generator_goal_shares_source_parser_and_lowering_limits() {
 }
 
 #[test]
-fn generator_goal_does_not_enable_async_or_tagged_templates() {
+fn generator_goal_admits_nested_async_but_keeps_deferred_grammar_explicit() {
+    let compiled = accepted(&[], "async function f(){return await 1;};yield f;");
+    assert!(compiled.program.functions[compiled.function as usize].generator);
+    assert!(
+        compiled
+            .program
+            .functions
+            .iter()
+            .any(|function| function.async_function)
+    );
     for body in [
-        "async function f(){};yield 1;",
         "async function* f(){};yield 1;",
+        "async function f(){for await(var x of []){}};yield 1;",
         "yield tag`x`;",
     ] {
         let (result, profile) = compile(&[], body, CompileLimits::default());

@@ -14,6 +14,7 @@ fn definition() -> JsFunction {
         lexicals: Vec::new(),
         arrow: true,
         generator: false,
+        async_function: false,
         strict: false,
         code: vec![
             I::RestArguments { dst: 0, start: 0 },

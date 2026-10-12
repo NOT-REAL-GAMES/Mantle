@@ -74,6 +74,7 @@ fn all_constructor_helpers_verify_and_cache_without_duplicating_programs() {
         "ReferenceError",
         "URIError",
         "EvalError",
+        "AggregateError",
     ] {
         let helper = vm.native_constructor_helper(name, 0).unwrap();
         let programs = vm.programs.len();

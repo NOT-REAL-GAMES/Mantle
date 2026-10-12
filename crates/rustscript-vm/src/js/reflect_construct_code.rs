@@ -177,7 +177,9 @@ impl JsRuntime {
         name: &str,
         count: usize,
     ) -> Result<JsValue, JsError> {
-        let family = if self.error_prototypes.contains_key(name) {
+        let family = if name == "AggregateError" {
+            "AggregateError"
+        } else if self.error_prototypes.contains_key(name) {
             "Error"
         } else {
             name
@@ -266,30 +268,68 @@ impl JsRuntime {
                 c.native(22, "dateCreate", &[20, 21]);
                 c.ret(22);
             }
-            "Error" => {
+            "Error" | "AggregateError" => {
+                let (message_argument, options_argument) = if family == "AggregateError" {
+                    (3, 7)
+                } else {
+                    (2, 3)
+                };
                 c.prototype(20, 1, 12);
                 c.native(21, "error", &[20]);
-                c.binary(22, B::StrictEqual, 2, 14);
+                c.binary(22, B::StrictEqual, message_argument, 14);
                 let message = c.unless(22);
                 let skip_message = c.jump();
                 c.patch(message);
-                c.text(23, 2);
+                c.text(23, message_argument);
                 c.string(24, "message");
                 c.native(25, "hidden", &[21, 24, 23]);
                 c.patch(skip_message);
-                c.native(22, "errorOptions", &[3]);
+                c.native(22, "errorOptions", &[options_argument]);
                 let no_options = c.unless(22);
                 c.string(24, "cause");
-                c.binary(22, B::In, 24, 3);
+                c.binary(22, B::In, 24, options_argument);
                 let no_cause = c.unless(22);
                 c.emit(I::GetProperty {
                     dst: 23,
-                    object: 3,
+                    object: options_argument,
                     key: 24,
                 });
                 c.native(25, "hidden", &[21, 24, 23]);
                 c.patch(no_cause);
                 c.patch(no_options);
+                if family == "AggregateError" {
+                    // IteratorToList follows message/cause initialization. A
+                    // failed next/done/value operation propagates without
+                    // IteratorClose, exactly like the abstract operation.
+                    // The fresh intrinsic Array is a private List accumulator:
+                    // definitions never consult mutable Array.prototype.
+                    c.emit(I::GetIterator { dst: 26, value: 2 });
+                    c.emit(I::Array {
+                        dst: 27,
+                        items: vec![],
+                    });
+                    c.mov(28, 15);
+                    let next = c.here();
+                    c.emit(I::IteratorStep {
+                        dst: 22,
+                        iterator: 26,
+                    });
+                    let done = c.unless(22);
+                    c.emit(I::IteratorValue {
+                        dst: 23,
+                        iterator: 26,
+                    });
+                    c.emit(I::DefineDataProperty {
+                        object: 27,
+                        key: 28,
+                        value: 23,
+                    });
+                    c.binary(28, B::Add, 28, 16);
+                    c.emit(I::Jump { target: next });
+                    c.patch(done);
+                    c.string(24, "errors");
+                    c.native(25, "hidden", &[21, 24, 27]);
+                }
                 c.ret(21);
             }
             "RegExp" => {

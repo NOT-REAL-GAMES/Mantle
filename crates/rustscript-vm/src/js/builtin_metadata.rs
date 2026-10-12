@@ -11,6 +11,19 @@ fn builtin_length(name: &str) -> Option<u8> {
         return Some(3);
     }
     Some(match name {
+        "AggregateError" | "Promise.prototype.then" => 2,
+        "Promise.withResolvers" | "get Promise[Symbol.species]" => 0,
+        "Promise"
+        | "AsyncFunction"
+        | "Promise.prototype.catch"
+        | "Promise.prototype.finally"
+        | "Promise.all"
+        | "Promise.allSettled"
+        | "Promise.any"
+        | "Promise.race"
+        | "Promise.resolve"
+        | "Promise.reject"
+        | "Promise.try" => 1,
         "GeneratorFunction"
         | "Generator.prototype.next"
         | "Generator.prototype.return"
@@ -366,6 +379,9 @@ pub(super) fn is_constructor(name: &str) -> bool {
             | "Symbol"
             | "Function"
             | "GeneratorFunction"
+            | "AsyncFunction"
+            | "Promise"
+            | "AggregateError"
             | "Array"
             | "String"
             | "Number"
@@ -397,7 +413,8 @@ impl JsRuntime {
             "TypedArray.prototype.get [Symbol.toStringTag]" => "get [Symbol.toStringTag]",
             "Array.get [Symbol.species]"
             | "ArrayBuffer.get [Symbol.species]"
-            | "TypedArray.get [Symbol.species]" => "get [Symbol.species]",
+            | "TypedArray.get [Symbol.species]"
+            | "get Promise[Symbol.species]" => "get [Symbol.species]",
             "Iterator.prototype.[Symbol.iterator]" | "String.prototype.[Symbol.iterator]" => {
                 "[Symbol.iterator]"
             }
@@ -459,6 +476,7 @@ impl JsRuntime {
             "Date",
             "RegExp",
             "Error",
+            "AggregateError",
             "TypeError",
             "ReferenceError",
             "SyntaxError",

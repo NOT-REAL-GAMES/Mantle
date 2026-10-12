@@ -327,6 +327,14 @@ impl JsRuntime {
         new_target: Option<JsValue>,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
+        if new_target.is_none()
+            && let ObjectKind::Function {
+                program, function, ..
+            } = self.get_object(id)?.kind
+            && self.programs[program as usize].functions[function as usize].async_function
+        {
+            return self.invoke_async(id, this, args, destination, host);
+        }
         if let Some(target) = new_target.as_ref()
             && matches!(
                 self.get_object(id)?.kind,

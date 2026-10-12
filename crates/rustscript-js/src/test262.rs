@@ -200,7 +200,7 @@ impl JsHost for Host {
         body: &[u16],
         url: &str,
     ) -> Result<JsDynamicFunction, JsException> {
-        self.compile_dynamic_function(parameters, body, url, false)
+        self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::Ordinary)
     }
     fn compile_generator_function(
         &mut self,
@@ -208,7 +208,15 @@ impl JsHost for Host {
         body: &[u16],
         url: &str,
     ) -> Result<JsDynamicFunction, JsException> {
-        self.compile_dynamic_function(parameters, body, url, true)
+        self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::Generator)
+    }
+    fn compile_async_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<JsDynamicFunction, JsException> {
+        self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::Async)
     }
     fn compile_eval(
         &mut self,
@@ -637,18 +645,24 @@ impl Test262Runner {
     }
 }
 
+enum DynamicFunctionKind {
+    Ordinary,
+    Generator,
+    Async,
+}
+
 impl Host {
     fn compile_dynamic_function(
         &mut self,
         parameters: &[std::sync::Arc<[u16]>],
         body: &[u16],
         url: &str,
-        generator: bool,
+        kind: DynamicFunctionKind,
     ) -> Result<JsDynamicFunction, JsException> {
-        let compiler = if generator {
-            crate::compile_generator_function_profiled
-        } else {
-            crate::compile_function_profiled
+        let compiler = match kind {
+            DynamicFunctionKind::Ordinary => crate::compile_function_profiled,
+            DynamicFunctionKind::Generator => crate::compile_generator_function_profiled,
+            DynamicFunctionKind::Async => crate::compile_async_function_profiled,
         };
         let (result, profile) = compiler(
             url,

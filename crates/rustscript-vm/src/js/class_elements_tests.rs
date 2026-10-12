@@ -10,6 +10,7 @@ fn f(name: &str, code: Vec<I>, register_count: u16) -> JsFunction {
         lexicals: vec![],
         arrow: false,
         generator: false,
+        async_function: false,
         code,
         register_count,
         strict: true,

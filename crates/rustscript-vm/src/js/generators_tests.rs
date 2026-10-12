@@ -11,6 +11,7 @@ fn function(generator: bool, code: Vec<I>, registers: u16) -> JsFunction {
         lexicals: vec![],
         arrow: false,
         generator,
+        async_function: false,
         code,
         register_count: registers,
         strict: true,

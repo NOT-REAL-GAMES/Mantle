@@ -624,6 +624,27 @@ impl Javascript {
                 measure,
             })
             .map_err(|e| self.runtime.describe_error(&e))?;
+        if outcome == JsRunResult::Idle {
+            let (_, rejections) = self
+                .runtime
+                .take_unhandled_rejections(64usize.saturating_sub(self.host.diagnostics.len()))
+                .map_err(|e| self.runtime.describe_error(&e))?;
+            for info in rejections {
+                let message = format!(
+                    "Unhandled promise rejection: {}{}",
+                    info.intrinsic_error_type
+                        .as_deref()
+                        .unwrap_or(info.value_type),
+                    info.message
+                        .as_ref()
+                        .map_or(String::new(), |message| format!(": {message}"))
+                );
+                self.host
+                    .reserve(32 + message.len())
+                    .map_err(|e| e.to_string())?;
+                self.host.diagnostics.push(message);
+            }
+        }
         for request in self.host.requests.drain(..) {
             if matches!(request.kind.as_str(), "javascript" | "javascript-module") {
                 let module = request.kind == "javascript-module";
@@ -1433,7 +1454,7 @@ impl JsHost for WebHost {
         body: &[u16],
         url: &str,
     ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
-        self.compile_dynamic_function(parameters, body, url, false)
+        self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::Ordinary)
     }
     fn compile_generator_function(
         &mut self,
@@ -1441,7 +1462,15 @@ impl JsHost for WebHost {
         body: &[u16],
         url: &str,
     ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
-        self.compile_dynamic_function(parameters, body, url, true)
+        self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::Generator)
+    }
+    fn compile_async_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
+        self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::Async)
     }
     fn compile_eval(
         &mut self,
@@ -3039,6 +3068,14 @@ impl JsHost for MeasuredHost<'_, '_> {
     ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
         self.host.compile_generator_function(parameters, body, url)
     }
+    fn compile_async_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
+        self.host.compile_async_function(parameters, body, url)
+    }
     fn compile_eval(
         &mut self,
         source: &[u16],
@@ -3061,18 +3098,24 @@ impl JsHost for MeasuredHost<'_, '_> {
 #[path = "javascript_host_tests.rs"]
 mod host_tests;
 
+enum DynamicFunctionKind {
+    Ordinary,
+    Generator,
+    Async,
+}
+
 impl WebHost {
     fn compile_dynamic_function(
         &mut self,
         parameters: &[std::sync::Arc<[u16]>],
         body: &[u16],
         url: &str,
-        generator: bool,
+        kind: DynamicFunctionKind,
     ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
-        let compiler = if generator {
-            rustscript_js::compile_generator_function_profiled
-        } else {
-            rustscript_js::compile_function_profiled
+        let compiler = match kind {
+            DynamicFunctionKind::Ordinary => rustscript_js::compile_function_profiled,
+            DynamicFunctionKind::Generator => rustscript_js::compile_generator_function_profiled,
+            DynamicFunctionKind::Async => rustscript_js::compile_async_function_profiled,
         };
         let (compiled, profile) = compiler(
             url,

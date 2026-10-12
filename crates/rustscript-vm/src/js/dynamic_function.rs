@@ -2,12 +2,19 @@
 //! Only the host compiler admits syntax; wrapper bytecode is never executed.
 use super::*;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DynamicFunctionKind {
+    Ordinary,
+    Generator,
+    Async,
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct DynamicFunctionState {
     arguments: Vec<JsValue>,
     strings: Vec<Arc<[u16]>>,
     compiled: Option<(u32, u32)>,
-    generator: bool,
+    kind: DynamicFunctionKind,
 }
 impl DynamicFunctionState {
     pub(super) fn trace(&self, pending: &mut Vec<u64>) {
@@ -38,7 +45,13 @@ impl JsRuntime {
         destination: Option<u16>,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
-        self.construct_dynamic_goal(arguments, new_target, destination, false, host)
+        self.construct_dynamic_goal(
+            arguments,
+            new_target,
+            destination,
+            DynamicFunctionKind::Ordinary,
+            host,
+        )
     }
 
     pub(super) fn construct_dynamic_generator_function(
@@ -48,7 +61,29 @@ impl JsRuntime {
         destination: Option<u16>,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
-        self.construct_dynamic_goal(arguments, new_target, destination, true, host)
+        self.construct_dynamic_goal(
+            arguments,
+            new_target,
+            destination,
+            DynamicFunctionKind::Generator,
+            host,
+        )
+    }
+
+    pub(super) fn construct_dynamic_async_function(
+        &mut self,
+        arguments: Vec<JsValue>,
+        new_target: JsValue,
+        destination: Option<u16>,
+        host: &mut impl JsHost,
+    ) -> Result<InvocationResult, Fault> {
+        self.construct_dynamic_goal(
+            arguments,
+            new_target,
+            destination,
+            DynamicFunctionKind::Async,
+            host,
+        )
     }
 
     fn construct_dynamic_goal(
@@ -56,7 +91,7 @@ impl JsRuntime {
         mut arguments: Vec<JsValue>,
         new_target: JsValue,
         destination: Option<u16>,
-        generator: bool,
+        kind: DynamicFunctionKind,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         // Reserve before retaining converted strings. These small transient
@@ -76,7 +111,7 @@ impl JsRuntime {
                 arguments,
                 strings,
                 compiled: None,
-                generator,
+                kind,
             })),
             None,
         )?;
@@ -170,10 +205,16 @@ impl JsRuntime {
                     let (body, parameters) = state.strings.split_last().ok_or_else(|| {
                         JsError::Internal("Function constructor body missing".into())
                     })?;
-                    let result = if state.generator {
-                        host.compile_generator_function(parameters, body, "<GeneratorFunction>")
-                    } else {
-                        host.compile_function(parameters, body, "<Function>")
+                    let result = match state.kind {
+                        DynamicFunctionKind::Ordinary => {
+                            host.compile_function(parameters, body, "<Function>")
+                        }
+                        DynamicFunctionKind::Generator => {
+                            host.compile_generator_function(parameters, body, "<GeneratorFunction>")
+                        }
+                        DynamicFunctionKind::Async => {
+                            host.compile_async_function(parameters, body, "<AsyncFunction>")
+                        }
                     };
                     let compiled = self.finish_host(host, result)?;
                     let function = compiled.function;
@@ -181,7 +222,11 @@ impl JsRuntime {
                         .program
                         .functions
                         .get(function as usize)
-                        .is_none_or(|f| f.arrow || f.generator != state.generator)
+                        .is_none_or(|f| {
+                            f.arrow
+                                || f.generator != (state.kind == DynamicFunctionKind::Generator)
+                                || f.async_function != (state.kind == DynamicFunctionKind::Async)
+                        })
                         || function == compiled.program.entry
                     {
                         return Err(
@@ -211,13 +256,11 @@ impl JsRuntime {
                         )
                         .into());
                     }
-                    _ => {
-                        if self.dynamic_function_state(id)?.generator {
-                            self.generator_function_prototype
-                        } else {
-                            self.function_prototype
-                        }
-                    }
+                    _ => match self.dynamic_function_state(id)?.kind {
+                        DynamicFunctionKind::Ordinary => self.function_prototype,
+                        DynamicFunctionKind::Generator => self.generator_function_prototype,
+                        DynamicFunctionKind::Async => self.async_function_prototype,
+                    },
                 };
                 // The name is metadata, not a named-expression self binding.
                 let value = self.closure(program, function, self.global_env)?;

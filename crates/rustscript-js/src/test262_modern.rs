@@ -4,8 +4,9 @@
 //! scripts. Only strict variants receive the prefix mandated by INTERPRETING.md;
 //! diagnostics retain that explicit line/byte offset. One fresh realm executes
 //! all harness scripts and the test, with unchanged production compiler/VM limits.
-//! Module evaluation/linking, async completion and agents remain explicit
-//! blockers. The runner's $262 object exposes its actual realm global and the
+//! Module evaluation/linking and agents remain explicit blockers. Async cases
+//! require the unchanged harness print protocol after the VM job and microtasks
+//! drain; quiescence without notification is an explicit incomplete-test failure. The runner's $262 object exposes its actual realm global and the
 //! VM's real buffer-detach operation and branded callable IsHTMLDDA object.
 //! Access to remaining host capabilities
 //! terminates as unsupported even inside try/catch.
@@ -242,6 +243,7 @@ pub fn classify_result(metadata: &Value, result: &Value) -> Value {
                     "protocol",
                     "internal",
                     "verification",
+                    "async",
                 ]
                 .contains(&category)))
     {
@@ -265,8 +267,45 @@ pub fn classify_result(metadata: &Value, result: &Value) -> Value {
     if !metadata.is_object() {
         return verdict("protocol", "metadata must be an object");
     }
+    if result["asyncCompletion"]["failureNotifications"]
+        .as_u64()
+        .unwrap_or(0)
+        != 0
+    {
+        return verdict("fail", "Async harness reported failure");
+    }
+    if result["asyncCompletion"]["successNotifications"]
+        .as_u64()
+        .unwrap_or(0)
+        > 1
+    {
+        return verdict("fail", "Async test reported completion more than once");
+    }
+    // The pinned async failure-print protocol signals failure regardless of
+    // negative metadata; it is not an intrinsic exception identity.
+    if category == "async" {
+        return verdict(
+            "fail",
+            result["message"]
+                .as_str()
+                .unwrap_or("Async completion failed"),
+        );
+    }
     let Some(negative) = metadata.get("negative") else {
         return if status == "ok" {
+            let asynchronous = metadata["flags"]
+                .as_array()
+                .is_some_and(|flags| flags.iter().any(|flag| flag == "async"));
+            let evidence = &result["asyncCompletion"];
+            if asynchronous
+                && !(evidence["policy"] == "test262-print-closed-queue-quiescence-v1"
+                    && evidence["testStarted"] == true
+                    && evidence["quiescent"] == true
+                    && evidence["successNotifications"].as_u64() == Some(1)
+                    && evidence["failureNotifications"].as_u64() == Some(0))
+            {
+                return verdict("protocol", "Missing or invalid async completion evidence");
+            }
             verdict("pass", "completed")
         } else {
             verdict("fail", "unexpected exception")
@@ -505,6 +544,10 @@ struct ModernHost {
     prints: Vec<Vec<u16>>,
     print_units: usize,
     charged: u64,
+    async_active: bool,
+    async_successes: u16,
+    async_failures: u16,
+    async_first_failure_print: Option<usize>,
 }
 impl JsHost for ModernHost {
     fn take_external_active_time(&mut self) -> Duration {
@@ -532,6 +575,24 @@ impl JsHost for ModernHost {
                 self.charged = self.charged.saturating_add(text.len() as u64 + 1);
                 if self.prints.len() >= 256 || self.print_units.saturating_add(text.len()) > 65536 {
                     return Err(JsException::resource("Test262 print output limit exceeded"));
+                }
+                if self.async_active {
+                    if text
+                        .iter()
+                        .copied()
+                        .eq("Test262:AsyncTestComplete".encode_utf16())
+                    {
+                        self.async_successes += 1;
+                    } else if text
+                        .iter()
+                        .copied()
+                        .take("Test262:AsyncTestFailure:".len())
+                        .eq("Test262:AsyncTestFailure:".encode_utf16())
+                    {
+                        self.async_failures += 1;
+                        self.async_first_failure_print
+                            .get_or_insert(self.prints.len());
+                    }
                 }
                 self.print_units += text.len();
                 self.prints.push(text.to_vec());
@@ -561,6 +622,14 @@ impl JsHost for ModernHost {
     ) -> Result<JsDynamicFunction, JsException> {
         self.compiler
             .compile_generator_function(parameters, body, url)
+    }
+    fn compile_async_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<JsDynamicFunction, JsException> {
+        self.compiler.compile_async_function(parameters, body, url)
     }
     fn compile_eval(
         &mut self,
@@ -608,6 +677,8 @@ pub struct ModernTest262Runner {
     host: ModernHost,
     harness_error: Option<CapturedHarnessError>,
     harness_index: usize,
+    unhandled_rejection_count: u64,
+    unhandled_rejections: Vec<Value>,
     active_time: Duration,
     uses_thread_cpu: bool,
 }
@@ -623,6 +694,8 @@ impl ModernTest262Runner {
             host: ModernHost::default(),
             harness_error: None,
             harness_index: 0,
+            unhandled_rejection_count: 0,
+            unhandled_rejections: Vec::new(),
             active_time: Duration::ZERO,
             uses_thread_cpu: JsActiveClock::start().uses_thread_cpu(),
         })
@@ -719,13 +792,6 @@ impl ModernTest262Runner {
                         "module",
                     ));
                 }
-                if self.request.flags.iter().any(|f| f == "async") {
-                    return Some(self.unsupported(
-                        "test_runtime",
-                        "Async Test262 completion protocol is not implemented",
-                        "async",
-                    ));
-                }
                 let missing_hosts: Vec<_> = self
                     .request
                     .host_requirements
@@ -776,6 +842,7 @@ impl ModernTest262Runner {
                             "raw",
                             "non-deterministic",
                             "generated",
+                            "async",
                         ]
                         .contains(&f.as_str())
                     })
@@ -878,16 +945,43 @@ impl ModernTest262Runner {
                         "harness-negative-identity",
                     ));
                 }
+                self.host.async_active = self.request.flags.iter().any(|f| f == "async");
                 self.pending_program = self.test_program.take();
                 self.install_pending(Phase::RunTest)
             }
             Phase::RunTest => match self.run_slice("test_runtime") {
                 None => None,
                 Some(Err(report)) => Some(self.finish(report)),
-                Some(Ok(())) => Some(self.finish(json!({"status":"ok","phase":"complete"}))),
+                Some(Ok(())) => {
+                    let report = self.test_completion();
+                    Some(self.finish(report))
+                }
             },
             Phase::Finished => None,
         }
+    }
+    fn test_completion(&self) -> Value {
+        if !self.host.async_active {
+            return json!({"status":"ok","phase":"complete"});
+        }
+        // No external event source is admitted by this runner. Once its current
+        // job and microtask checkpoint drain, absent completion cannot progress.
+        // This is an incomplete-test failure, not a fabricated elapsed timeout.
+        if self.host.async_failures != 0 {
+            let index = self.host.async_first_failure_print.expect("failure print");
+            return json!({"status":"error","phase":"test_runtime","category":"async",
+                "message":"Async harness reported failure",
+                "asyncFailurePrint":self.host.prints[index]});
+        }
+        if self.host.async_successes == 0 {
+            return json!({"status":"error","phase":"test_runtime","category":"async",
+                "message":"Async test reached quiescence without completion notification"});
+        }
+        if self.host.async_successes != 1 {
+            return json!({"status":"error","phase":"test_runtime","category":"async",
+                "message":"Async test reported completion more than once"});
+        }
+        json!({"status":"ok","phase":"complete"})
     }
     fn harness_preflight_failure(&self) -> Option<Value> {
         let runtime = self.runtime.as_ref().expect("fresh modern realm");
@@ -968,7 +1062,28 @@ impl ModernTest262Runner {
             return Some(Err(report));
         }
         match result {
-            Ok(JsRunResult::Idle) => Some(Ok(())),
+            Ok(JsRunResult::Idle) => match runtime
+                .take_unhandled_rejections(8usize.saturating_sub(self.unhandled_rejections.len()))
+            {
+                Err(error) => Some(Err(runtime_failure(runtime, &error, phase))),
+                Ok((count, rejections)) => {
+                    // Test262 deliberately leaves rejected promises unhandled
+                    // in both synchronous and async tests. These diagnostics
+                    // are not uncaught exceptions or completion notifications.
+                    // Preserve the original harness verdict contract globally.
+                    self.unhandled_rejection_count =
+                        self.unhandled_rejection_count.saturating_add(count as u64);
+                    self.unhandled_rejections
+                        .extend(rejections.into_iter().map(|info| {
+                            json!({"phase":phase,"valueType":info.value_type,
+                            "intrinsicErrorType":info.intrinsic_error_type,
+                            "reportedName":info.name,"message":info.message,
+                            "textTruncated":info.text_truncated,
+                            "prototypeDepthExceeded":info.prototype_depth_exceeded})
+                        }));
+                    Some(Ok(()))
+                }
+            },
             Ok(JsRunResult::Yielded) => None,
             Err(error) => {
                 let mut report = runtime_failure(runtime, &error, phase);
@@ -994,6 +1109,18 @@ impl ModernTest262Runner {
             0
         });
         report["harnessScriptsCompleted"] = json!(self.harness_index);
+        report["unhandledRejectionPolicy"] = json!("diagnostic-only-pinned-test262-v1");
+        report["unhandledRejectionCount"] = json!(self.unhandled_rejection_count);
+        report["unhandledRejections"] = json!(std::mem::take(&mut self.unhandled_rejections));
+        if self.request.flags.iter().any(|f| f == "async") {
+            report["asyncCompletion"] = json!({
+                "policy":"test262-print-closed-queue-quiescence-v1",
+                "testStarted":self.host.async_active,
+                "successNotifications":self.host.async_successes,
+                "failureNotifications":self.host.async_failures,
+                "quiescent":self.runtime.as_ref().is_some_and(JsRuntime::is_idle),
+            });
+        }
         if let Some(runtime) = &self.runtime {
             report["statistics"] = statistics(runtime);
         }
@@ -1127,7 +1254,7 @@ mod tests {
             ("resizableArrayBufferUtils.js", "BigInt64Array"),
             ("testBigIntTypedArray.js", "BigInt64Array"),
             ("typeCoercion.js", "BigInt"),
-            ("wellKnownIntrinsicObjects.js", "AggregateError"),
+            ("wellKnownIntrinsicObjects.js", "Atomics"),
         ] {
             let report = case(with_include(
                 input("", "sloppy"),
@@ -1320,7 +1447,7 @@ mod tests {
         category(&case(request), "unsupported");
     }
     #[test]
-    fn async_and_agent_constraints_never_become_plain_success() {
+    fn async_requires_notification_and_agent_constraints_remain_unsupported() {
         let mut request = input("0;", "sloppy");
         request["metadata"]["flags"] = json!(["async"]);
         request["harness"]
@@ -1328,16 +1455,141 @@ mod tests {
             .unwrap()
             .push(json!({"url":"doneprintHandle.js","source":""}));
         let report = case(request);
-        category(&report, "unsupported");
-        assert_eq!(report["missingCapability"], "async");
+        category(&report, "fail");
+        assert_eq!(report["category"], "async");
+        assert_eq!(report["asyncCompletion"]["quiescent"], true);
         let mut request = input("0;", "raw");
         request["metadata"]["flags"] = json!(["raw", "async"]);
-        category(&case(request), "unsupported");
+        category(&case(request), "fail");
         for flag in ["CanBlockIsFalse", "CanBlockIsTrue"] {
             let mut request = input("0;", "sloppy");
             request["metadata"]["flags"] = json!([flag]);
             category(&case(request), "unsupported");
         }
+    }
+    fn async_input(source: &str) -> Value {
+        let mut request = input(source, "sloppy");
+        request["metadata"]["flags"] = json!(["async"]);
+        request["harness"].as_array_mut().unwrap().push(json!({
+            "url":"doneprintHandle.js",
+            // Minimal control harness. Corpus acceptance separately executes
+            // the complete pinned original without substituting this helper.
+            "source":"function $DONE(e){print(e ? 'Test262:AsyncTestFailure:'+e : 'Test262:AsyncTestComplete');}"
+        }));
+        request
+    }
+    #[test]
+    fn async_print_protocol_requires_one_exact_test_phase_notification() {
+        for source in ["$DONE();", "queueMicrotask(function(){$DONE();});"] {
+            let report = case(async_input(source));
+            category(&report, "pass");
+            assert_eq!(report["asyncCompletion"]["successNotifications"], 1);
+            assert_eq!(report["asyncCompletion"]["quiescent"], true);
+        }
+        for source in [
+            "0;",
+            "print('Test262:AsyncTestComplete extra');",
+            "print('Test262:AsyncTestComplete\\0');",
+            "$DONE();$DONE();",
+            "$DONE('bad');",
+            "$DONE('bad');$DONE();",
+            "$DONE();queueMicrotask(function(){$DONE('late');});",
+        ] {
+            let report = case(async_input(source));
+            category(&report, "fail");
+            assert_eq!(report["category"], "async");
+        }
+        let mut request = async_input("0;");
+        request["harness"][2]["source"] = json!("print('Test262:AsyncTestComplete');");
+        category(&case(request), "fail");
+        let mut request = input("print('Test262:AsyncTestComplete');", "raw");
+        request["metadata"]["flags"] = json!(["raw", "async"]);
+        category(&case(request), "pass");
+    }
+    #[test]
+    fn async_completion_cannot_hide_late_errors_resources_or_missing_hosts() {
+        category(
+            &case(async_input("$DONE();throw new Error('late');")),
+            "fail",
+        );
+        category(
+            &case(async_input(
+                "$DONE();queueMicrotask(function(){throw new Error('late');});",
+            )),
+            "fail",
+        );
+        category(&case(async_input("$DONE();while(true){}")), "resource");
+        category(
+            &case(async_input("$DONE();try{$262.createRealm();}catch(e){}")),
+            "unsupported",
+        );
+    }
+    #[test]
+    fn promise_rejections_are_diagnostic_after_microtasks_without_forging_runtime_throws() {
+        for source in [
+            "Promise.reject(7);$DONE();",
+            "$DONE();Promise.resolve().then(function(){throw new TypeError('late');});",
+            "(async function(){await 0;throw new Error('late');})();$DONE();",
+        ] {
+            let report = case(async_input(source));
+            category(&report, "pass");
+            assert_eq!(report["unhandledRejectionCount"], 1);
+            assert_eq!(report["asyncCompletion"]["quiescent"], true);
+        }
+        let report = case(async_input(
+            "var p=Promise.reject(7);Promise.resolve().then(function(){p.catch(function(){$DONE();});});",
+        ));
+        category(&report, "pass");
+        let mut request =
+            async_input("Promise.reject(new TypeError('rejected, not thrown'));$DONE();");
+        request["metadata"]["negative"] = json!({"phase":"runtime","type":"TypeError"});
+        let report = case(request);
+        category(&report, "fail");
+        assert_eq!(
+            report["unhandledRejections"][0]["intrinsicErrorType"],
+            "TypeError"
+        );
+        let report = case(input("Promise.reject(7);", "sloppy"));
+        category(&report, "pass");
+        for source in ["Promise.reject(7);", "new Promise(function(){});"] {
+            category(&case(async_input(source)), "fail");
+        }
+    }
+    #[test]
+    fn async_positive_classifier_requires_complete_typed_evidence() {
+        let metadata = json!({"flags":["async"]});
+        let result = json!({"status":"ok","phase":"complete"});
+        assert_eq!(classify_result(&metadata, &result)["category"], "protocol");
+        let good = json!({"policy":"test262-print-closed-queue-quiescence-v1",
+            "testStarted":true,"quiescent":true,"successNotifications":1,"failureNotifications":0});
+        let mut result = result;
+        result["asyncCompletion"] = good.clone();
+        assert_eq!(classify_result(&metadata, &result)["category"], "pass");
+        for (key, bad) in [
+            ("policy", json!("unknown")),
+            ("testStarted", json!(false)),
+            ("quiescent", json!(false)),
+            ("successNotifications", json!(0)),
+            ("successNotifications", json!("1")),
+            ("failureNotifications", json!("0")),
+        ] {
+            result["asyncCompletion"] = good.clone();
+            result["asyncCompletion"][key] = bad;
+            assert_eq!(
+                classify_result(&metadata, &result)["category"],
+                "protocol",
+                "{result}"
+            );
+        }
+    }
+    #[test]
+    fn async_failure_print_never_satisfies_negative_metadata() {
+        let mut request = async_input("$DONE('TypeError');throw new TypeError('actual');");
+        request["metadata"]["negative"] = json!({"phase":"runtime","type":"TypeError"});
+        let report = case(request);
+        category(&report, "fail");
+        assert_eq!(report["errorType"], "TypeError");
+        assert_eq!(report["asyncCompletion"]["failureNotifications"], 1);
     }
     #[test]
     fn missing_hosts_are_explicit_even_when_caught_or_computed_dynamically() {

@@ -318,7 +318,8 @@ impl JsRuntime {
                 ObjectKind::Function { .. }
                 | ObjectKind::Builtin(_)
                 | ObjectKind::Bound { .. }
-                | ObjectKind::IsHtmlDda => "Function",
+                | ObjectKind::IsHtmlDda
+                | ObjectKind::PromiseFunction(_) => "Function",
                 ObjectKind::Date(_) => "Date",
                 ObjectKind::Boxed(JsValue::String(_)) => "String",
                 ObjectKind::Boxed(JsValue::Number(_)) => "Number",
@@ -611,7 +612,10 @@ impl JsRuntime {
             }
             ObjectKind::Date(_) => ["Date.prototype.toString", "Date.prototype.valueOf"],
             ObjectKind::Array(_) => ["Array.prototype.toString", "Object.prototype.valueOf"],
-            ObjectKind::Builtin(_) | ObjectKind::Bound { .. } | ObjectKind::IsHtmlDda => {
+            ObjectKind::Builtin(_)
+            | ObjectKind::Bound { .. }
+            | ObjectKind::IsHtmlDda
+            | ObjectKind::PromiseFunction(_) => {
                 ["Function.prototype.toString", "Object.prototype.valueOf"]
             }
             ObjectKind::Boxed(JsValue::Symbol(_)) => {

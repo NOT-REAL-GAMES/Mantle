@@ -14,6 +14,7 @@ fn program(text: Arc<[u16]>) -> JsProgram {
             lexicals: vec![],
             arrow: false,
             generator: false,
+            async_function: false,
             code: vec![
                 I::Constant {
                     dst: 0,

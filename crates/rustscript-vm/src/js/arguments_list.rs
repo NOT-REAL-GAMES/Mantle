@@ -517,6 +517,23 @@ impl JsRuntime {
         }
         self.arguments_adopt(values)
     }
+    /// Remove one leading actual argument with a single bounded buffer move.
+    /// The fixed-size value slots are already admitted; no value is cloned.
+    pub(super) fn arguments_shift(&mut self, list: &JsValue) -> Result<JsValue, JsError> {
+        let state = self.argument_list(list)?;
+        if state.values.is_empty() {
+            return Ok(JsValue::Undefined);
+        }
+        let length = state.values.len();
+        let bytes = payload(&state.values[0]);
+        self.charge_category(length as u64, ChargeKind::Arguments)?;
+        let state = self.argument_list_mut(list)?;
+        state.payload_bytes = state.payload_bytes.checked_sub(bytes).ok_or_else(invalid)?;
+        let value = state.values.remove(0);
+        // The removed value is still live in the caller until invocation. Its
+        // existing charge remains conservative through that instruction.
+        Ok(value)
+    }
     pub(super) fn arguments_drop(&mut self, list: &JsValue) -> Result<(), JsError> {
         let state = self.argument_list(list)?;
         let released = state.heap_bytes() - std::mem::size_of::<ArgumentList>();

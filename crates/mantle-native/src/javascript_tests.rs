@@ -88,6 +88,73 @@ fn inline_scripts_share_globals_and_retain_earlier_closures() {
 }
 
 #[test]
+fn promise_microtasks_finish_before_the_next_parser_script_and_async_events_update_dom() {
+    let mut browser = Browser::new();
+    browser
+        .open(
+            "mantle://fixture/javascript/promises.html",
+            r#"
+        <p id="result"></p><button id="button">Run</button>
+        <script>var log='a';Promise.resolve().then(function(){log+='b';});
+        document.getElementById('button').onclick=async function(){
+            var AF=(async function(){}).constructor;
+            var value=await AF('await 0;return 7;')();
+            document.getElementById('result').textContent=log+value;
+        };</script><script>log+='c';</script>
+    "#,
+        )
+        .unwrap();
+    pump(&mut browser);
+    let document = browser.document.as_ref().unwrap().clone();
+    let button = document.borrow().find("button").unwrap();
+    browser.event(button, "click", "", "").unwrap();
+    pump(&mut browser);
+    let result = document.borrow().find("result").unwrap();
+    assert_eq!(document.borrow().web_text(result).unwrap(), "abc7");
+}
+
+#[test]
+fn unhandled_promise_diagnostics_do_not_stop_later_scripts_or_report_handled_rejections() {
+    let mut browser = Browser::new();
+    browser
+        .open(
+            "mantle://fixture/javascript/rejections.html",
+            r#"
+        <p id="result"></p>
+        <script>var p=Promise.reject(new Error('handled'));
+        Promise.resolve().then(function(){p.catch(function(){});});
+        Promise.reject(new TypeError('unhandled'));</script>
+        <script>document.getElementById('result').textContent='still running';</script>
+    "#,
+        )
+        .unwrap();
+    pump(&mut browser);
+    // Frame diagnostics are the browser's retained snapshot, not an event
+    // stream. Repeated idle frames must preserve the single rejection entry.
+    for _ in 0..3 {
+        let response = browser
+            .frame(800.0, 600.0, &mut |_, size, _, _| (50.0, size * 1.2))
+            .unwrap();
+        assert_ne!(response["runtime_state"], "error", "{response}");
+        assert_ne!(response["runtime_state"], "runnable", "{response}");
+        let rejections: Vec<_> = response["diagnostics"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(Json::as_str)
+            .filter(|text| text.starts_with("Unhandled promise rejection:"))
+            .collect();
+        assert_eq!(
+            rejections,
+            vec!["Unhandled promise rejection: TypeError: unhandled"]
+        );
+    }
+    let document = browser.document.as_ref().unwrap();
+    let result = document.borrow().find("result").unwrap();
+    assert_eq!(document.borrow().web_text(result).unwrap(), "still running");
+}
+
+#[test]
 fn checkbox_label_updates_checked_state_without_a_script() {
     let mut browser = Browser::new();
     browser

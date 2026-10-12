@@ -1259,6 +1259,7 @@ mod tests {
                 lexicals: vec![],
                 arrow: false,
                 generator: false,
+                async_function: false,
                 code,
                 register_count: registers,
                 strict: true,

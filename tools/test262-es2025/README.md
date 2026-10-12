@@ -70,6 +70,26 @@ Execution plans follow the pinned `INTERPRETING.md`:
   as unsupported on access, including inside catch blocks. These cases are not
   removed from the denominator.
 
+The async runner observes the unchanged `doneprintHandle.js` print protocol after
+the test starts. Positive async success requires exactly one exact UTF-16
+`Test262:AsyncTestComplete`, no `Test262:AsyncTestFailure:` prefix, and drained VM
+jobs/microtasks. Uncaught exceptions, sticky unsupported operations and fatal
+resource exhaustion still take precedence over an earlier completion marker.
+With no supported external event source, an empty queue without notification is
+an explicit incomplete-test failure, not a fabricated timeout. Parse-negative
+classification still precedes evaluation. Reports retain typed `asyncCompletion`
+evidence under policy `test262-print-closed-queue-quiescence-v1`.
+
+Unhandled promise rejections are distinct from thrown exceptions. The pinned
+corpus intentionally leaves some rejections unhandled, including in async tests
+that successfully notify completion. Policy `diagnostic-only-pinned-test262-v1`
+therefore records the total and first eight getter-free rejection summaries
+without changing the verdict. This applies uniformly, with no source/ID exceptions.
+A handler attached during the same checkpoint clears its pending diagnostic.
+It does not weaken failure notifications, missing/duplicate completion checks,
+or actual runtime exceptions. Waiting for external services would require a
+different completion policy; modules, agents and unavailable hosts remain explicit.
+
 The package stores every selected original test source once with its metadata
 and variant list. All pinned fixture/data resources are stored once as base64,
 and the 43 shared harness sources occur once in the header. The body is SHA-256

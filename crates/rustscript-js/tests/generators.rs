@@ -312,6 +312,9 @@ fn generator_errors_retain_original_body_and_delegate_locations() {
 
 #[test]
 fn invalid_yield_contexts_and_async_generators_remain_distinct() {
+    positive(
+        "var result=false;function* g(){yield async function(x){return await x+1;};}var f=g().next().value;var a=async x=>await f(x);a(41).then(function(value){result=value===42;});",
+    );
     for source in [
         "function* g(a=yield 1){}",
         "function* g(){var arrow=()=>yield 1;}",
@@ -328,8 +331,8 @@ fn invalid_yield_contexts_and_async_generators_remain_distinct() {
     }
     for source in [
         "async function* g(){yield 1;}",
-        "async function f(){return 1;}",
-        "var f=async()=>1;",
+        "async function f(){for await(var value of []){}}",
+        "var f=async function*(){yield 1;};",
     ] {
         let error = compile(
             "fixture:async-still-unsupported.js",
@@ -358,17 +361,34 @@ fn repeated_generator_resumes_share_the_current_job_budget() {
 
 #[test]
 fn retained_suspended_generators_obey_the_realm_heap_limit() {
-    let mut vm = runtime(
-        "var caught=false,kept=[];function* g(n){var held={value:n};yield held;return held;}try{for(var k=0;k<10000;k++){var i=g(k);i.next();kept.push(i);}}catch(e){caught=true;}",
-        JsLimits {
-            heap_bytes: 256 * 1024,
-            ..JsLimits::default()
-        },
-    );
+    let program = compile(
+        "fixture:generators.js",
+        "var caught=false,finalized=false,retained=0,kept=[];function* g(n){var held={value:n};yield held;return held;}try{for(var k=0;k<10000;k++){var i=g(k);i.next();kept.push(i);retained++;}}catch(e){caught=true;}finally{finalized=true;}",
+        SourceTrust::TrustedFixture,
+    )
+    .unwrap();
+    // Intrinsic installation grows independently of suspended generator storage.
+    // Give this workload fixed headroom above the measured installed realm.
+    let installed_bytes = {
+        let mut baseline = JsRuntime::new(JsLimits::default());
+        baseline.install(program.clone()).unwrap();
+        baseline.stats().owned_heap_bytes
+    };
+    let heap_limit = installed_bytes.checked_add(256 * 1024).unwrap();
+    assert!(heap_limit < JsLimits::default().heap_bytes);
+    let mut vm = JsRuntime::new(JsLimits {
+        heap_bytes: heap_limit,
+        ..JsLimits::default()
+    });
+    assert_eq!(vm.limits().heap_bytes, heap_limit);
+    vm.install(program).unwrap();
     match finish(&mut vm) {
         Err(JsError::Resource(reason)) => assert!(reason.contains("heap"), "{reason}"),
         other => panic!("expected bounded suspended heap, got {other:?}"),
     }
     assert_eq!(vm.get_global("caught"), JsValue::Boolean(false));
+    assert_eq!(vm.get_global("finalized"), JsValue::Boolean(false));
+    assert!(matches!(vm.get_global("retained"), JsValue::Number(n) if n > 0.0 && n < 10000.0));
+    assert_eq!(vm.unsupported_operations(), 0);
     assert_eq!(vm.run(&mut JsEmptyHost).unwrap(), JsRunResult::Idle);
 }

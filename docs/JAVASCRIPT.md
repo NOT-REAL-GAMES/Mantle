@@ -32,8 +32,10 @@ Internal callability is independent of observable `typeof`. Calls with no
 arguments or an empty first string return null; other calls return undefined
 without coercing the argument. This Test262 host contract does not implement
 DOM `document.all` or HTMLAllCollection. Remaining `$262` operations terminate
-explicitly as unsupported even when caught. Modern async completion, module linking/evaluation
-in the test harness, foreign realms, agents and GC host capabilities remain blockers.
+explicitly as unsupported even when caught. Modern async tests use the original
+completion-print protocol and drain the VM microtask checkpoint. Module
+linking/evaluation in the test harness, foreign realms, agents and GC host
+capabilities remain blockers.
 Unsupported translation/resource failures cannot satisfy negative expectations.
 The native live fixture uses the same modern runner and all 80,410 primary
 variants from the pinned compressed package. Archived ES5 results remain
@@ -695,6 +697,53 @@ IDL remain absent. `checkValidity` and `reportValidity` remain absent until inva
 events can run synchronously. Unsupported input types reflect the text fallback;
 this does not claim their native controls or specialized validation are implemented.
 
+Ordinary async functions, arrows and methods now use the existing VM's frames.
+Their intrinsic Promise is created before parameter initialization; ordinary
+initialization/body exceptions reject it, while fatal resources still terminate
+execution. The body executes eagerly until `await` suspends it. Await preserves
+lexical/private environments, transparent computed-class-name helpers, receivers,
+arguments, and pending catch/finally completions. Resumption is a microtask;
+suspension retains no native call stack. Dynamic AsyncFunction uses the same
+bounded three-pass frontend and global environment as other dynamic constructors.
+Async functions are nonconstructible. Async generators and `for await` remain
+separate unsupported features.
+
+Promise supports constructor/executor resolution, thenable assimilation,
+`then`, `catch`, `finally`, `resolve`, `reject`, `all`, `allSettled`, `any`, `race`,
+`withResolvers` and `try`. Observable getters, constructor/species operations,
+iterator callbacks and reactions execute through verified, yieldable helpers.
+Resolving pairs share an AlreadyResolved cell; combinator element callbacks
+retain their required per-element guards and original input order. AggregateError
+supports callable/new construction, newTarget prototypes, message, cause and
+errors iteration. Error prototype objects are ordinary objects without ErrorData;
+constructed instances retain the error slot. These implemented paths are not a
+claim that all Promise/async or ES2025 cases pass; measured results are in STATUS.md.
+
+Promise reactions and thenables use the existing microtask checkpoint and job
+budget; a native yield or await does not reset that budget. GC traces pending
+reactions, capabilities, queued jobs and suspended frame owners. Cancellation
+releases actual paused-frame and combinator buffers without running guest cleanup.
+Private-name scopes use sorted identity tables with metered comparisons and
+binary lookup; spelling storage remains in the shared private-name entries.
+
+Test262 positive async success requires exactly one original success notification,
+no failure notification, and drained VM jobs/microtasks. Closed-queue quiescence
+without notification is an explicit incomplete-test failure, not an elapsed
+timeout. Unhandled rejection state is recorded as bounded diagnostics, not a
+thrown exception or automatic failure: upstream includes intentional unhandled
+rejections in both ordinary and async tests. The native document host likewise
+reports bounded nonfatal rejection diagnostics; this does not implement the
+browser `unhandledrejection` event. Test realms retain the first eight diagnostics
+and total count; document diagnostics share the existing 64-entry bound. The
+diagnostic drain does not clone arbitrary rejected payloads or alter guest budgets.
+
+The shared local Promise/async controls run through the modern case runner and
+the eval driver. Set `MANTLE_PROMISE_REFERENCE_NODE` to Node24+ for every modern
+reference API, including `Promise.try` and `withResolvers`. This variable affects
+only the new suite; the established portable reference remains Node18. Older
+references explicitly report missing reference APIs while still checking Mantle's
+fixed normative result. Original Test262 and harness sources remain unchanged.
+
 ## Bounds and limitations
 
 Parser preparation instruments 470 grammar/helper entry points, lexer token
@@ -800,7 +849,7 @@ Finally handlers preserve pending normal, return, throw and labeled loop-exit
 completions. Cleanup can replace a pending completion through its own abrupt exit;
 fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
-The supported language is incomplete: async functions, async generators, for-await-of,
+The supported language is incomplete: async generators, for-await-of,
 colon-form object-literal `__proto__` initializers, optional chaining,
 and explicit resource-management declarations (`using`/`await using`)
 are explicit compilation errors. Anonymous function name inference and restricted

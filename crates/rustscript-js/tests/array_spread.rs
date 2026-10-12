@@ -200,9 +200,13 @@ fn retained_spread_values_cannot_bypass_accounted_heap_limit() {
 }
 
 #[test]
-fn optional_and_async_spread_contexts_remain_explicitly_unsupported() {
+fn async_spread_runs_while_optional_and_async_generator_contexts_stay_explicit() {
+    result(
+        "var result=false;async function f(){return [0,...await [1,2],3];}f().then(function(values){result=values.length===4&&values.join(',')==='0,1,2,3';});",
+        JsValue::Boolean(true),
+    );
     for source in [
-        "async function f(){return [...await []];}",
+        "async function* f(){yield [...await []];}",
         "function f(){}f?.(...[1]);",
     ] {
         let diagnostic = compile(

@@ -28,6 +28,9 @@ struct Control {
 }
 struct FunctionBuilder {
     function: JsFunction,
+    // Transparent computed-class-name helpers inherit this lexical permission
+    // without becoming async functions or creating a second Promise.
+    await_allowed: bool,
     controls: Vec<Control>,
     scopes: usize,
     handlers: usize,
@@ -140,6 +143,7 @@ impl Compiler<'_> {
             lexicals: vec![],
             arrow: false,
             generator: false,
+            async_function: false,
             code: vec![],
             register_count: 0,
             strict,
@@ -214,7 +218,7 @@ impl Compiler<'_> {
         strict: bool,
         span: Span,
     ) -> R<u32> {
-        self.body_with_parameters(name, params, None, body, strict, span, false, false)
+        self.body_with_parameters(name, params, None, body, strict, span, false, false, false)
     }
     #[allow(clippy::too_many_arguments)]
     fn body_with_parameters(
@@ -227,6 +231,7 @@ impl Compiler<'_> {
         span: Span,
         arrow: bool,
         generator: bool,
+        async_function: bool,
     ) -> R<u32> {
         if self.functions.len() >= self.limits.functions {
             return Err(self.err(span, "JavaScript function limit exceeded"));
@@ -236,6 +241,7 @@ impl Compiler<'_> {
             .push(Self::empty(name.clone(), params.clone(), strict));
         let mut f = FunctionBuilder {
             function: Self::empty(name, params, strict),
+            await_allowed: async_function,
             controls: vec![],
             scopes: 0,
             handlers: 0,
@@ -246,6 +252,7 @@ impl Compiler<'_> {
         };
         f.function.arrow = arrow;
         f.function.generator = generator;
+        f.function.async_function = async_function;
         if let Some(parameters) = parameters {
             let (names, plan) = self.parameter_metadata(parameters, body)?;
             f.function.params = names;
@@ -291,11 +298,8 @@ impl Compiler<'_> {
         Ok(index)
     }
     fn function(&mut self, parent: &FunctionBuilder, f: &Function<'_>) -> R<u32> {
-        if f.r#async {
-            return Err(self.err(
-                f.span,
-                "async functions and async generators are not supported yet",
-            ));
+        if f.r#async && f.generator {
+            return Err(self.err(f.span, "async generators are not supported yet"));
         }
         let body = f
             .body
@@ -316,6 +320,7 @@ impl Compiler<'_> {
             f.span,
             false,
             f.generator,
+            f.r#async,
         )
     }
     fn declare(&mut self, f: &mut FunctionBuilder, name: String, span: Span) -> R<()> {
@@ -450,9 +455,6 @@ impl Compiler<'_> {
         self.leave_lexicals(f, entered, span)
     }
     fn arrow(&mut self, parent: &FunctionBuilder, arrow: &ArrowFunctionExpression<'_>) -> R<u32> {
-        if arrow.r#async {
-            return Err(self.err(arrow.span, "async arrows are not supported yet"));
-        }
         if let ArrowFunctionBody::FunctionBody(body) = &arrow.body {
             let strict = parent.function.strict
                 || body
@@ -468,6 +470,7 @@ impl Compiler<'_> {
                 arrow.span,
                 true,
                 false,
+                arrow.r#async,
             );
         }
         if self.functions.len() >= self.limits.functions {
@@ -482,6 +485,7 @@ impl Compiler<'_> {
         ));
         let mut builder = FunctionBuilder {
             function: Self::empty(String::new(), params, parent.function.strict),
+            await_allowed: arrow.r#async,
             controls: Vec::new(),
             scopes: 0,
             handlers: 0,
@@ -491,6 +495,7 @@ impl Compiler<'_> {
             annex_declarations: BTreeMap::new(),
         };
         builder.function.arrow = true;
+        builder.function.async_function = arrow.r#async;
         builder.function.parameter_plan = plan;
         self.parameter_prologue(&mut builder, &arrow.params)?;
         let expression = arrow
@@ -1562,6 +1567,7 @@ impl Compiler<'_> {
             .push(Self::empty(String::new(), vec![], true));
         let mut builder = FunctionBuilder {
             function: Self::empty(String::new(), vec![], true),
+            await_allowed: f.await_allowed,
             controls: vec![],
             scopes: 0,
             handlers: 0,
@@ -1854,6 +1860,15 @@ impl Compiler<'_> {
     fn expr_inner(&mut self, f: &mut FunctionBuilder, e: &Expression<'_>) -> R<u16> {
         let span = e.span();
         match e {
+            Expression::AwaitExpression(expression) => {
+                if !f.await_allowed {
+                    return Err(self.err(span, "await outside an async function is unsupported"));
+                }
+                let value = self.expr(f, &expression.argument)?;
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::Await { dst, value }, span)?;
+                Ok(dst)
+            }
             Expression::YieldExpression(expression) => {
                 let value = if let Some(argument) = &expression.argument {
                     self.expr(f, argument)?

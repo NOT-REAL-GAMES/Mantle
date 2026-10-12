@@ -13,6 +13,7 @@ fn program(code: Vec<I>, register_count: u16) -> JsProgram {
             lexicals: Vec::new(),
             arrow: false,
             generator: false,
+            async_function: false,
             strict: false,
             locations: Vec::new(),
             register_count,

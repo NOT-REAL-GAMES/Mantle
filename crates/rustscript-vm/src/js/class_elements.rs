@@ -227,72 +227,6 @@ impl JsRuntime {
         self.elements_mut(id)?.records.push(element);
         Ok(())
     }
-    pub(super) fn enter_private_scope(&mut self, names: Vec<String>) -> Result<(), Fault> {
-        if self.frames.last().expect("frame").scopes.len() >= 256 {
-            return Err(JsError::Resource("lexical scope depth exceeded".into()).into());
-        }
-        let work = names
-            .iter()
-            .try_fold(1u64, |n, name| n.checked_add(name.len() as u64 + 1))
-            .ok_or_else(overflow)?;
-        self.charge(
-            work.checked_mul(names.len() as u64 + 1)
-                .ok_or_else(overflow)?,
-        )?;
-        let bytes = names
-            .iter()
-            .try_fold(std::mem::size_of::<BTreeMap<String, u64>>(), |n, name| {
-                n.checked_add(name.len() + 96)
-            })
-            .ok_or_else(overflow)?;
-        self.charge_bytes(bytes)?;
-        let mut private_names = BTreeMap::new();
-        for name in names {
-            self.charge_bytes(name.len())?;
-            let identity = self.allocate(HeapEntry::PrivateName(name.clone()))?;
-            if private_names.insert(name, identity).is_some() {
-                return Err(invalid().into());
-            }
-        }
-        let parent = self.frames.last().expect("frame").environment;
-        let environment = self.allocate(HeapEntry::Environment {
-            parent: Some(parent),
-            bindings: BTreeMap::new(),
-            private_names: Some(Box::new(private_names)),
-        })?;
-        self.charge_bytes(std::mem::size_of::<u64>())?;
-        let frame = self.frames.last_mut().expect("frame");
-        frame.scopes.push(parent);
-        frame.environment = environment;
-        Ok(())
-    }
-    fn private_name(&mut self, name: &str) -> Result<u64, Fault> {
-        let mut current = Some(self.frames.last().ok_or_else(invalid)?.environment);
-        while let Some(id) = current {
-            let Some(HeapEntry::Environment { private_names, .. }) = self.heap.get(&id) else {
-                return Err(invalid().into());
-            };
-            let count = private_names.as_ref().map_or(0, |names| names.len());
-            self.charge(
-                (name.len() as u64 + 1)
-                    .checked_mul(count as u64 + 1)
-                    .ok_or_else(overflow)?,
-            )?;
-            let Some(HeapEntry::Environment {
-                parent,
-                private_names,
-                ..
-            }) = self.heap.get(&id)
-            else {
-                return Err(invalid().into());
-            };
-            if let Some(identity) = private_names.as_ref().and_then(|names| names.get(name)) {
-                return Ok(*identity);
-            }
-            current = *parent;
-        }
-        Err(JsException::syntax_error("private name is not in scope").into())
-    }
     fn class_home(&self, class: u64, is_static: bool) -> Result<u64, JsError> {
         self.class_records(class)?;
         if is_static {
@@ -810,42 +744,11 @@ mod code;
 impl JsRuntime {
     pub(super) fn eval_context(&mut self) -> Result<JsEvalContext, Fault> {
         let frame = self.frames.last().ok_or_else(invalid)?;
-        let mut current = Some(frame.environment);
+        let environment = frame.environment;
         let context_id = frame.context;
         let strict =
             self.programs[frame.program as usize].functions[frame.function as usize].strict;
-        let mut names = BTreeSet::new();
-        while let Some(id) = current {
-            let Some(HeapEntry::Environment {
-                parent,
-                private_names,
-                ..
-            }) = self.heap.get(&id)
-            else {
-                return Err(invalid().into());
-            };
-            let parent = *parent;
-            let work = private_names.as_ref().map_or(1, |names| {
-                names.keys().map(|name| name.len() as u64 + 1).sum::<u64>() + 1
-            });
-            let count = private_names.as_ref().map_or(0, |names| names.len());
-            let bytes = private_names.as_ref().map_or(0, |names| {
-                names.keys().map(|name| name.len() + 96).sum::<usize>()
-            });
-            self.charge(
-                work.checked_mul((names.len() + count) as u64 + 1)
-                    .ok_or_else(overflow)?,
-            )?;
-            self.charge_bytes(bytes)?;
-            let Some(HeapEntry::Environment { private_names, .. }) = self.heap.get(&id) else {
-                unreachable!()
-            };
-            if let Some(private_names) = private_names {
-                names.extend(private_names.keys().cloned());
-            }
-            current = parent;
-        }
-        self.charge_bytes(names.len() * std::mem::size_of::<String>())?;
+        let names = self.eval_private_names(Some(environment))?;
         let Some(HeapEntry::FunctionContext {
             function,
             home_object,
@@ -868,7 +771,7 @@ impl JsRuntime {
         });
         Ok(JsEvalContext {
             strict,
-            private_names: names.into_iter().collect(),
+            private_names: names,
             allow_super_property: home_object.is_some(),
             allow_super_call,
             allow_new_target: function.is_some(),

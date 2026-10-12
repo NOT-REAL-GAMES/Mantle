@@ -20,6 +20,7 @@ fn program(code: Vec<JsInstruction>, registers: u16) -> JsProgram {
             lexicals: Vec::new(),
             arrow: false,
             generator: false,
+            async_function: false,
             code,
             register_count: registers,
             strict: false,

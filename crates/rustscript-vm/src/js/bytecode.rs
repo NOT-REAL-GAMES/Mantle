@@ -45,6 +45,7 @@ pub struct JsFunction {
     pub lexicals: Vec<JsLexicalBinding>,
     pub arrow: bool,
     pub generator: bool,
+    pub async_function: bool,
     pub code: Vec<JsInstruction>,
     pub register_count: u16,
     pub strict: bool,
@@ -120,6 +121,10 @@ pub enum JsBinaryOp {
 pub enum JsInstruction {
     /// Eager FDI ends here; the remaining function body starts on first next().
     GeneratorStart,
+    Await {
+        dst: u16,
+        value: u16,
+    },
     Yield {
         dst: u16,
         value: u16,
@@ -590,6 +595,7 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
         }
         if function.generator
             && (function.arrow
+                || function.async_function
                 || function
                     .code
                     .iter()
@@ -616,7 +622,8 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                         return Err(fail("generator boundary in ordinary function"));
                     }
                 }
-                JsInstruction::Yield { dst, value }
+                JsInstruction::Await { dst, value }
+                | JsInstruction::Yield { dst, value }
                 | JsInstruction::YieldDelegate { dst, value } => registers.extend([*dst, *value]),
                 JsInstruction::YieldResult {
                     mode,

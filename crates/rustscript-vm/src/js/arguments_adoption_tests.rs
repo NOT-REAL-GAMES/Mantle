@@ -252,6 +252,7 @@ fn old_list_receipt_promotes_into_forwarding_frame_without_fresh_payload_debt() 
             lexicals: vec![],
             arrow: false,
             generator: false,
+            async_function: false,
             strict: false,
             locations: vec![],
             register_count: 1,

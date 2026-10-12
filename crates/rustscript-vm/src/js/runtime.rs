@@ -25,6 +25,8 @@ mod array_methods;
 mod array_species;
 #[path = "arrays.rs"]
 mod arrays;
+#[path = "async_functions.rs"]
+mod async_functions;
 #[path = "binary_data.rs"]
 mod binary_data;
 #[path = "builtin_metadata.rs"]
@@ -75,6 +77,14 @@ mod object_builtins;
 mod object_spread;
 #[path = "parameters.rs"]
 mod parameters;
+#[path = "private_names.rs"]
+mod private_names;
+#[path = "promise_combinators.rs"]
+mod promise_combinators;
+#[path = "promise_intrinsics.rs"]
+mod promise_intrinsics;
+#[path = "promises.rs"]
+mod promises;
 #[path = "reflect_construct.rs"]
 mod reflect_construct;
 #[path = "reflect_operations.rs"]
@@ -300,6 +310,16 @@ pub trait JsHost {
             "bounded GeneratorFunction compilation is unavailable",
         ))
     }
+    fn compile_async_function(
+        &mut self,
+        _parameters: &[Arc<[u16]>],
+        _body: &[u16],
+        _url: &str,
+    ) -> Result<JsDynamicFunction, JsException> {
+        Err(JsException::unsupported(
+            "bounded AsyncFunction compilation is unavailable",
+        ))
+    }
     fn compile_function(
         &mut self,
         _parameters: &[Arc<[u16]>],
@@ -342,6 +362,10 @@ enum ObjectKind {
     Ordinary,
     IsHtmlDda,
     Generator(Box<generators::Generator>),
+    Promise(Box<promises::Promise>),
+    PromiseCapability(Box<promises::Capability>),
+    PromiseFunction(Box<promises::Function>),
+    PromiseCombinator(Box<promise_combinators::CombinatorState>),
     IteratorRecord(Box<iterators::IteratorRecord>),
     ArgumentList(Box<arguments_list::ArgumentList>),
     ObjectSpread(Box<object_spread::SpreadState>),
@@ -418,14 +442,14 @@ impl Binding {
 enum HeapEntry {
     Object(Object),
     PrivateName(String),
+    PromiseResolved(bool),
+    AsyncState(Box<async_functions::AsyncState>),
     ClassElements(class_elements::Elements),
     Environment {
         parent: Option<u64>,
         bindings: BTreeMap<String, Binding>,
-        // Most environments have no private names; keep their optional slot
-        // pointer-sized rather than embedding a map header in every environment.
-        #[allow(clippy::box_collection)]
-        private_names: Option<Box<BTreeMap<String, u64>>>,
+        // Ordinary environments retain only one empty pointer-sized slot.
+        private_names: Option<Box<private_names::PrivateNames>>,
     },
     FunctionContext {
         this: Option<JsValue>,
@@ -501,6 +525,7 @@ struct Frame {
     incoming_arguments: Option<Vec<JsValue>>,
     parameters: Option<Box<parameters::ParameterState>>,
     generator: Option<u64>,
+    async_state: Option<u64>,
     kind: FrameKind,
     typeof_return: bool,
     caught_origin: Option<(String, JsLocation)>,
@@ -512,6 +537,7 @@ struct Frame {
     typed_list: Option<u64>,
     typed_method_scratch: Option<u64>,
     array_copy_scratch: Option<u64>,
+    promise_combinator_finish: Option<u64>,
 }
 #[derive(Clone, Debug)]
 struct Invocation {
@@ -573,6 +599,14 @@ pub struct JsRuntime {
     generator_constructor: u64,
     generator_function_prototype: u64,
     generator_prototype: u64,
+    promise_constructor: u64,
+    promise_prototype: u64,
+    async_function_constructor: u64,
+    async_function_prototype: u64,
+    promise_intrinsic: u64,
+    promise_combinator_intrinsic: u64,
+    promise_unhandled: Vec<u64>,
+    async_states: Vec<u64>,
     array_prototype: u64,
     iterator_prototype: u64,
     array_iterator_prototype: u64,
@@ -662,6 +696,14 @@ impl JsRuntime {
             generator_constructor: 0,
             generator_function_prototype: 0,
             generator_prototype: 0,
+            promise_constructor: 0,
+            promise_prototype: 0,
+            async_function_constructor: 0,
+            async_function_prototype: 0,
+            promise_intrinsic: 0,
+            promise_combinator_intrinsic: 0,
+            promise_unhandled: Vec::new(),
+            async_states: Vec::new(),
             array_prototype: 0,
             iterator_prototype: 0,
             array_iterator_prototype: 0,
@@ -942,6 +984,8 @@ impl JsRuntime {
         while let Some(mut frame) = self.frames.pop() {
             self.release_frame_owners(&mut frame);
         }
+        self.cancel_async_states();
+        self.promise_unhandled.clear();
         self.jobs.clear();
         self.microtasks.clear();
         self.retained.clear();
@@ -1542,19 +1586,26 @@ impl JsRuntime {
                 },
                 home_object: None,
                 constructible: !self.programs[program as usize].functions[function as usize].arrow
-                    && !self.programs[program as usize].functions[function as usize].generator,
+                    && !self.programs[program as usize].functions[function as usize].generator
+                    && !self.programs[program as usize].functions[function as usize].async_function,
                 class_derived: None,
             },
             Some(
                 if self.programs[program as usize].functions[function as usize].generator {
                     self.generator_function_prototype
+                } else if self.programs[program as usize].functions[function as usize]
+                    .async_function
+                {
+                    self.async_function_prototype
                 } else {
                     self.function_prototype
                 },
             ),
         )?;
         if let JsValue::Object(id) = &function_value {
-            if !self.programs[program as usize].functions[function as usize].arrow {
+            if !self.programs[program as usize].functions[function as usize].arrow
+                && !self.programs[program as usize].functions[function as usize].async_function
+            {
                 let generator =
                     self.programs[program as usize].functions[function as usize].generator;
                 let prototype = self.object(
@@ -1576,7 +1627,10 @@ impl JsRuntime {
             let definition = &self.programs[program as usize].functions[function as usize];
             let name = definition.name.clone();
             let length = definition.expected_length();
-            let legacy = !definition.strict && !definition.arrow && !definition.generator;
+            let legacy = !definition.strict
+                && !definition.arrow
+                && !definition.generator
+                && !definition.async_function;
             self.hidden(*id, "name", JsValue::string(name))?;
             self.hidden(*id, "length", JsValue::Number(length as f64))?;
             // Permitted legacy policy for ordinary sloppy functions: fixed
@@ -1826,7 +1880,7 @@ impl JsRuntime {
         self.charge_bytes(
             registers * std::mem::size_of::<JsValue>()
                 + std::mem::size_of::<Option<(String, JsLocation)>>()
-                + 6 * std::mem::size_of::<Option<u64>>()
+                + 8 * std::mem::size_of::<Option<u64>>()
                 + std::mem::size_of::<Option<Box<parameters::ParameterState>>>()
                 + std::mem::size_of::<Option<Vec<JsValue>>>()
                 + std::mem::size_of::<Option<(u64, u64)>>(),
@@ -1866,6 +1920,7 @@ impl JsRuntime {
             incoming_arguments,
             parameters,
             generator: None,
+            async_state: None,
             kind,
             typeof_return: false,
             caught_origin: None,
@@ -1874,6 +1929,7 @@ impl JsRuntime {
             typed_list: None,
             typed_method_scratch: None,
             array_copy_scratch: None,
+            promise_combinator_finish: None,
         });
         Ok(())
     }
@@ -1888,6 +1944,7 @@ impl JsRuntime {
     fn execute(&mut self, instruction: JsInstruction, host: &mut impl JsHost) -> Result<(), Fault> {
         match instruction {
             JsInstruction::GeneratorStart => self.generator_start()?,
+            JsInstruction::Await { dst, value } => self.await_value(dst, self.reg(value), host)?,
             JsInstruction::Yield { dst, value } => {
                 self.generator_yield(self.reg(value), generators::ResumePoint::Value(dst), false)?
             }
@@ -2883,6 +2940,13 @@ impl JsRuntime {
         Ok(())
     }
     fn finish_return(&mut self, mut value: JsValue) -> Result<(), JsError> {
+        if self
+            .frames
+            .last()
+            .is_some_and(|frame| frame.async_state.is_some())
+        {
+            return self.finish_async(value, false);
+        }
         if let Some(mut frame) = self.frames.pop() {
             let generator = frame.generator;
             self.release_frame_owners(&mut frame);
@@ -3061,7 +3125,14 @@ impl JsRuntime {
                     self.finish_return(value)?;
                     return Ok(());
                 }
-                Completion::Throw { .. } => {
+                Completion::Throw { ref value, .. } => {
+                    if self
+                        .frames
+                        .last()
+                        .is_some_and(|frame| frame.async_state.is_some())
+                    {
+                        return self.finish_async(value.clone(), true);
+                    }
                     if let Some(mut frame) = self.frames.pop() {
                         self.release_frame_owners(&mut frame);
                     }
@@ -3095,8 +3166,8 @@ impl JsRuntime {
             }
         }
     }
-    fn handle_fault(&mut self, fault: Fault) -> Result<(), JsError> {
-        let value = match fault {
+    fn fault_value(&mut self, fault: Fault) -> Result<JsValue, JsError> {
+        Ok(match fault {
             Fault::Fatal(error) => return Err(error),
             Fault::Exception(value) => value,
             Fault::Native(error) if error.resource => return Err(JsError::Resource(error.message)),
@@ -3111,7 +3182,10 @@ impl JsRuntime {
                 value
             }
             Fault::Native(error) => self.error_object(&error.name, &error.message)?,
-        };
+        })
+    }
+    fn handle_fault(&mut self, fault: Fault) -> Result<(), JsError> {
+        let value = self.fault_value(fault)?;
         let source = self
             .diagnostic_origin()
             .map(|(url, location)| (url.to_owned(), location))
@@ -3203,6 +3277,15 @@ impl JsRuntime {
                         };
                         return Ok(InvocationResult::Value(value));
                     }
+                    ObjectKind::PromiseFunction(_) => {
+                        if construct {
+                            return Err(JsException::type_error(
+                                "Promise function is not a constructor",
+                            )
+                            .into());
+                        }
+                        return self.call_promise_function(id, args, destination, host);
+                    }
                     ObjectKind::Builtin(name) => Some(name.clone()),
                     ObjectKind::Bound { .. } => {
                         let (callee, this, args, new_target) = self.flatten_bound_arguments(
@@ -3240,6 +3323,7 @@ impl JsRuntime {
                         name.as_str(),
                         "RegExp"
                             | "Error"
+                            | "AggregateError"
                             | "TypeError"
                             | "ReferenceError"
                             | "SyntaxError"
@@ -3271,6 +3355,17 @@ impl JsRuntime {
                         &name,
                         args,
                         new_target,
+                        destination,
+                        host,
+                    );
+                }
+                if name == "Promise" {
+                    return self.call_promise_constructor(args, new_target, destination, host);
+                }
+                if name == "AsyncFunction" {
+                    return self.construct_dynamic_async_function(
+                        args,
+                        new_target.unwrap_or(JsValue::Object(self.async_function_constructor)),
                         destination,
                         host,
                     );
@@ -3307,6 +3402,7 @@ impl JsRuntime {
                         | ObjectKind::Builtin(_)
                         | ObjectKind::Bound { .. }
                         | ObjectKind::IsHtmlDda
+                        | ObjectKind::PromiseFunction(_)
                 )
             }),
             _ => false,
@@ -3317,7 +3413,10 @@ impl JsRuntime {
             && self.get_object(*id).is_ok_and(|object| {
                 matches!(
                     object.kind,
-                    ObjectKind::Function { .. } | ObjectKind::Builtin(_) | ObjectKind::Bound { .. }
+                    ObjectKind::Function { .. }
+                        | ObjectKind::Builtin(_)
+                        | ObjectKind::Bound { .. }
+                        | ObjectKind::PromiseFunction(_)
                 )
             })
         {
@@ -3332,7 +3431,10 @@ impl JsRuntime {
             match &object.kind {
                 ObjectKind::Boxed(value) => return Ok(value.clone()),
                 ObjectKind::Date(value) => return Ok(JsValue::Number(*value)),
-                ObjectKind::Builtin(_) | ObjectKind::Bound { .. } | ObjectKind::IsHtmlDda => {
+                ObjectKind::Builtin(_)
+                | ObjectKind::Bound { .. }
+                | ObjectKind::IsHtmlDda
+                | ObjectKind::PromiseFunction(_) => {
                     // These kinds use the same native-function representation
                     // as Function.prototype.toString. Guest source is not
                     // substituted; its conversion remains explicitly gated.
@@ -4092,7 +4194,7 @@ impl JsRuntime {
         Ok(object)
     }
     fn initialize(&mut self) -> Result<(), JsError> {
-        self.charge_bytes(3 * std::mem::size_of::<u64>())?;
+        self.charge_bytes(9 * std::mem::size_of::<u64>() + 2 * std::mem::size_of::<Vec<u64>>())?;
         self.charge_bytes(std::mem::size_of_val(&self.spread_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.object_utility_intrinsics))?;
         self.charge_bytes(std::mem::size_of_val(&self.regexp_to_string_join))?;
@@ -4211,6 +4313,7 @@ impl JsRuntime {
             "RangeError",
             "URIError",
             "EvalError",
+            "AggregateError",
             "parseInt",
             "parseFloat",
             "isNaN",
@@ -4229,7 +4332,9 @@ impl JsRuntime {
                     .get("Error")
                     .copied()
                     .unwrap_or(self.object_prototype);
-                let prototype = as_id(self.object(ObjectKind::Error, Some(parent))?);
+                // Error prototype objects are ordinary objects without
+                // [[ErrorData]]; only constructed instances carry that slot.
+                let prototype = as_id(self.object(ObjectKind::Ordinary, Some(parent))?);
                 self.hidden(prototype, "name", JsValue::string(name))?;
                 self.hidden(prototype, "message", JsValue::string(""))?;
                 self.hidden(prototype, "constructor", builtin.clone())?;
@@ -4240,6 +4345,13 @@ impl JsRuntime {
                 )?;
                 if name == "Error" {
                     self.method(prototype, "toString", "Error.prototype.toString")?;
+                }
+                if name == "AggregateError" {
+                    let JsValue::Object(error_constructor) = self.get_global("Error") else {
+                        return Err(JsError::Verification("missing Error intrinsic".into()));
+                    };
+                    self.get_object_mut(as_id(builtin.clone()))?.prototype =
+                        Some(error_constructor);
                 }
                 self.error_prototypes.insert(name.into(), prototype);
             }
@@ -4472,6 +4584,7 @@ impl JsRuntime {
         self.initialize_symbol_protocols()?;
         self.initialize_iterators()?;
         self.initialize_generators()?;
+        self.initialize_promises()?;
         self.initialize_array_species()?;
         self.initialize_array_unscopables()?;
         self.collect();
@@ -4491,6 +4604,30 @@ impl JsRuntime {
             "Generator.prototype.next" | "Generator.prototype.throw" | "Generator.prototype.return"
         ) {
             return self.call_generator_builtin(name, this, args, destination, host);
+        }
+        if matches!(
+            name,
+            "Promise.all"
+                | "Promise.allSettled"
+                | "Promise.any"
+                | "Promise.race"
+                | "Promise.prototype.finally"
+                | "[[promiseCombinator]]"
+        ) {
+            return self.call_promise_combinator_builtin(name, this, args, destination, host);
+        }
+        if matches!(
+            name,
+            "Promise.resolve"
+                | "Promise.reject"
+                | "Promise.try"
+                | "Promise.withResolvers"
+                | "Promise.prototype.then"
+                | "Promise.prototype.catch"
+                | "get Promise[Symbol.species]"
+                | "[[promise]]"
+        ) {
+            return self.call_promise_builtin(name, this, args, destination, host);
         }
         self.guard_symbol_builtin(name, &this, &args, host)?;
         if matches!(name, "Reflect.get" | "Reflect.set" | "[[Reflect.property]]") {
@@ -6147,13 +6284,23 @@ impl JsRuntime {
                 self.generator_constructor,
                 self.generator_function_prototype,
                 self.generator_prototype,
+                self.promise_constructor,
+                self.promise_prototype,
+                self.async_function_constructor,
+                self.async_function_prototype,
+                self.promise_intrinsic,
+                self.promise_combinator_intrinsic,
             ]
             .into_iter()
             .filter(|id| *id != 0),
         );
         pending.extend(self.module_environments.iter().copied());
+        pending.extend(self.promise_unhandled.iter().copied());
         let mut bytes = self.frames.capacity() * std::mem::size_of::<Frame>()
-            + 3 * std::mem::size_of::<u64>()
+            + 9 * std::mem::size_of::<u64>()
+            + 2 * std::mem::size_of::<Vec<u64>>()
+            + (self.promise_unhandled.capacity() + self.async_states.capacity())
+                * std::mem::size_of::<u64>()
             + self.symbol_agent.owned_bytes()
             + std::mem::size_of_val(&self.argument_scratch)
             + self.argument_scratch.capacity()
@@ -6234,7 +6381,8 @@ impl JsRuntime {
                     pending.extend(function);
                     pending.extend(home_object);
                 }
-                HeapEntry::PrivateName(_) => {}
+                HeapEntry::PrivateName(_) | HeapEntry::PromiseResolved(_) => {}
+                HeapEntry::AsyncState(state) => state.trace(&mut pending),
                 HeapEntry::ClassElements(state) => state.trace(&mut pending),
                 HeapEntry::Environment {
                     parent,
@@ -6242,7 +6390,7 @@ impl JsRuntime {
                     private_names,
                 } => {
                     if let Some(names) = private_names {
-                        pending.extend(names.values().copied());
+                        names.trace(&mut pending);
                     }
                     if let Some(parent) = parent {
                         pending.push(*parent)
@@ -6304,6 +6452,10 @@ impl JsRuntime {
                         ObjectKind::Json(state) => state.trace(&mut pending),
                         ObjectKind::DynamicFunction(state) => state.trace(&mut pending),
                         ObjectKind::Generator(state) => state.trace(&mut pending),
+                        ObjectKind::Promise(state) => state.trace(&mut pending),
+                        ObjectKind::PromiseCapability(state) => state.trace(&mut pending),
+                        ObjectKind::PromiseFunction(state) => state.trace(&mut pending),
+                        ObjectKind::PromiseCombinator(state) => state.trace(&mut pending),
                         ObjectKind::IteratorRecord(state) => state.trace(&mut pending),
                         ObjectKind::ArgumentList(state) => state.trace(&mut pending),
                         ObjectKind::ObjectSpread(state) => state.trace(&mut pending),
@@ -6315,6 +6467,7 @@ impl JsRuntime {
             }
         }
         self.heap.sweep();
+        self.async_states.retain(|id| self.heap.get(id).is_some());
         bytes = bytes.saturating_add(self.program_owned_bytes);
         self.stats.owned_heap_bytes = bytes;
         self.stats.peak_heap_bytes = self.stats.peak_heap_bytes.max(bytes);
@@ -6432,6 +6585,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                     excluded.capacity() * std::mem::size_of::<u16>()
                 }
                 JsInstruction::GeneratorStart
+                | JsInstruction::Await { .. }
                 | JsInstruction::Yield { .. }
                 | JsInstruction::YieldResult { .. }
                 | JsInstruction::YieldDelegate { .. }
@@ -6547,6 +6701,8 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                     + value_bytes(new_target)
             }
             HeapEntry::PrivateName(name) => name.capacity(),
+            HeapEntry::PromiseResolved(_) => std::mem::size_of::<bool>(),
+            HeapEntry::AsyncState(state) => state.bytes(),
             HeapEntry::ClassElements(state) => state.bytes(),
             HeapEntry::Environment {
                 bindings,
@@ -6554,10 +6710,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                 ..
             } => {
                 std::mem::size_of_val(private_names)
-                    + private_names.as_ref().map_or(0, |names| {
-                        std::mem::size_of_val(names.as_ref())
-                            + names.keys().map(|name| name.capacity() + 96).sum::<usize>()
-                    })
+                    + private_names.as_ref().map_or(0, |names| names.bytes())
                     + bindings
                         .iter()
                         .map(|(name, binding)| {
@@ -6628,6 +6781,16 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         ObjectKind::LegacyString(state) => state.heap_bytes(),
                         ObjectKind::HtmlString(state) => state.heap_bytes(),
                         ObjectKind::DynamicFunction(state) => state.heap_bytes(),
+                        ObjectKind::Promise(state) => state.bytes() + property_spare_bytes(object),
+                        ObjectKind::PromiseCapability(state) => {
+                            state.bytes() + property_spare_bytes(object)
+                        }
+                        ObjectKind::PromiseFunction(state) => {
+                            state.bytes() + property_spare_bytes(object)
+                        }
+                        ObjectKind::PromiseCombinator(state) => {
+                            state.heap_bytes() + property_spare_bytes(object)
+                        }
                         ObjectKind::Generator(state) => {
                             state.heap_bytes()
                                 + (object.properties.capacity() * std::mem::size_of::<Property>())
@@ -6655,6 +6818,10 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                     }
             }
         }
+}
+fn property_spare_bytes(object: &Object) -> usize {
+    (object.properties.capacity() * std::mem::size_of::<Property>())
+        .saturating_sub(object.properties.len() * (96 + std::mem::size_of::<JsValue>()))
 }
 fn is_object(value: &JsValue) -> bool {
     matches!(
@@ -7058,6 +7225,7 @@ impl JsRuntime {
             lexicals: Vec::new(),
             arrow: false,
             generator: false,
+            async_function: false,
             code,
             register_count: 12,
             strict: true,
@@ -7184,6 +7352,7 @@ impl JsRuntime {
             lexicals: Vec::new(),
             arrow: false,
             generator: false,
+            async_function: false,
             code,
             register_count: registers,
             strict: true,

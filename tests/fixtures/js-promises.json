@@ -1,0 +1,195 @@
+{
+  "description": "ES2025 Promise and ordinary async semantics. Each fresh realm exposes completion, a Promise resolving to boolean true. No source substitution or global resource expansion.",
+  "cases": [
+    {
+      "name": "resolving and combinator callbacks create length before name and remain callable",
+      "source": "function metadata(f){var l=Object.getOwnPropertyDescriptor(f,'length'),n=Object.getOwnPropertyDescriptor(f,'name');return typeof f==='function'&&Reflect.ownKeys(f).join(',')==='length,name'&&l.value===1&&!l.writable&&!l.enumerable&&l.configurable&&n.value===''&&!n.writable&&!n.enumerable&&n.configurable;}var resolve,reject,element;var p=new Promise(function(a,b){resolve=a;reject=b;});class C extends Promise{static resolve(value){return {then:function(f,r){element=f;f(value);}};}}var aggregate=C.all([7]);var correct=metadata(resolve)&&metadata(reject)&&metadata(element);resolve(5);reject('ignored');var completion=Promise.all([p,aggregate]).then(function(values){return correct&&values[0]===5&&values[1].length===1&&values[1][0]===7;});"
+    },
+    {
+      "name": "executor is synchronous and only its first resolution wins",
+      "source": "var log='';var p=new Promise(function(resolve,reject){log+='e';resolve(7);reject(8);throw 9;});log+='s';var completion=p.then(function(v){return v===7&&log==='es';});"
+    },
+    {
+      "name": "executor failures reject while constructor and executor brands throw",
+      "source": "var caught=0;try{Promise(function(){});}catch(e){caught+=e instanceof TypeError;}try{new Promise(0);}catch(e){caught+=e instanceof TypeError;}var marker={};var completion=new Promise(function(){throw marker;}).catch(function(e){return e===marker&&caught===2;});"
+    },
+    {
+      "name": "thenable lookup is synchronous and assimilation is a queued job",
+      "source": "var log='',gets=0;var x={get then(){gets++;log+='g';return function(resolve,reject){log+='t';resolve(4);reject(5);throw 6;};}};var p=Promise.resolve(x);log+='s';var completion=p.then(function(v){return v===4&&gets===1&&log==='gst';});"
+    },
+    {
+      "name": "throwing then getter rejects and noncallable then fulfills with the object",
+      "source": "var marker={},x={then:42};var completion=Promise.all([Promise.resolve({get then(){throw marker;}}).catch(function(e){return e===marker;}),Promise.resolve(x).then(function(v){return v===x;})]).then(function(v){return v[0]&&v[1];});"
+    },
+    {
+      "name": "resolving with the same promise rejects with TypeError",
+      "source": "var resolve;var p=new Promise(function(r){resolve=r;});resolve(p);var completion=p.catch(function(e){return e instanceof TypeError;});"
+    },
+    {
+      "name": "reaction chaining cycles reject without poisoning the source promise",
+      "source": "var p=Promise.resolve(3),q;q=p.then(function(){return q;});var completion=Promise.all([q.catch(function(e){return e instanceof TypeError;}),p.then(function(v){return v===3;})]).then(function(v){return v[0]&&v[1];});"
+    },
+    {
+      "name": "reactions and nested reaction registration use FIFO microtasks",
+      "source": "var log='',p=Promise.resolve();p.then(function(){log+='a';p.then(function(){log+='c';});});p.then(function(){log+='b';});var completion=p.then(function(){}).then(function(){return log==='abc';});"
+    },
+    {
+      "name": "missing handlers forward fulfillment and rejection unchanged",
+      "source": "var reason={};var completion=Promise.all([Promise.resolve(6).then(null,{}).then(function(v){return v===6;}),Promise.reject(reason).then(0,null).catch(function(e){return e===reason;})]).then(function(v){return v[0]&&v[1];});"
+    },
+    {
+      "name": "same checkpoint handlers can observe a rejected promise",
+      "source": "var p=Promise.reject(7),completion=Promise.resolve().then(function(){return p.catch(function(e){return e===7;});});"
+    },
+    {
+      "name": "resolve identity observes constructor and reject always allocates",
+      "source": "var p=Promise.resolve(3),gets=0;Object.defineProperty(p,'constructor',{get:function(){gets++;return Promise;}});var same=Promise.resolve(p)===p;var completion=Promise.reject(p).catch(function(v){return v===p&&same&&gets===1;});"
+    },
+    {
+      "name": "then uses species while async functions use their intrinsic Promise",
+      "source": "class P extends Promise{}var p=P.resolve(4),q=p.then(function(v){return v+1;});Object.defineProperty(P,Symbol.species,{value:Promise});var r=p.then(function(v){return v;});var completion=Promise.all([q,r,(async function(){return 8;})()]).then(function(v){return p instanceof P&&q instanceof P&&!(r instanceof P)&&v.join(',')==='5,4,8';});"
+    },
+    {
+      "name": "then validates a genuine promise while catch is generic",
+      "source": "var caught=false;try{Promise.prototype.then.call({});}catch(e){caught=e instanceof TypeError;}var handler=function(){},receiver={then:function(a,b){return this===receiver&&a===undefined&&b===handler;}};var completion=Promise.resolve(caught&&Promise.prototype.catch.call(receiver,handler));"
+    },
+    {
+      "name": "finally preserves values and reasons and waits for its returned promise",
+      "source": "var log='',reason={};var completion=Promise.all([Promise.resolve(4).finally(function(){log+='a';return Promise.resolve().then(function(){log+='b';});}).then(function(v){return v===4&&log==='ab';}),Promise.reject(reason).finally(function(){return 9;}).catch(function(e){return e===reason;})]).then(function(v){return v[0]&&v[1];});"
+    },
+    {
+      "name": "finally abrupt completion replaces the previous result",
+      "source": "var marker={};var completion=Promise.all([Promise.resolve(1).finally(function(){throw marker;}).catch(function(e){return e===marker;}),Promise.reject(2).finally(function(){return Promise.reject(marker);}).catch(function(e){return e===marker;})]).then(function(v){return v[0]&&v[1];});"
+    },
+    {
+      "name": "all preserves input order and accepts primitive and thenable values",
+      "source": "var resolve;var p=new Promise(function(r){resolve=r;});var completion=Promise.all([p,2,{then:function(r){r(3);r(9);}}]).then(function(v){return v.join(',')==='1,2,3';});resolve(1);"
+    },
+    {
+      "name": "all gets resolve once and closes the iterator on resolve failure",
+      "source": "var log='',marker={},iterable={};iterable[Symbol.iterator]=function(){return {next:function(){return {value:1,done:false};},return:function(){log+='c';return {};}};};class P extends Promise{}Object.defineProperty(P,'resolve',{get:function(){log+='g';return function(){log+='r';throw marker;};}});var completion=P.all(iterable).catch(function(e){return e===marker&&log==='grc';});"
+    },
+    {
+      "name": "allSettled preserves order and creates ordinary result descriptors",
+      "source": "var reason={};var completion=Promise.allSettled([Promise.resolve(2),Promise.reject(reason),3]).then(function(v){var d=Object.getOwnPropertyDescriptor(v[0],'value');return v.length===3&&v[0].status==='fulfilled'&&v[0].value===2&&v[1].status==='rejected'&&v[1].reason===reason&&!('value' in v[1])&&v[2].value===3&&d.enumerable&&d.writable&&d.configurable;});"
+    },
+    {
+      "name": "any rejects with ordered AggregateError reasons and handles empty input",
+      "source": "var reject;var p=new Promise(function(r,j){reject=j;});var a=Promise.any([p,Promise.reject('b')]).catch(function(e){return e instanceof AggregateError&&e.errors.join(',')==='a,b';});reject('a');var completion=Promise.all([a,Promise.any([]).catch(function(e){return e instanceof AggregateError&&e.errors.length===0;}),Promise.any([Promise.reject(2),4]).then(function(v){return v===4;})]).then(function(v){return v[0]&&v[1]&&v[2];});"
+    },
+    {
+      "name": "race honors queued settlement and empty race remains pending",
+      "source": "var touched=false;Promise.race([]).then(function(){touched=true;},function(){touched=true;});var completion=Promise.race([Promise.resolve(3),4]).then(function(v){return v===3&&!touched;});"
+    },
+    {
+      "name": "empty all and allSettled fulfill asynchronously",
+      "source": "var log='';var a=Promise.all([]).then(function(v){log+='a';return v.length===0;});var b=Promise.allSettled([]).then(function(v){log+='b';return v.length===0;});log+='s';var completion=Promise.all([a,b]).then(function(v){return log==='sab'&&v[0]&&v[1];});"
+    },
+    {
+      "name": "withResolvers returns an ordinary capability with first resolution wins",
+      "requires": ["Promise.withResolvers"],
+      "source": "class P extends Promise{}var c=P.withResolvers(),d=Object.getOwnPropertyDescriptor(c,'resolve');c.resolve(5);c.reject(6);var completion=c.promise.then(function(v){return v===5&&c.promise instanceof P&&Object.getPrototypeOf(c)===Object.prototype&&d.writable&&d.enumerable&&d.configurable;});"
+    },
+    {
+      "name": "try calls synchronously with arguments and adopts or rejects its result",
+      "requires": ["Promise.try"],
+      "source": "var log='',marker={};var p=Promise.try(function(a,b){'use strict';log+='c';return this===undefined?a+b:0;},2,4);log+='s';var completion=Promise.all([p.then(function(v){return v===6&&log==='cs';}),Promise.try(function(){throw marker;}).catch(function(e){return e===marker;}),Promise.try(0).catch(function(e){return e instanceof TypeError;})]).then(function(v){return v[0]&&v[1]&&v[2];});"
+    },
+    {
+      "name": "async body runs eagerly until its first await",
+      "source": "var log='';async function f(){log+='a';var v=await 7;log+='b';return v;}var p=f();log+='s';var completion=p.then(function(v){return v===7&&log==='asb';});"
+    },
+    {
+      "name": "async parameter initialization errors reject instead of escaping",
+      "source": "var marker={},sync=false;async function f(a=(function(){throw marker;})()){return 3;}var p;try{p=f();}catch(e){sync=true;}var completion=p.catch(function(e){return e===marker&&!sync;});"
+    },
+    {
+      "name": "await preserves lexical scopes arguments and the method receiver",
+      "source": "var o={x:4,async f(a){let n=3;var first=arguments[0];await 0;{let n=8;await 0;if(n!==8)return false;}return this===o&&this.x===4&&n===3&&first===a&&arguments[0]===a;}};var completion=o.f(7);"
+    },
+    {
+      "name": "async arrows retain lexical this arguments and new target",
+      "source": "function C(a){this.x=5;this.run=async()=>{await 0;return this.x===5&&arguments[0]===a&&new.target===C;};}var completion=new C(8).run();"
+    },
+    {
+      "name": "await rejection enters catch and finally can itself suspend",
+      "source": "var log='',marker={};var completion=(async function(){try{await Promise.reject(marker);}catch(e){log+=e===marker?'c':'x';return 4;}finally{log+='f';await 0;log+='g';}})().then(function(v){return v===4&&log==='cfg';});"
+    },
+    {
+      "name": "finally return and throw override completion across await",
+      "source": "var marker={};var completion=Promise.all([(async function(){try{return 1;}finally{await 0;return 2;}})().then(function(v){return v===2;}),(async function(){try{return 3;}finally{await 0;throw marker;}})().catch(function(e){return e===marker;})]).then(function(v){return v[0]&&v[1];});"
+    },
+    {
+      "name": "for-of closes its iterator on return after an await",
+      "source": "var log='',items={};items[Symbol.iterator]=function(){return {next:function(){log+='n';return {value:7,done:false};},return:function(){log+='r';return {};}};};var completion=(async function(){for(var v of items){await 0;return v;}})().then(function(v){return v===7&&log==='nr';});"
+    },
+    {
+      "name": "private async methods keep their home object and brands across await",
+      "source": "class A{get x(){return 3;}}class B extends A{#v=4;async #m(){await 0;return this.#v+super.x;}async read(){return await this.#m();}}var completion=new B().read().then(function(v){return v===7;});"
+    },
+    {
+      "name": "await in a computed class name suspends the transparent helper",
+      "source": "var completion=(async function(){var log='';class C{[await Promise.resolve('x')]=(log+='f',3);static{log+='s';}}var c=new C();return c.x===3&&log==='sf';})();"
+    },
+    {
+      "name": "direct eval retains surrounding lexical and private-name environments",
+      "source": "class C{#x=8;async read(){let n=3;await 0;return eval('this.#x+n');}}var completion=new C().read().then(function(v){return v===11;});"
+    },
+    {
+      "name": "dynamic AsyncFunction uses the global environment and supports await",
+      "source": "var n=7,AF=(async function(){}).constructor;var completion=(function(){var n=99;return AF('a','await 0; return n+a;')(3);})().then(function(v){return v===10&&AF.name==='AsyncFunction'&&AF.length===1;});"
+    },
+    {
+      "name": "async functions are not constructors and have no own prototype",
+      "source": "async function f(){return 1;}var caught=false;try{new f();}catch(e){caught=e instanceof TypeError;}var proto=Object.getPrototypeOf(f);var completion=Promise.resolve(caught&&!Object.prototype.hasOwnProperty.call(f,'prototype')&&Object.prototype.toString.call(f)==='[object AsyncFunction]'&&Object.getPrototypeOf(proto)===Function.prototype&&proto.constructor===f.constructor);"
+    },
+    {
+      "name": "async function completion creates a fresh promise even when returning one",
+      "source": "var p=Promise.resolve(7);async function f(){return p;}var q=f();var completion=q.then(function(v){return v===7&&p!==q;});"
+    },
+    {
+      "name": "AggregateError message cause and iterator evaluation order",
+      "source": "var log='',items={};items[Symbol.iterator]=function(){log+='i';var n=0;return {next:function(){log+='n';return {done:n++===1,value:7};}};};var e=AggregateError(items,{toString:function(){log+='m';return 'oops';}},{get cause(){log+='c';return 9;}});var d=Object.getOwnPropertyDescriptor(e,'errors');var completion=Promise.resolve(log==='mcinn'&&e instanceof Error&&e instanceof AggregateError&&e.message==='oops'&&e.cause===9&&e.errors[0]===7&&d.writable&&!d.enumerable&&d.configurable&&Object.getPrototypeOf(AggregateError)===Error);"
+    },
+    {
+      "name": "AggregateError iterator failures propagate without iterator close",
+      "source": "var marker={},closed=false,items={};items[Symbol.iterator]=function(){return {next:function(){throw marker;},return:function(){closed=true;return {};}};};var caught=false;try{new AggregateError(items);}catch(e){caught=e===marker;}var completion=Promise.resolve(caught&&!closed);"
+    },
+    {
+      "name": "AggregateError subclass and primitive new-target prototype fallback",
+      "source": "class E extends AggregateError{}var e=new E('ab');function T(){}T.prototype=0;var f=Reflect.construct(AggregateError,[[1]],T);var completion=Promise.resolve(e instanceof E&&e.errors.join('')==='ab'&&Object.getPrototypeOf(f)===AggregateError.prototype&&f.errors[0]===1&&!Object.prototype.hasOwnProperty.call(f,'message')&&!Object.prototype.hasOwnProperty.call(f,'cause'));"
+    },
+    {
+      "name": "generic finally observes species before passing noncallable handlers unchanged",
+      "source": "var log='',handler={},receiver={get constructor(){log+='c';return {[Symbol.species]:Promise};},then:function(a,b){log+='t';return this===receiver&&a===handler&&b===handler;}};var completion=Promise.resolve(Promise.prototype.finally.call(receiver,handler)&&log==='ct');"
+    },
+    {
+      "name": "finally reaction handlers and cleanup thunks have intrinsic names and arities",
+      "source": "var handlers;var receiver={then:function(a,b){handlers=[a,b];}};Promise.prototype.finally.call(receiver,function(){return 3;});var ok=handlers[0].name===''&&handlers[0].length===1&&handlers[1].name===''&&handlers[1].length===1;var completion=handlers[0](7).then(function(v){return v===7&&ok;});"
+    },
+    {
+      "name": "allSettled shares its per-element already-called record across both callbacks",
+      "source": "class P extends Promise{}P.resolve=function(v){return {then:function(resolve,reject){resolve(v);reject('wrong');resolve('wrong');}};};var completion=P.allSettled([1,2]).then(function(v){return v.length===2&&v[0].status==='fulfilled'&&v[0].value===1&&v[1].value===2;});"
+    },
+    {
+      "name": "any empty rejection uses intrinsic AggregateError after global replacement",
+      "source": "var Original=AggregateError;AggregateError=function(){throw 'mutable global called';};var completion=Promise.any([]).catch(function(e){return Object.getPrototypeOf(e)===Original.prototype&&e.errors.length===0;});"
+    },
+    {
+      "name": "Error prototype objects lack ErrorData while constructed instances have it",
+      "source": "var ok=true;for(var C of [Error,TypeError,ReferenceError,SyntaxError,RangeError,URIError,EvalError,AggregateError]){ok=ok&&Object.prototype.toString.call(C.prototype)==='[object Object]'&&Object.prototype.toString.call(C===AggregateError?new C([]):new C())==='[object Error]';}var completion=Promise.resolve(ok);"
+    },
+    {
+      "name": "await observes a promise constructor getter and catches its abrupt result",
+      "source": "var p=Promise.resolve(1),marker={},gets=0;Object.defineProperty(p,'constructor',{get:function(){gets++;throw marker;}});var completion=(async function(){try{await p;return false;}catch(e){return e===marker&&gets===1;}})();"
+    },
+    {
+      "name": "replacing global Promise does not replace the async intrinsic result constructor",
+      "source": "var Original=Promise;Promise=function(){throw 'mutable global called';};var p=(async function(){await 3;return 7;})();var completion=p.then(function(v){return v===7&&Object.getPrototypeOf(p)===Original.prototype;});"
+    },
+    {
+      "name": "capability executor accepts undefined pair before the actual resolving functions",
+      "source": "var value;function C(executor){executor(undefined,undefined);executor(function(v){value=v;},function(){});}var p=Promise.resolve.call(C,7);var completion=Promise.resolve(p instanceof C&&value===7);"
+    }
+  ]
+}

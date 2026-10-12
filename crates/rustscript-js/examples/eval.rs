@@ -32,7 +32,7 @@ impl JsHost for Host {
         body: &[u16],
         url: &str,
     ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
-        self.compile_dynamic_function(parameters, body, url, false)
+        self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::Ordinary)
     }
     fn compile_generator_function(
         &mut self,
@@ -40,7 +40,15 @@ impl JsHost for Host {
         body: &[u16],
         url: &str,
     ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
-        self.compile_dynamic_function(parameters, body, url, true)
+        self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::Generator)
+    }
+    fn compile_async_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
+        self.compile_dynamic_function(parameters, body, url, DynamicFunctionKind::Async)
     }
     fn compile_eval(
         &mut self,
@@ -147,6 +155,11 @@ fn main() {
     let run = (|| {
         runtime.install(program)?;
         while runtime.run(&mut host)? != JsRunResult::Idle {}
+        if runtime.take_unhandled_rejections(0)?.0 != 0 {
+            return Err(rustscript_vm::js::JsError::Internal(
+                "differential fixture left an unhandled promise rejection".into(),
+            ));
+        }
         Ok::<_, rustscript_vm::js::JsError>(())
     })();
     if let Err(error) = run {
@@ -159,18 +172,24 @@ fn main() {
     println!("{}", normalized(&runtime.get_global("result")));
 }
 
+enum DynamicFunctionKind {
+    Ordinary,
+    Generator,
+    Async,
+}
+
 impl Host {
     fn compile_dynamic_function(
         &mut self,
         parameters: &[std::sync::Arc<[u16]>],
         body: &[u16],
         url: &str,
-        generator: bool,
+        kind: DynamicFunctionKind,
     ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
-        let compiler = if generator {
-            rustscript_js::compile_generator_function_profiled
-        } else {
-            rustscript_js::compile_function_profiled
+        let compiler = match kind {
+            DynamicFunctionKind::Ordinary => rustscript_js::compile_function_profiled,
+            DynamicFunctionKind::Generator => rustscript_js::compile_generator_function_profiled,
+            DynamicFunctionKind::Async => rustscript_js::compile_async_function_profiled,
         };
         let (result, profile) = compiler(
             url,
