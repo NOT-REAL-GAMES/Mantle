@@ -164,6 +164,7 @@ fn descriptors_read_live_argument_cells_and_virtual_utf16_units() {
     let mut vm = JsRuntime::new(JsLimits::default());
     let env = vm
         .allocate(HeapEntry::Environment {
+            private_names: None,
             parent: Some(vm.global_env),
             bindings: BTreeMap::from([(
                 "parameter".into(),

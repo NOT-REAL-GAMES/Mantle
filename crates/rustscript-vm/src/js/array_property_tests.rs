@@ -358,6 +358,7 @@ fn string_virtual_indices_and_mapped_argument_cells_keep_their_exotic_behavior()
     ));
     let environment = vm
         .allocate(HeapEntry::Environment {
+            private_names: None,
             parent: Some(vm.global_env),
             bindings: BTreeMap::from([(
                 "parameter".into(),

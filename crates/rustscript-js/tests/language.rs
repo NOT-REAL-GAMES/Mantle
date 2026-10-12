@@ -570,20 +570,11 @@ fn ordinary_classes_construct_inherit_and_capture_super_context() {
 }
 
 #[test]
-fn unsupported_class_elements_are_explicit() {
-    for source in ["class C{x=1;}", "class C{#x=1;}", "class C{static{}}"] {
-        let error = compile(
-            "fixture:future-class.js",
-            source,
-            SourceTrust::TrustedFixture,
-        )
-        .unwrap_err();
-        assert_eq!(
-            error.kind,
-            rustscript_js::DiagnosticKind::Unsupported,
-            "{source}: {error:?}"
-        );
-    }
+fn class_elements_initialize_through_the_existing_vm() {
+    number(
+        "class C{x=1;#x=2;static{this.n=3;}read(){return this.x+this.#x+C.n;}}var result=new C().read();",
+        6.0,
+    );
 }
 
 #[test]

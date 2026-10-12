@@ -1,6 +1,7 @@
 //! JavaScript frontend for Mantle's document-owned compatibility lane.
 //! No JavaScript execution engine is embedded by this crate.
 mod dynamic_function;
+mod eval_context;
 mod lower;
 pub use dynamic_function::{
     compile_function_measured, compile_function_profiled, compile_generator_function_measured,
@@ -13,9 +14,8 @@ use oxc_allocator::{Allocator, mantle_guard};
 use oxc_ast::{ast::Directive, builder::AstBuilder};
 use oxc_ast_visit::Visit;
 use oxc_parser::Parser;
-use oxc_semantic::SemanticBuilder;
 use oxc_span::{SourceType, Span};
-use rustscript_vm::js::{JsActiveClock, JsProgram};
+use rustscript_vm::js::{JsActiveClock, JsEvalContext, JsProgram};
 use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +226,47 @@ pub fn compile_eval_measured(
     )
 }
 
+/// Direct-eval grammar admission with the caller's real lexical capabilities.
+/// Context names are private identities resolved by the VM, never property keys.
+pub fn compile_eval_context_profiled(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+    context: &JsEvalContext,
+    limits: CompileLimits,
+) -> (Result<JsProgram, Diagnostic>, CompileProfile) {
+    let (result, _, profile) = compile_goal_context(
+        source_url,
+        source,
+        trust,
+        limits,
+        SourceType::script(),
+        context.strict,
+        true,
+        Some(context),
+    );
+    (result, profile.expect("profiling was requested"))
+}
+
+pub fn compile_eval_context_measured(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+    context: &JsEvalContext,
+) -> (Result<JsProgram, Diagnostic>, Duration) {
+    let (result, active, _) = compile_goal_context(
+        source_url,
+        source,
+        trust,
+        CompileLimits::default(),
+        SourceType::script(),
+        context.strict,
+        false,
+        Some(context),
+    );
+    (result, active)
+}
+
 pub fn compile(
     source_url: &str,
     source: &str,
@@ -329,6 +370,33 @@ fn compile_goal(
     Duration,
     Option<CompileProfile>,
 ) {
+    compile_goal_context(
+        source_url,
+        source,
+        trust,
+        limits,
+        source_type,
+        inherited_strict,
+        profiling,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compile_goal_context(
+    source_url: &str,
+    source: &str,
+    trust: SourceTrust,
+    limits: CompileLimits,
+    source_type: SourceType,
+    inherited_strict: bool,
+    profiling: bool,
+    eval_context: Option<&JsEvalContext>,
+) -> (
+    Result<JsProgram, Diagnostic>,
+    Duration,
+    Option<CompileProfile>,
+) {
     let goal = if source_type.is_module() {
         CompileGoal::Module
     } else {
@@ -365,6 +433,25 @@ fn compile_goal(
             failed_profile(CompilePhase::Source),
         );
     }
+    if let Some(context) = eval_context {
+        let bytes = context
+            .private_names
+            .iter()
+            .try_fold(0usize, |total, name| total.checked_add(name.len()));
+        if context.private_names.len() > limits.ast_nodes / 2
+            || bytes.is_none_or(|bytes| bytes > limits.source_bytes)
+        {
+            return (
+                Err(diagnostic(
+                    source_url,
+                    Span::default(),
+                    "eval private context limit exceeded",
+                )),
+                Duration::ZERO,
+                failed_profile(CompilePhase::Source),
+            );
+        }
+    }
     let _ = trust; // Trusted fixtures never bypass quotas.
     std::thread::scope(|scope| {
         let worker = match std::thread::Builder::new()
@@ -379,6 +466,7 @@ fn compile_goal(
                     limits,
                     source_type,
                     inherited_strict,
+                    eval_context,
                     profile.as_mut(),
                 );
                 let active = clock.elapsed();
@@ -442,6 +530,7 @@ fn compile_inner(
     limits: CompileLimits,
     source_type: SourceType,
     inherited_strict: bool,
+    eval_context: Option<&JsEvalContext>,
     mut profile: Option<&mut CompileProfile>,
 ) -> Result<JsProgram, Diagnostic> {
     let quota = mantle_guard::Scope::with_profile(
@@ -465,6 +554,7 @@ fn compile_inner(
                 limits,
                 source_type,
                 inherited_strict,
+                eval_context,
             },
             &mut phase,
             &mut profile,
@@ -497,10 +587,11 @@ fn compile_inner(
 }
 
 #[derive(Clone, Copy)]
-struct ParseContext {
+struct ParseContext<'a> {
     limits: CompileLimits,
     source_type: SourceType,
     inherited_strict: bool,
+    eval_context: Option<&'a JsEvalContext>,
 }
 
 // All entry points share syntax checking and AST/semantic admission. The caller
@@ -509,7 +600,7 @@ fn parse_checked<'a>(
     source_url: &str,
     source: &'a str,
     allocator: &'a Allocator,
-    context: ParseContext,
+    context: ParseContext<'_>,
     phase: &mut PhaseTracker,
     profile: &mut Option<&mut CompileProfile>,
     ast_nodes: &mut usize,
@@ -518,10 +609,17 @@ fn parse_checked<'a>(
         limits,
         source_type,
         inherited_strict,
+        eval_context,
     } = context;
     // default-features=false excludes Oxc's separate regex parser from
     // this build. The compatibility lane uses its own bounded parser.
-    let mut parsed = Parser::new(allocator, source, source_type).parse();
+    let parser_type = if eval_context.is_some_and(|context| context.allow_new_target) {
+        source_type.with_commonjs(true)
+    } else {
+        source_type
+    };
+    let mut parsed = Parser::new(allocator, source, parser_type).parse();
+    parsed.program.source_type = source_type;
     if parsed.fatal_error || !parsed.diagnostics.is_empty() {
         let error = parsed.diagnostics.first();
         let span = error
@@ -587,10 +685,12 @@ fn parse_checked<'a>(
     guard.visit_program(&parsed.program);
     *ast_nodes = guard.nodes;
     phase.next(profile, CompilePhase::Semantic);
-    let semantic = SemanticBuilder::new_compiler().build(&parsed.program);
-    if let Some(error) = semantic.diagnostics.first() {
-        let span = error.labels.first().map_or(Span::default(), |s| s.span());
-        let message: String = error.message.chars().take(1024).collect();
+    let semantic_error = if let Some(context) = eval_context {
+        eval_context::check(&mut parsed.program, context, allocator, limits, ast_nodes)
+    } else {
+        eval_context::ordinary_error(&parsed.program)
+    };
+    if let Some((span, message)) = semantic_error {
         let mut error = diagnostic(
             source_url,
             span,

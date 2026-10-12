@@ -1449,11 +1449,33 @@ impl JsHost for WebHost {
         url: &str,
         inherited_strict: bool,
     ) -> Result<rustscript_vm::js::JsProgram, JsException> {
+        self.compile_eval_context(
+            source,
+            url,
+            &rustscript_vm::js::JsEvalContext {
+                strict: inherited_strict,
+                ..Default::default()
+            },
+        )
+    }
+    fn compile_eval_context(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        context: &rustscript_vm::js::JsEvalContext,
+    ) -> Result<rustscript_vm::js::JsProgram, JsException> {
         let source = String::from_utf16(source).map_err(|_| {
             JsException::unsupported("dynamic source containing a lone surrogate is unsupported")
         })?;
-        let (compiled, active) =
-            rustscript_js::compile_eval_measured(url, &source, self.trust, inherited_strict);
+        let (compiled, profile) = rustscript_js::compile_eval_context_profiled(
+            url,
+            &source,
+            self.trust,
+            context,
+            rustscript_js::CompileLimits::default(),
+        );
+        let active = profile.worker_active_time;
+        let phase = profile.phases.last().map(|p| p.phase);
         self.external_active_time = self.external_active_time.saturating_add(active);
         self.work_units.set(
             self.work_units
@@ -1465,7 +1487,17 @@ impl JsHost for WebHost {
                 JsException::resource(e.to_string())
             }
             rustscript_js::DiagnosticKind::Unsupported => JsException::unsupported(e.to_string()),
-            rustscript_js::DiagnosticKind::Syntax => JsException::syntax_error(e.to_string()),
+            rustscript_js::DiagnosticKind::Syntax
+                if matches!(
+                    phase,
+                    Some(
+                        rustscript_js::CompilePhase::Parser | rustscript_js::CompilePhase::Semantic
+                    )
+                ) =>
+            {
+                JsException::syntax_error(e.to_string())
+            }
+            rustscript_js::DiagnosticKind::Syntax => JsException::unsupported(e.to_string()),
         })
     }
     fn call(
@@ -3014,6 +3046,14 @@ impl JsHost for MeasuredHost<'_, '_> {
         inherited_strict: bool,
     ) -> Result<rustscript_vm::js::JsProgram, JsException> {
         self.host.compile_eval(source, url, inherited_strict)
+    }
+    fn compile_eval_context(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        context: &rustscript_vm::js::JsEvalContext,
+    ) -> Result<rustscript_vm::js::JsProgram, JsException> {
+        self.host.compile_eval_context(source, url, context)
     }
 }
 

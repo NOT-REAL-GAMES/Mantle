@@ -230,6 +230,55 @@ pub enum JsInstruction {
         kind: JsClassMethodKind,
         is_static: bool,
     },
+    ValidateClassHeritage {
+        superclass: u16,
+    },
+    ClassWithPrototype {
+        dst: u16,
+        constructor: u32,
+        name: String,
+        superclass: u16,
+        prototype: u16,
+    },
+    EnterPrivateScope {
+        names: Vec<String>,
+    },
+    ClassField {
+        class: u16,
+        key: u16,
+        initializer: Option<u32>,
+        is_static: bool,
+        is_private: bool,
+    },
+    ClassPrivateMethod {
+        class: u16,
+        name: String,
+        function: u32,
+        kind: JsClassMethodKind,
+        is_static: bool,
+    },
+    ClassStaticBlock {
+        class: u16,
+        function: u32,
+    },
+    ClassInitialize {
+        class: u16,
+    },
+    PrivateGet {
+        dst: u16,
+        object: u16,
+        name: String,
+    },
+    PrivateSet {
+        object: u16,
+        name: String,
+        value: u16,
+    },
+    PrivateIn {
+        dst: u16,
+        object: u16,
+        name: String,
+    },
     SuperGet {
         dst: u16,
         base: u16,
@@ -636,6 +685,86 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     };
                     if !function.strict || function.arrow {
                         return Err(fail("class method must be a strict ordinary function"));
+                    }
+                }
+                JsInstruction::ValidateClassHeritage { superclass } => registers.push(*superclass),
+                JsInstruction::ClassWithPrototype {
+                    dst,
+                    constructor,
+                    superclass,
+                    prototype,
+                    ..
+                } => {
+                    registers.extend([*dst, *superclass, *prototype]);
+                    let Some(f) = program.functions.get(*constructor as usize) else {
+                        return Err(fail("class constructor outside function table"));
+                    };
+                    if !f.strict || f.arrow || f.generator {
+                        return Err(fail("invalid class constructor"));
+                    }
+                }
+                JsInstruction::EnterPrivateScope { names } => {
+                    if names.len() > 100_000 || names.iter().any(|name| name.len() > 4096) {
+                        return Err(fail("private-name scope exceeds limits"));
+                    }
+                    let unique: std::collections::BTreeSet<_> = names.iter().collect();
+                    if unique.len() != names.len() {
+                        return Err(fail("duplicate private name"));
+                    }
+                }
+                JsInstruction::ClassInitialize { class } => registers.push(*class),
+                JsInstruction::PrivateGet { dst, object, name }
+                | JsInstruction::PrivateIn { dst, object, name } => {
+                    registers.extend([*dst, *object]);
+                    if name.len() > 4096 {
+                        return Err(fail("private name exceeds limits"));
+                    }
+                }
+                JsInstruction::PrivateSet {
+                    object,
+                    value,
+                    name,
+                } => {
+                    registers.extend([*object, *value]);
+                    if name.len() > 4096 {
+                        return Err(fail("private name exceeds limits"));
+                    }
+                }
+                JsInstruction::ClassField {
+                    class,
+                    key,
+                    initializer,
+                    ..
+                } => {
+                    registers.extend([*class, *key]);
+                    if let Some(index) = initializer {
+                        let Some(f) = program.functions.get(*index as usize) else {
+                            return Err(fail("field initializer outside function table"));
+                        };
+                        if !f.strict || f.arrow || f.generator {
+                            return Err(fail("invalid field initializer"));
+                        }
+                    }
+                }
+                JsInstruction::ClassPrivateMethod {
+                    class, function, ..
+                }
+                | JsInstruction::ClassStaticBlock { class, function } => {
+                    if let JsInstruction::ClassPrivateMethod { name, .. } = instruction
+                        && name.len() > 4096
+                    {
+                        return Err(fail("private name exceeds limits"));
+                    }
+                    registers.push(*class);
+                    let Some(f) = program.functions.get(*function as usize) else {
+                        return Err(fail("class element outside function table"));
+                    };
+                    if !f.strict
+                        || f.arrow
+                        || (matches!(instruction, JsInstruction::ClassStaticBlock { .. })
+                            && f.generator)
+                    {
+                        return Err(fail("invalid class element function"));
                     }
                 }
                 JsInstruction::SuperReference { base, receiver } => {

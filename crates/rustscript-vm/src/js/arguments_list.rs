@@ -714,12 +714,10 @@ impl JsRuntime {
         };
         if direct {
             if let Some(JsValue::String(source)) = args.first() {
-                let caller = self.frames.last().expect("frame");
-                let inherited_strict = self.programs[caller.program as usize].functions
-                    [caller.function as usize]
-                    .strict;
+                let eval_context = self.eval_context()?;
+                let caller_context = self.frames.last().expect("frame").context;
                 self.charge(source.len() as u64)?;
-                let result = host.compile_eval(source, "<eval>", inherited_strict);
+                let result = host.compile_eval_context(source, "<eval>", &eval_context);
                 let program = self.finish_host(host, result)?;
                 let id = self.add_program(program)?;
                 let function = self.programs[id as usize].entry;
@@ -737,6 +735,7 @@ impl JsRuntime {
                     None,
                     FrameKind::Eval { variable },
                 )?;
+                self.frames.last_mut().expect("eval frame").context = caller_context;
             } else {
                 self.put(dst, args.first().cloned().unwrap_or(JsValue::Undefined))?;
             }

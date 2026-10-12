@@ -31,6 +31,8 @@ mod binary_data;
 mod builtin_metadata;
 #[path = "builtins_content.rs"]
 mod builtins_content;
+#[path = "class_elements.rs"]
+mod class_elements;
 #[path = "classes.rs"]
 mod classes;
 #[path = "date_coercion.rs"]
@@ -166,6 +168,16 @@ pub enum JsRunResult {
 
 /// Native values are opaque handles, never pointers. Hosts must expose every
 /// retained JS callback through `roots`, or pin it using `JsRuntime::retain`.
+/// Syntactic capabilities inherited by direct eval; no realm authority is added.
+#[derive(Clone, Debug, Default)]
+pub struct JsEvalContext {
+    pub strict: bool,
+    pub private_names: Vec<String>,
+    pub allow_super_property: bool,
+    pub allow_super_call: bool,
+    pub allow_new_target: bool,
+    pub in_class_initializer: bool,
+}
 pub trait JsHost {
     /// Work done since the last drain, excluding fixed dispatch cost. Hosts
     /// accumulate bytes processed/nodes visited even when an operation fails.
@@ -257,6 +269,24 @@ pub trait JsHost {
             ));
         }
         self.compile(source, url)
+    }
+    fn compile_eval_context(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        context: &JsEvalContext,
+    ) -> Result<JsProgram, JsException> {
+        if !context.private_names.is_empty()
+            || context.allow_super_property
+            || context.allow_super_call
+            || context.allow_new_target
+            || context.in_class_initializer
+        {
+            return Err(JsException::unsupported(
+                "host compiler does not support lexical eval context",
+            ));
+        }
+        self.compile_eval(source, url, context.strict)
     }
     /// Parameters and body require separate grammar admission before combined
     /// early-error validation. A generic Script compiler is not sufficient.
@@ -357,6 +387,7 @@ struct Object {
     properties: Vec<Property>,
     kind: ObjectKind,
     extensible: bool,
+    class_data: Option<Box<class_elements::ObjectData>>,
 }
 #[derive(Clone, Debug)]
 struct Binding {
@@ -386,15 +417,22 @@ impl Binding {
 #[derive(Clone, Debug)]
 enum HeapEntry {
     Object(Object),
+    PrivateName(String),
+    ClassElements(class_elements::Elements),
     Environment {
         parent: Option<u64>,
         bindings: BTreeMap<String, Binding>,
+        // Most environments have no private names; keep their optional slot
+        // pointer-sized rather than embedding a map header in every environment.
+        #[allow(clippy::box_collection)]
+        private_names: Option<Box<BTreeMap<String, u64>>>,
     },
     FunctionContext {
         this: Option<JsValue>,
         new_target: JsValue,
         function: Option<u64>,
         home_object: Option<u64>,
+        class_initializer: bool,
     },
 }
 #[derive(Clone, Debug)]
@@ -454,6 +492,7 @@ struct Frame {
     context: u64,
     class_derived: Option<bool>,
     super_return: Option<u64>,
+    pending_class_init: Option<(u64, u64)>,
     destination: Option<u16>,
     constructed: Option<JsValue>,
     handlers: Vec<Handler>,
@@ -568,6 +607,7 @@ pub struct JsRuntime {
     reflect_operations_intrinsic: u64,
     error_prototypes: BTreeMap<String, u64>,
     restricted_thrower: Option<u64>,
+    class_elements_intrinsic: u64,
     frames: Vec<Frame>,
     jobs: VecDeque<Invocation>,
     microtasks: VecDeque<Invocation>,
@@ -656,6 +696,7 @@ impl JsRuntime {
             reflect_operations_intrinsic: 0,
             error_prototypes: BTreeMap::new(),
             restricted_thrower: None,
+            class_elements_intrinsic: 0,
             frames: Vec::new(),
             jobs: VecDeque::new(),
             microtasks: VecDeque::new(),
@@ -1113,6 +1154,19 @@ impl JsRuntime {
                 }
                 continue;
             }
+            if self
+                .frames
+                .last()
+                .is_some_and(|frame| frame.pending_class_init.is_some())
+            {
+                self.charge(1)?;
+                let result = self.start_pending_class_initialization(host);
+                self.release_argument_scratch()?;
+                if let Err(fault) = result {
+                    self.handle_fault(fault)?;
+                }
+                continue;
+            }
             self.charge(1)?;
             self.stats.instructions += 1;
             let frame = self.frames.last_mut().expect("frame checked");
@@ -1207,6 +1261,7 @@ impl JsRuntime {
             properties,
             kind,
             extensible: true,
+            class_data: None,
         }))
         .map(JsValue::Object)
     }
@@ -1309,7 +1364,9 @@ impl JsRuntime {
     fn lexical_binding(&self, mut environment: u64, name: &str) -> Option<(u64, Binding)> {
         loop {
             match self.heap.get(&environment) {
-                Some(HeapEntry::Environment { parent, bindings }) => {
+                Some(HeapEntry::Environment {
+                    parent, bindings, ..
+                }) => {
                     if let Some(value) = bindings.get(name) {
                         return Some((environment, value.clone()));
                     }
@@ -1620,6 +1677,7 @@ impl JsRuntime {
             parent
         } else {
             self.allocate(HeapEntry::Environment {
+                private_names: None,
                 parent: Some(parent),
                 bindings: BTreeMap::new(),
             })?
@@ -1631,6 +1689,7 @@ impl JsRuntime {
         };
         if !strict && parameter_expressions {
             environment = self.allocate(HeapEntry::Environment {
+                private_names: None,
                 parent: Some(environment),
                 bindings: BTreeMap::new(),
             })?;
@@ -1640,8 +1699,9 @@ impl JsRuntime {
         {
             for name in &locals {
                 let mut current = parent;
-                while let Some(HeapEntry::Environment { parent, bindings }) =
-                    self.heap.get(&current)
+                while let Some(HeapEntry::Environment {
+                    parent, bindings, ..
+                }) = self.heap.get(&current)
                 {
                     if bindings
                         .get(name)
@@ -1768,13 +1828,15 @@ impl JsRuntime {
                 + std::mem::size_of::<Option<(String, JsLocation)>>()
                 + 6 * std::mem::size_of::<Option<u64>>()
                 + std::mem::size_of::<Option<Box<parameters::ParameterState>>>()
-                + std::mem::size_of::<Option<Vec<JsValue>>>(),
+                + std::mem::size_of::<Option<Vec<JsValue>>>()
+                + std::mem::size_of::<Option<(u64, u64)>>(),
         )?;
         let context = self.allocate(HeapEntry::FunctionContext {
             this: Some(this.clone()),
             new_target: JsValue::Undefined,
             function: None,
             home_object: None,
+            class_initializer: false,
         })?;
         let (incoming_arguments, parameters) = if non_simple {
             (None, Some(self.new_parameter_state(environment, args)?))
@@ -1795,6 +1857,7 @@ impl JsRuntime {
             context,
             class_derived: None,
             super_return: None,
+            pending_class_init: None,
             destination,
             constructed,
             handlers: Vec::new(),
@@ -2028,6 +2091,7 @@ impl JsRuntime {
                 }
                 let parent = self.frames.last().expect("frame").environment;
                 let environment = self.allocate(HeapEntry::Environment {
+                    private_names: None,
                     parent: Some(parent),
                     bindings: BTreeMap::new(),
                 })?;
@@ -2045,8 +2109,9 @@ impl JsRuntime {
                     )
                     .into());
                 }
-                let Some(HeapEntry::Environment { parent, bindings }) =
-                    self.heap.get(&frame.environment)
+                let Some(HeapEntry::Environment {
+                    parent, bindings, ..
+                }) = self.heap.get(&frame.environment)
                 else {
                     return Err(JsError::Internal("missing iteration environment".into()).into());
                 };
@@ -2066,6 +2131,7 @@ impl JsRuntime {
                     copied.insert(name, binding.clone());
                 }
                 let environment = self.allocate(HeapEntry::Environment {
+                    private_names: None,
                     parent,
                     bindings: copied,
                 })?;
@@ -2089,6 +2155,7 @@ impl JsRuntime {
                     .map(|name| (name, Binding::variable(JsValue::Undefined, false)))
                     .collect();
                 let env = self.allocate(HeapEntry::Environment {
+                    private_names: None,
                     parent: Some(parent),
                     bindings,
                 })?;
@@ -2124,6 +2191,63 @@ impl JsRuntime {
             } => {
                 let value =
                     self.create_class(constructor, &name, superclass.map(|r| self.reg(r)), host)?;
+                self.put(dst, value)?;
+            }
+            JsInstruction::ValidateClassHeritage { superclass } => {
+                self.validate_class_heritage(self.reg(superclass))?
+            }
+            JsInstruction::ClassWithPrototype {
+                dst,
+                constructor,
+                name,
+                superclass,
+                prototype,
+            } => {
+                let value = self.create_class_with_prototype(
+                    constructor,
+                    &name,
+                    self.reg(superclass),
+                    self.reg(prototype),
+                )?;
+                self.put(dst, value)?;
+            }
+            JsInstruction::EnterPrivateScope { names } => self.enter_private_scope(names)?,
+            JsInstruction::ClassField {
+                class,
+                key,
+                initializer,
+                is_static,
+                is_private,
+            } => self.class_field(
+                self.reg(class),
+                self.reg(key),
+                initializer,
+                is_static,
+                is_private,
+            )?,
+            JsInstruction::ClassPrivateMethod {
+                class,
+                name,
+                function,
+                kind,
+                is_static,
+            } => self.class_private_method(self.reg(class), &name, function, kind, is_static)?,
+            JsInstruction::ClassStaticBlock { class, function } => {
+                self.class_static_block(self.reg(class), function)?
+            }
+            JsInstruction::ClassInitialize { class } => {
+                self.class_initialize(self.reg(class), host)?
+            }
+            JsInstruction::PrivateGet { dst, object, name } => {
+                self.private_get(self.reg(object), &name, dst, host)?
+            }
+            JsInstruction::PrivateSet {
+                object,
+                name,
+                value,
+            } => self.private_set(self.reg(object), &name, self.reg(value), host)?,
+            JsInstruction::PrivateIn { dst, object, name } => {
+                let value = self.private_in(self.reg(object), &name)?;
                 self.put(dst, value)?;
             }
             JsInstruction::ClassMethod {
@@ -2196,6 +2320,7 @@ impl JsRuntime {
                 let parent = frame.environment;
                 let program = frame.program;
                 let environment = self.allocate(HeapEntry::Environment {
+                    private_names: None,
                     parent: Some(parent),
                     bindings: BTreeMap::new(),
                 })?;
@@ -2613,7 +2738,9 @@ impl JsRuntime {
         let mut environment = self.frames.last().expect("frame").environment;
         loop {
             self.charge(1 + name.len() as u64)?;
-            let Some(HeapEntry::Environment { parent, bindings }) = self.heap.get(&environment)
+            let Some(HeapEntry::Environment {
+                parent, bindings, ..
+            }) = self.heap.get(&environment)
             else {
                 return Err(JsError::Internal("missing binding environment".into()).into());
             };
@@ -2792,10 +2919,13 @@ impl JsRuntime {
             {
                 value = constructed;
             }
-            if let Some(context) = frame.super_return
-                && let Err(error) = self.bind_super_this(context, value.clone())
-            {
-                return self.handle_fault(error.into());
+            if let Some(context) = frame.super_return {
+                if let Err(error) = self.bind_super_this(context, value.clone()) {
+                    return self.handle_fault(error.into());
+                }
+                if let Err(error) = self.mark_instance_initialization(context, &value) {
+                    return self.handle_fault(error);
+                }
             }
             if let (Some(parent), Some(destination)) = (self.frames.last_mut(), frame.destination) {
                 parent.registers[usize::from(destination)] = value;
@@ -3971,6 +4101,7 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.array_like_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_copy_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_generic_intrinsic))?;
+        self.charge_bytes(std::mem::size_of_val(&self.class_elements_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_species_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.array_constructor))?;
         self.charge_bytes(std::mem::size_of_val(&self.buffer_prototype))?;
@@ -3992,6 +4123,7 @@ impl JsRuntime {
             }
         };
         self.global_env = self.allocate(HeapEntry::Environment {
+            private_names: None,
             parent: None,
             bindings: BTreeMap::new(),
         })?;
@@ -4599,6 +4731,7 @@ impl JsRuntime {
             "[[functionBind.length]]" | "[[functionBind.name]]" => {
                 return self.call_function_bind_metadata(name, args);
             }
+            "[[classElements]]" => return self.call_class_elements(args, destination, host),
             "Function.prototype.toString" => {
                 if !self.is_callable(&this) {
                     return Err(JsException::type_error("receiver is not callable").into());
@@ -5951,6 +6084,9 @@ impl JsRuntime {
                 .filter(|id| *id != 0),
         );
         pending.extend(self.restricted_thrower);
+        if self.class_elements_intrinsic != 0 {
+            pending.push(self.class_elements_intrinsic);
+        }
         if self.regexp_to_string_join != 0 {
             pending.push(self.regexp_to_string_join);
         }
@@ -6031,6 +6167,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.array_like_intrinsic)
             + std::mem::size_of_val(&self.array_copy_intrinsic)
             + std::mem::size_of_val(&self.array_generic_intrinsic)
+            + std::mem::size_of_val(&self.class_elements_intrinsic)
             + std::mem::size_of_val(&self.array_species_intrinsic)
             + std::mem::size_of_val(&self.array_constructor)
             + std::mem::size_of_val(&self.buffer_prototype)
@@ -6087,6 +6224,7 @@ impl JsRuntime {
                     new_target,
                     function,
                     home_object,
+                    ..
                 } => {
                     for value in this.iter().chain(std::iter::once(new_target)) {
                         if let JsValue::Object(id) = value {
@@ -6096,7 +6234,16 @@ impl JsRuntime {
                     pending.extend(function);
                     pending.extend(home_object);
                 }
-                HeapEntry::Environment { parent, bindings } => {
+                HeapEntry::PrivateName(_) => {}
+                HeapEntry::ClassElements(state) => state.trace(&mut pending),
+                HeapEntry::Environment {
+                    parent,
+                    bindings,
+                    private_names,
+                } => {
+                    if let Some(names) = private_names {
+                        pending.extend(names.values().copied());
+                    }
                     if let Some(parent) = parent {
                         pending.push(*parent)
                     }
@@ -6107,6 +6254,9 @@ impl JsRuntime {
                     }
                 }
                 HeapEntry::Object(object) => {
+                    if let Some(data) = &object.class_data {
+                        data.trace(&mut pending);
+                    }
                     if let Some(prototype) = object.prototype {
                         pending.push(prototype)
                     }
@@ -6256,13 +6406,18 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::DeclareAnnexB { name, .. }
                 | JsInstruction::SetAnnexB { name, .. }
                 | JsInstruction::DeclareName { name }
-                | JsInstruction::NamedClosure { name, .. } => name.capacity(),
-                JsInstruction::Class { name, .. } => name.capacity(),
+                | JsInstruction::NamedClosure { name, .. }
+                | JsInstruction::PrivateGet { name, .. }
+                | JsInstruction::PrivateSet { name, .. }
+                | JsInstruction::PrivateIn { name, .. }
+                | JsInstruction::ClassPrivateMethod { name, .. } => name.capacity(),
+                JsInstruction::Class { name, .. }
+                | JsInstruction::ClassWithPrototype { name, .. } => name.capacity(),
                 JsInstruction::ThrowTypeError { message }
                 | JsInstruction::ThrowReferenceError { message } => message.capacity(),
-                JsInstruction::EnterScope { names } | JsInstruction::CloneScope { names } => {
-                    names_bytes(names)
-                }
+                JsInstruction::EnterScope { names }
+                | JsInstruction::CloneScope { names }
+                | JsInstruction::EnterPrivateScope { names } => names_bytes(names),
                 JsInstruction::EnterLexicalScope { bindings } => lexicals_bytes(bindings),
                 JsInstruction::Array { items, .. } => {
                     items.capacity() * std::mem::size_of::<Option<u16>>()
@@ -6290,6 +6445,10 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::This { .. }
                 | JsInstruction::NewTarget { .. }
                 | JsInstruction::ClassMethod { .. }
+                | JsInstruction::ClassField { .. }
+                | JsInstruction::ClassStaticBlock { .. }
+                | JsInstruction::ClassInitialize { .. }
+                | JsInstruction::ValidateClassHeritage { .. }
                 | JsInstruction::SuperGet { .. }
                 | JsInstruction::SuperSet { .. }
                 | JsInstruction::SuperReference { .. }
@@ -6382,25 +6541,44 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
         + match entry {
             HeapEntry::FunctionContext {
                 this, new_target, ..
-            } => this.as_ref().map_or(0, value_bytes) + value_bytes(new_target),
-            HeapEntry::Environment { bindings, .. } => bindings
-                .iter()
-                .map(|(name, binding)| {
-                    name.len() + binding.value.as_ref().map_or(0, value_bytes) + 96
-                })
-                .sum(),
-            HeapEntry::Object(object) => {
-                object
-                    .properties
-                    .iter()
-                    .map(|p| {
-                        p.key.owned_bytes()
-                            + value_bytes(&p.value)
-                            + p.getter.as_ref().map_or(0, value_bytes)
-                            + p.setter.as_ref().map_or(0, value_bytes)
-                            + 96
+            } => {
+                std::mem::size_of::<bool>()
+                    + this.as_ref().map_or(0, value_bytes)
+                    + value_bytes(new_target)
+            }
+            HeapEntry::PrivateName(name) => name.capacity(),
+            HeapEntry::ClassElements(state) => state.bytes(),
+            HeapEntry::Environment {
+                bindings,
+                private_names,
+                ..
+            } => {
+                std::mem::size_of_val(private_names)
+                    + private_names.as_ref().map_or(0, |names| {
+                        std::mem::size_of_val(names.as_ref())
+                            + names.keys().map(|name| name.capacity() + 96).sum::<usize>()
                     })
-                    .sum::<usize>()
+                    + bindings
+                        .iter()
+                        .map(|(name, binding)| {
+                            name.len() + binding.value.as_ref().map_or(0, value_bytes) + 96
+                        })
+                        .sum::<usize>()
+            }
+            HeapEntry::Object(object) => {
+                std::mem::size_of_val(&object.class_data)
+                    + object.class_data.as_ref().map_or(0, |data| data.bytes())
+                    + object
+                        .properties
+                        .iter()
+                        .map(|p| {
+                            p.key.owned_bytes()
+                                + value_bytes(&p.value)
+                                + p.getter.as_ref().map_or(0, value_bytes)
+                                + p.setter.as_ref().map_or(0, value_bytes)
+                                + 96
+                        })
+                        .sum::<usize>()
                     + match &object.kind {
                         ObjectKind::RegExp(regex) => regex.source.len() * 16 + 4096,
                         ObjectKind::ArrayBuffer(buffer) => {

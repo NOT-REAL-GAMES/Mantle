@@ -8,6 +8,8 @@ use rustscript_vm::js::{
 
 #[path = "bindings.rs"]
 mod bindings;
+#[path = "class_elements.rs"]
+mod class_elements;
 #[path = "declarations.rs"]
 mod declarations;
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,6 +54,10 @@ enum Arguments {
 #[derive(Clone)]
 enum Place {
     Name(String),
+    Private {
+        object: u16,
+        name: String,
+    },
     Property {
         object: u16,
         key: u16,
@@ -1294,7 +1300,7 @@ impl Compiler<'_> {
         span: Span,
     ) -> R<()> {
         let (base, key, prepared) = match place {
-            Place::Name(_) => return Ok(()),
+            Place::Name(_) | Place::Private { .. } => return Ok(()),
             Place::Property {
                 object,
                 key,
@@ -1335,6 +1341,11 @@ impl Compiler<'_> {
                     dst,
                     name: name.clone(),
                 },
+                Place::Private { object, name } => I::PrivateGet {
+                    dst,
+                    object: *object,
+                    name: name.clone(),
+                },
                 Place::Property { object, key, .. } => I::GetProperty {
                     dst,
                     object: *object,
@@ -1368,6 +1379,11 @@ impl Compiler<'_> {
             f,
             match place {
                 Place::Name(name) => I::SetName { name, src: value },
+                Place::Private { object, name } => I::PrivateSet {
+                    object,
+                    name,
+                    value,
+                },
                 Place::Property { object, key, .. } => I::SetProperty { object, key, value },
                 Place::Super {
                     base,
@@ -1392,6 +1408,7 @@ impl Compiler<'_> {
     ) -> R<Place> {
         match target {
             AssignmentTarget::AssignmentTargetIdentifier(v) => Ok(Place::Name(v.name.to_string())),
+            AssignmentTarget::PrivateFieldExpression(v) => self.private_place(f, v),
             AssignmentTarget::StaticMemberExpression(v) => {
                 let (place, _) = self.member_place(f, &v.object, false, |c, f| {
                     c.text(f, v.property.name.as_str(), v.span)
@@ -1415,6 +1432,7 @@ impl Compiler<'_> {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(v) => {
                 Ok(Place::Name(v.name.to_string()))
             }
+            SimpleAssignmentTarget::PrivateFieldExpression(v) => self.private_place(f, v),
             SimpleAssignmentTarget::StaticMemberExpression(v) => {
                 let (place, _) = self.member_place(f, &v.object, false, |c, f| {
                     c.text(f, v.property.name.as_str(), v.span)
@@ -1579,153 +1597,6 @@ impl Compiler<'_> {
             },
             expression.span(),
         )?;
-        Ok(dst)
-    }
-    fn class_expression(
-        &mut self,
-        f: &mut FunctionBuilder,
-        class: &Class<'_>,
-        inferred: Option<&str>,
-    ) -> R<u16> {
-        if !class.decorators.is_empty() {
-            return Err(self.err(class.span, "class decorators are not supported yet"));
-        }
-        for element in &class.body.body {
-            match element {
-                ClassElement::MethodDefinition(method)
-                    if method.decorators.is_empty()
-                        && !matches!(method.key, PropertyKey::PrivateIdentifier(_)) => {}
-                ClassElement::MethodDefinition(_) => {
-                    return Err(self.err(
-                        element.span(),
-                        "private or decorated class methods are not supported yet",
-                    ));
-                }
-                ClassElement::PropertyDefinition(_) => {
-                    return Err(self.err(element.span(), "class fields are not supported yet"));
-                }
-                ClassElement::StaticBlock(_) => {
-                    return Err(
-                        self.err(element.span(), "class static blocks are not supported yet")
-                    );
-                }
-                _ => return Err(self.err(element.span(), "unsupported class element")),
-            }
-        }
-        let inner_name = class.id.as_ref().map(|id| id.name.to_string());
-        let entered = self.enter_lexicals(
-            f,
-            inner_name
-                .iter()
-                .map(|name| JsLexicalBinding {
-                    name: name.clone(),
-                    mutable: false,
-                })
-                .collect(),
-            class.span,
-        )?;
-        let superclass = class
-            .heritage
-            .as_ref()
-            .map(|h| self.class_strict_expression(f, &h.expression))
-            .transpose()?;
-        let constructor = class.body.body.iter().find_map(|element| match element {
-            ClassElement::MethodDefinition(method)
-                if method.kind == MethodDefinitionKind::Constructor =>
-            {
-                Some(method)
-            }
-            _ => None,
-        });
-        let constructor = if let Some(constructor) = constructor {
-            let strict = f.function.strict;
-            f.function.strict = true;
-            let result = self.function(f, &constructor.value);
-            f.function.strict = strict;
-            result?
-        } else {
-            if self.functions.len() >= self.limits.functions {
-                return Err(self.err(class.span, "JavaScript function limit exceeded"));
-            }
-            let index = self.functions.len() as u32;
-            self.functions
-                .push(Self::empty(String::new(), vec![], true));
-            let mut builder = FunctionBuilder {
-                function: Self::empty(String::new(), vec![], true),
-                controls: vec![],
-                scopes: 0,
-                handlers: 0,
-                completion: None,
-                annex_blocked: BTreeMap::new(),
-                annex_names: BTreeMap::new(),
-                annex_declarations: BTreeMap::new(),
-            };
-            let value = self.reg(&mut builder, class.span)?;
-            if superclass.is_some() {
-                self.emit(&mut builder, I::ForwardSuper { dst: value }, class.span)?;
-            } else {
-                self.emit(
-                    &mut builder,
-                    I::Constant {
-                        dst: value,
-                        value: C::Undefined,
-                    },
-                    class.span,
-                )?;
-            }
-            self.emit(&mut builder, I::Return { value }, class.span)?;
-            self.functions[index as usize] = builder.function;
-            index
-        };
-        let dst = self.reg(f, class.span)?;
-        self.emit(
-            f,
-            I::Class {
-                dst,
-                constructor,
-                name: inner_name
-                    .clone()
-                    .or_else(|| inferred.map(str::to_owned))
-                    .unwrap_or_default(),
-                superclass,
-            },
-            class.span,
-        )?;
-        for element in &class.body.body {
-            let ClassElement::MethodDefinition(method) = element else {
-                unreachable!()
-            };
-            if method.kind == MethodDefinitionKind::Constructor {
-                continue;
-            }
-            let key = self.class_key(f, &method.key, method.computed)?;
-            let strict = f.function.strict;
-            f.function.strict = true;
-            let result = self.function(f, &method.value);
-            f.function.strict = strict;
-            let function = result?;
-            let kind = match method.kind {
-                MethodDefinitionKind::Method => JsClassMethodKind::Method,
-                MethodDefinitionKind::Get => JsClassMethodKind::Getter,
-                MethodDefinitionKind::Set => JsClassMethodKind::Setter,
-                MethodDefinitionKind::Constructor => unreachable!(),
-            };
-            self.emit(
-                f,
-                I::ClassMethod {
-                    class: dst,
-                    key,
-                    function,
-                    kind,
-                    is_static: method.r#static,
-                },
-                method.span,
-            )?;
-        }
-        if let Some(name) = inner_name {
-            self.emit(f, I::InitializeName { name, src: dst }, class.span)?;
-        }
-        self.leave_lexicals(f, entered, class.span)?;
         Ok(dst)
     }
     fn arguments(
@@ -2108,7 +1979,14 @@ impl Compiler<'_> {
                         ));
                     }
                     let key = self.key(f, &p.key)?;
-                    let value = self.expr(f, &p.value)?;
+                    let value = if let Expression::ClassExpression(class) =
+                        p.value.get_inner_expression()
+                        && class.id.is_none()
+                    {
+                        self.class_expression_key(f, class, Some(key))?
+                    } else {
+                        self.expr(f, &p.value)?
+                    };
                     if p.method || p.kind != PropertyKind::Init {
                         // Concise methods and accessors retain their defining
                         // object for super, including parameter initializers.
@@ -2125,7 +2003,9 @@ impl Compiler<'_> {
                     let anonymous = match p.value.get_inner_expression() {
                         Expression::FunctionExpression(function) => function.id.is_none(),
                         Expression::ArrowFunctionExpression(_) => true,
-                        Expression::ClassExpression(class) => class.id.is_none(),
+                        // Anonymous classes were named before static initialization.
+                        // Repeating SetFunctionName here could overwrite a static name.
+                        Expression::ClassExpression(_) => false,
                         _ => false,
                     };
                     if p.method || p.kind != PropertyKind::Init || anonymous {
@@ -2206,6 +2086,24 @@ impl Compiler<'_> {
                 } else {
                     self.emit(f, I::Closure { dst, function }, span)?;
                 }
+                Ok(dst)
+            }
+            Expression::PrivateFieldExpression(v) => {
+                let mut place = self.private_place(f, v)?;
+                self.load(f, &mut place, span)
+            }
+            Expression::PrivateInExpression(v) => {
+                let object = self.expr(f, &v.right)?;
+                let dst = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::PrivateIn {
+                        dst,
+                        object,
+                        name: v.left.name.to_string(),
+                    },
+                    span,
+                )?;
                 Ok(dst)
             }
             Expression::StaticMemberExpression(v) => {
@@ -2521,6 +2419,15 @@ impl Compiler<'_> {
     fn callee(&mut self, f: &mut FunctionBuilder, e: &Expression<'_>) -> R<(u16, u16)> {
         let span = e.span();
         match e.get_inner_expression() {
+            Expression::PrivateFieldExpression(v) => {
+                let mut place = self.private_place(f, v)?;
+                let Place::Private { object, .. } = &place else {
+                    unreachable!()
+                };
+                let receiver = *object;
+                let callee = self.load(f, &mut place, span)?;
+                Ok((callee, receiver))
+            }
             Expression::StaticMemberExpression(v) => {
                 let (mut place, receiver) = self.member_place(f, &v.object, false, |c, f| {
                     c.text(f, v.property.name.as_str(), span)

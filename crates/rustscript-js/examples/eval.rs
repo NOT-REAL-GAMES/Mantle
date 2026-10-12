@@ -1,5 +1,5 @@
 //! Differential-test driver: bounded JavaScript source in, normalized result out.
-use rustscript_js::{DiagnosticKind, SourceTrust, compile, compile_eval_measured};
+use rustscript_js::{DiagnosticKind, SourceTrust, compile, compile_eval_context_profiled};
 use rustscript_vm::js::{
     JsException, JsHost, JsLimits, JsProgram, JsRunResult, JsRuntime, JsValue,
 };
@@ -48,17 +48,47 @@ impl JsHost for Host {
         url: &str,
         inherited_strict: bool,
     ) -> Result<JsProgram, JsException> {
+        self.compile_eval_context(
+            source,
+            url,
+            &rustscript_vm::js::JsEvalContext {
+                strict: inherited_strict,
+                ..Default::default()
+            },
+        )
+    }
+    fn compile_eval_context(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        context: &rustscript_vm::js::JsEvalContext,
+    ) -> Result<JsProgram, JsException> {
         let text = String::from_utf16(source)
             .map_err(|_| JsException::syntax_error("source contains a lone surrogate"))?;
-        let (program, active) =
-            compile_eval_measured(url, &text, SourceTrust::TrustedFixture, inherited_strict);
-        self.compiler_time += active;
-        program.map_err(|e| {
-            if matches!(e.kind, DiagnosticKind::Resource | DiagnosticKind::Internal) {
+        let (program, profile) = compile_eval_context_profiled(
+            url,
+            &text,
+            SourceTrust::TrustedFixture,
+            context,
+            rustscript_js::CompileLimits::default(),
+        );
+        self.compiler_time += profile.worker_active_time;
+        let phase = profile.phases.last().map(|p| p.phase);
+        program.map_err(|e| match e.kind {
+            DiagnosticKind::Resource | DiagnosticKind::Internal => {
                 JsException::resource(e.to_string())
-            } else {
+            }
+            DiagnosticKind::Syntax
+                if matches!(
+                    phase,
+                    Some(
+                        rustscript_js::CompilePhase::Parser | rustscript_js::CompilePhase::Semantic
+                    )
+                ) =>
+            {
                 JsException::syntax_error(e.to_string())
             }
+            _ => JsException::unsupported(e.to_string()),
         })
     }
 }

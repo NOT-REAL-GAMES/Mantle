@@ -98,7 +98,9 @@ impl JsRuntime {
     ) -> Result<JsValue, Fault> {
         let base = loop {
             self.name_reference_environment_charge(environment, &name)?;
-            let Some(HeapEntry::Environment { bindings, parent }) = self.heap.get(&environment)
+            let Some(HeapEntry::Environment {
+                bindings, parent, ..
+            }) = self.heap.get(&environment)
             else {
                 return Err(invalid().into());
             };

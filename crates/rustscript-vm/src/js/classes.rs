@@ -76,6 +76,66 @@ impl JsRuntime {
                 );
             }
         };
+        self.create_class_parts(
+            constructor,
+            name,
+            derived,
+            constructor_parent,
+            instance_parent,
+        )
+    }
+    pub(super) fn validate_class_heritage(&mut self, superclass: JsValue) -> Result<(), Fault> {
+        if matches!(superclass, JsValue::Null) {
+            Ok(())
+        } else {
+            self.require_class_constructor(superclass)
+        }
+    }
+    pub(super) fn create_class_with_prototype(
+        &mut self,
+        constructor: u32,
+        name: &str,
+        superclass: JsValue,
+        prototype: JsValue,
+    ) -> ResultValue {
+        self.validate_class_heritage(superclass.clone())?;
+        let constructor_parent = match superclass {
+            JsValue::Object(id) => Some(id),
+            JsValue::Null => Some(self.function_prototype),
+            _ => {
+                return Err(
+                    JsException::unsupported("native class heritage is unavailable").into(),
+                );
+            }
+        };
+        let instance_parent = match prototype {
+            JsValue::Object(id) => {
+                self.get_object(id)?;
+                Some(id)
+            }
+            JsValue::Null => None,
+            JsValue::HostObject(_) | JsValue::HostFunction(_) => {
+                return Err(
+                    JsException::unsupported("native prototype chains are unavailable").into(),
+                );
+            }
+            _ => {
+                return Err(JsException::type_error(
+                    "superclass prototype is not an object or null",
+                )
+                .into());
+            }
+        };
+        self.create_class_parts(constructor, name, true, constructor_parent, instance_parent)
+    }
+    fn create_class_parts(
+        &mut self,
+        constructor: u32,
+        name: &str,
+        derived: bool,
+        constructor_parent: Option<u64>,
+        instance_parent: Option<u64>,
+    ) -> ResultValue {
         let frame = self.frames.last().expect("frame");
         let (program, environment) = (frame.program, frame.environment);
         let value = self.closure(program, constructor, environment)?;
@@ -358,11 +418,17 @@ impl JsRuntime {
             frame.context = context;
         } else {
             let context = frame.context;
+            let initializer = self
+                .get_object(id)?
+                .class_data
+                .as_ref()
+                .is_some_and(|data| data.is_initializer());
             let Some(HeapEntry::FunctionContext {
                 this,
                 new_target: target,
                 function,
                 home_object: home,
+                class_initializer,
             }) = self.heap.get_mut(&context)
             else {
                 unreachable!()
@@ -373,6 +439,7 @@ impl JsRuntime {
             *target = new_target.unwrap_or(JsValue::Undefined);
             *function = Some(id);
             *home = home_object;
+            *class_initializer = initializer;
         }
         if !self.programs[program as usize].functions[function as usize].strict
             && self.programs[program as usize].functions[function as usize]
@@ -381,6 +448,12 @@ impl JsRuntime {
             && let Some(arguments) = self.frames.last().and_then(|frame| frame.arguments)
         {
             self.hidden(arguments, "callee", JsValue::Object(id))?;
+        }
+        if construct && class_derived == Some(false) {
+            let frame = self.frames.last().expect("constructor frame");
+            let context = frame.context;
+            let receiver = self.current_this()?;
+            self.mark_instance_initialization(context, &receiver)?;
         }
         Ok(InvocationResult::Frame)
     }
@@ -536,6 +609,7 @@ impl JsRuntime {
             }
             InvocationResult::Value(value) => {
                 self.bind_super_this(context, value.clone())?;
+                self.mark_instance_initialization(context, &value)?;
                 self.put(destination, value)?;
             }
         }

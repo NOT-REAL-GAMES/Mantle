@@ -386,6 +386,7 @@ fn mapped_arguments_readonly_definition_captures_live_binding_then_unmaps() {
     // writable environment cell instead of pretending strict arguments are mapped.
     let environment = vm
         .allocate(HeapEntry::Environment {
+            private_names: None,
             parent: Some(vm.global_env),
             bindings: BTreeMap::from([(
                 "testMappedDescriptor".into(),

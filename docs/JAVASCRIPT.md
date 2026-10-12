@@ -193,19 +193,44 @@ and built-ins inherit the standard restricted accessors.
 Ordinary class declarations and expressions support constructors, prototype and
 static methods/accessors, computed names, inheritance, lexical `super`, and
 `new.target`. Derived constructors keep their initialization state in traced VM
-contexts, including arrows retained across yields and garbage collection. Fields,
-private members and static blocks remain explicit unsupported cases. Function,
+contexts, including arrows retained across yields and garbage collection. Public
+and private instance/static fields, private methods/accessors, private-in checks
+and static blocks use the same VM. All computed element names are collected
+before static initialization; private methods are installed before fields. Base
+instance fields initialize before parameter defaults, and derived fields initialize
+after successful `super()` binding before the expression resumes. Public fields
+create own data properties; private slots are separate from ordinary properties,
+prototype inheritance and extensibility. A failed initializer preserves earlier
+side effects and stops later fields.
+
+Private names receive fresh identities on each class evaluation and are retained
+by closures, generators and direct eval. Field and static initialization uses
+ordinary bounded VM continuations, preserving resource termination and cancellation.
+Direct eval receives the caller's actual private-name, `super`, `new.target` and
+initializer grammar context through the trusted compiler callback; original
+source bytes and positions are retained. Indirect eval and Function constructors
+do not inherit that context. Native host values without a private-storage or
+own-property-definition contract remain explicit unsupported boundaries. Function,
 Array, ArrayBuffer, DataView, Number typed arrays, Object, primitive wrappers,
 Date, RegExp and native Error constructor subclassing is supported. Symbol and
 abstract TypedArray are valid superclasses, although their construction throws.
 Remaining intrinsic and native-function subclassing is unsupported.
-Accessor-based superclass prototypes are explicitly rejected
-until class creation can suspend for that getter. Synchronous method parameters
+Superclass prototype accessors execute through yielding property reads before
+computed element names. Synchronous method parameters
 share default, rest and destructuring initialization with ordinary functions.
 Class name inference covers
 declarations and variable initializers; assignment/property inference is incomplete.
 Computed object/class method names retain Symbol descriptions, including accessor
-prefixes, without converting the Symbol key into a string property.
+prefixes, without converting the Symbol key into a string property. Anonymous
+field initializers receive their field's String, Symbol or private name before
+initializing any nested anonymous class's static fields.
+
+Two class-order controls use the pinned specification instead of Node18/24:
+a computed static `prototype` field runs its initializer before property creation
+throws, and superclass prototype access precedes computed element names. Both
+references reject or reorder too early in these cases. Node18 also disagrees on
+the inferred name of a Symbol-keyed field function; Node24 agrees there. These
+reference differences are explicit and do not weaken Mantle's expected result.
 
 Synchronous functions, arrows and methods support default/rest parameters and
 nested array/object binding patterns. Declarations, catch clauses, loop heads and
@@ -775,8 +800,7 @@ Finally handlers preserve pending normal, return, throw and labeled loop-exit
 completions. Cleanup can replace a pending completion through its own abrupt exit;
 fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
-The supported language is incomplete: class fields/private members/static blocks,
-async functions, async generators, for-await-of,
+The supported language is incomplete: async functions, async generators, for-await-of,
 colon-form object-literal `__proto__` initializers, optional chaining,
 and explicit resource-management declarations (`using`/`await using`)
 are explicit compilation errors. Anonymous function name inference and restricted

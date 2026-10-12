@@ -3,6 +3,119 @@
 Date: 2026-10-12. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Broad compatibility milestone: class elements and private names
+
+Public/private instance and static fields, private methods/accessors, private-in
+checks and static blocks now execute in the existing stackless VM. Computed names
+precede static work; private methods precede fields; base fields precede parameter
+initialization and derived fields follow successful `super()` binding. Public
+fields create own data properties. Private identities are fresh per class
+execution and remain distinct from properties, prototypes and extensibility.
+Initializer failures preserve earlier side effects and stop later fields.
+
+Class records, private values, pending receivers and lexical identities participate
+in existing GC, resource accounting, yields and cancellation. Optional boxed
+private metadata keeps ordinary object/environment additions pointer-sized.
+Anonymous field function/class naming occurs before nested static initialization.
+Superclass prototype getters can yield before computed names. Direct eval uses
+the caller's private names, `super`, `new.target` and initializer context through
+the bounded frontend, preserving authored source locations; indirect eval and
+Function constructors do not acquire that context. Native host values without a
+private-storage/own-property contract remain explicitly unsupported. This does
+not establish complete class or ES2025 conformance.
+
+The full macOS native Release suite completes **80,410/80,410** with **55,062 pass /
+6,425 fail / 18,734 unsupported / 92 harness / 97 resource**, and zero timeout,
+internal, verification or protocol outcomes. All **49,578 prior passes remain**;
+**5,484 additional variants pass** (5,472 formerly unsupported, 12 failing).
+The raw pass share is **68.48%**, not a conformance or project-completion measure.
+Original sources, metadata, ordered IDs, package pins and limits were compared
+against committed `f6ace3e`. The unchanged Release CLI selection covers **9,261
+sources / 18,108 variants** and records **12,982 pass / 154 fail / 4,932 unsupported /
+8 harness / 32 resource**, retaining all 7,498 selected prior passes with zero
+parent wall timeouts. CLI UTC/external wall deadlines and native cooperative
+active-work deadlines remain distinct. No upstream tests or verdicts were changed.
+
+All 5,484 gains have positive metadata. A source audit distinguishes **4,273 direct
+value-assertion variants, 804 mixed value/error, 213 error-only, 26 property-helper
+and 168 grammar/evaluation-only variants**. No new absent-API incidental pass was
+identified; historical qualifications remain. Six static `prototype` variants
+only establish eventual TypeError, so separate local tests verify initializer
+ordering before that error. The 1,952 generated private-method destructuring
+variants include an outer call-count assertion.
+
+Newly reachable nonpasses remain explicit: **20 missing Proxy failures, 16 missing
+original Function.toString source failures, and eight missing Annex B accessor
+lookup failures**. Eight harness outcomes stop at the unchanged 4,096-unit regex
+bound: nativeFunctionMatcher's literal has 7,508 UTF-16 source units. **All 32 new
+resource outcomes are a private-name work-accounting limitation**, not elapsed
+CPU time or actual memory exhaustion. Large Unicode classes with 1,724–8,327
+private fields exhaust fuel at the conservative quadratic scope-admission fee;
+lookup charging is similarly conservative. This needs a measured dictionary-work
+optimization. Production fuel, active time, heap and case deadlines were not
+raised to hide it. Async behavior and other previously unsupported dependencies
+remain visible in the unchanged selection.
+
+Portable verification passes **1,575 Rust tests / 3,227 Node tests**, formatting,
+workspace/all-target Clippy, WASM build/Clippy and the standalone native probe.
+The two existing Rust ignores remain; Node skips none. There are **63 new Rust
+and 41 new Node controls** covering ordering, brands, descriptors, private eval,
+GC, cancellation and resource rejection. A new cancellation test originally
+assumed host retain handles survived cancellation; the corrected test roots the
+class through a guest global, still verifies unfinished-receiver collection, and
+then verifies collection after clearing that global. Initial compile, formatting,
+Clippy and fixture failures remain in development evidence. Standalone probes do
+not establish the page-WASM native-import gate.
+
+The full differential suite uses the prior baseline's Node18. A supplemental
+Node24 run retained four failures in unchanged tests: legacy nested block-function
+bridging, two superclass-capture controls and JSON reviver argument count. The
+pinned edition16 specification supports the existing Mantle expectations in each;
+no test expectation was weakened. New class controls also preserve documented
+Node18/24 differences for heritage/static-prototype ordering, plus Node18's
+Symbol-keyed function-name difference. Reference behavior and normative
+expectations are recorded separately.
+
+All five serial Apple builds pass with cached dependencies and one compiler job.
+Both macOS configurations pass **199 fixture assertions plus dispatch**. Release
+HTML5test passes **15/15**, score **17/588**, maximum job **306,161 us**. **Debug
+HTML5test still fails** at the unchanged two-second active limit, this run at
+`base.js:773:18` (**2,001,707 us**); all 13 failed/blocked assertions remain.
+The full Test262 UI passes **10/10** checks, including filtering and pagination.
+The completed GPU capture was inspected and displays the new counts. All five
+physical checks remain **pending because the user reports the iPhone unavailable**;
+no device discovery, install, launch or simulator command was attempted. Native
+acceptance remains four passed modes, one failed mode and five blocked modes,
+separate from the successful Apple build gate. Offscreen checks do not establish
+visible-window presentation or physical touch behavior.
+
+Full-suite active work is **137.096 seconds**, versus 126.362 previously; more
+executed tests and uncontrolled host conditions prevent a speed comparison.
+Peak accounted VM heap is **4,656,580 bytes** (15,849 more); source buffers peak
+at **2,771,357 bytes** and return to zero. Retained diagnostic UI bytes are
+**9,749,905**, and the full raw report is **84,009,639 bytes**. Host report/source
+buffers remain separately accounted from VM heap.
+
+Logical Release bundles including the corpus are **19.1955 MiB CLI / 22.0222 MiB
+macOS / 21.8900 MiB iOS**, below **64 MiB**. Growth is **152,720 / 179,552 / 179,568
+bytes** respectively. Corpus plus license remain **7,897,161 bytes**, **34.20% of
+macOS / 34.41% of iOS**. All eight existing offscreen measurement targets pass.
+Ten fresh processes on the cached host yield **189.144 ms median first GPU
+submission / 189.833 ms ready**, range **177.849–1,199.460 ms**, retaining the slow
+sample. Blank/demo settled footprint is **36,914,136 / 42,370,008 bytes**; valid
+30-second idle CPU is **0.10780% / 0.07084%** of one core. VM frame calls remain
+**1 / 3**, GPU submissions **2 / 3**, textures **12,443,201 / 13,491,777 bytes** and
+buffers **832 / 66,112 bytes**, excluding swapchain storage. These are offscreen
+Metal 2× observations, not display or iPhone performance. Saved FPS preferences
+are unchanged.
+
+Evidence, source/spec audits and the reproducible patch based on `f6ace3e` are
+under `artifacts/test262-es2025/class-elements/`; `candidate-03`, `apple-final`,
+`native-comparison-final.json`, `native-check-summary-final.json` and `final`
+identify the verified source and results. Existing Xcode-generated edits remain
+untouched. ES2025 parity, private-name accounting optimization, broader browser
+runtime, physical-device verification and worldwide distribution remain open.
+
 ## Compatibility foundation: IsHTMLDDA
 
 The VM now supplies a real callable IsHTMLDDA object for the modern Test262

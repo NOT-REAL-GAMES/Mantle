@@ -10,7 +10,10 @@ impl JsRuntime {
         let mut current = frame.environment;
         loop {
             self.charge(1 + name.len() as u64)?;
-            let Some(HeapEntry::Environment { parent, bindings }) = self.heap.get(&current) else {
+            let Some(HeapEntry::Environment {
+                parent, bindings, ..
+            }) = self.heap.get(&current)
+            else {
                 return Err(JsError::Internal("missing Annex B environment".into()).into());
             };
             // The existing catch environments use nonlexical mutable bindings;

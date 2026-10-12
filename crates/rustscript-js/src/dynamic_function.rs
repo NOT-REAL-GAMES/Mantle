@@ -361,6 +361,7 @@ fn compile_inner(
                     limits,
                     source_type: SourceType::cjs().with_script(true),
                     inherited_strict: false,
+                    eval_context: None,
                 },
                 &mut phase,
                 &mut profile,

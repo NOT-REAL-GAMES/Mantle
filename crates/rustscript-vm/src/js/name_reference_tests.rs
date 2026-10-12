@@ -2,6 +2,7 @@ use super::*;
 
 fn environment(vm: &mut JsRuntime, parent: Option<u64>, name: &str, binding: Binding) -> u64 {
     vm.allocate(HeapEntry::Environment {
+        private_names: None,
         parent,
         bindings: BTreeMap::from([(name.to_owned(), binding)]),
     })
@@ -35,6 +36,7 @@ fn captured_environment_survives_gc_and_does_not_rebind_to_nearer_scope() {
     );
     let inner = vm
         .allocate(HeapEntry::Environment {
+            private_names: None,
             parent: Some(outer),
             bindings: BTreeMap::new(),
         })

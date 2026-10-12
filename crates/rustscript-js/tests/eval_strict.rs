@@ -74,6 +74,40 @@ impl JsHost for Host {
             _ => JsException::resource(error.to_string()),
         })
     }
+    fn compile_eval_context(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        context: &rustscript_vm::js::JsEvalContext,
+    ) -> Result<JsProgram, JsException> {
+        let source = String::from_utf16(source)
+            .map_err(|_| JsException::unsupported("lone surrogate eval source"))?;
+        let (result, profile) = rustscript_js::compile_eval_context_profiled(
+            url,
+            &source,
+            SourceTrust::UntrustedDocument,
+            context,
+            rustscript_js::CompileLimits::default(),
+        );
+        self.compiler_time += profile.worker_active_time;
+        let phase = profile.phases.last().map(|p| p.phase);
+        result.map_err(|error| match error.kind {
+            DiagnosticKind::Resource | DiagnosticKind::Internal => {
+                JsException::resource(error.to_string())
+            }
+            DiagnosticKind::Syntax
+                if matches!(
+                    phase,
+                    Some(
+                        rustscript_js::CompilePhase::Parser | rustscript_js::CompilePhase::Semantic
+                    )
+                ) =>
+            {
+                JsException::syntax_error(error.to_string())
+            }
+            _ => JsException::unsupported(error.to_string()),
+        })
+    }
 }
 
 fn runtime(source: &str, limits: JsLimits) -> JsRuntime {

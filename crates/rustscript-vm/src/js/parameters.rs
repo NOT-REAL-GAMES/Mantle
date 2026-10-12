@@ -364,6 +364,7 @@ impl JsRuntime {
         }
         let variable = if has_expressions {
             self.allocate(HeapEntry::Environment {
+                private_names: None,
                 parent: Some(environment),
                 bindings: BTreeMap::new(),
             })?
@@ -434,6 +435,7 @@ impl JsRuntime {
             variable
         } else {
             self.allocate(HeapEntry::Environment {
+                private_names: None,
                 parent: Some(variable),
                 bindings: BTreeMap::new(),
             })?

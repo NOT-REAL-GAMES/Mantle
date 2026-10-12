@@ -1,0 +1,185 @@
+{
+  "description": "ES2025 class element semantic controls, shared with Node; each fresh realm must return boolean true.",
+  "cases": [
+    {
+      "name": "computed names precede static initialization and methods are installed first",
+      "source": "var log='';function key(s){log+=s;return s;}\nclass C{[key('a')]=1;static [key('b')]= (log+='B',C.m());[key('c')](){}static m(){return 9;}static{log+='S';}static [key('d')]=(log+='D',2);}\nvar before=log,o=new C();var result=before==='abcdBSD'&&o.a===1&&C.b===9&&C.d===2;"
+    },
+    {
+      "name": "base fields run before parameter defaults and constructor body",
+      "source": "var log='';class C{x=(log+='f',2);constructor(a=(log+='p',this.x)){log+='b';this.a=a;}}\nvar c=new C();var result=log==='fpb'&&c.a===2;"
+    },
+    {
+      "name": "derived fields run immediately after super returns before its expression resumes",
+      "source": "var log='';class A{a=(log+='a',1);constructor(){log+='A';}}\nclass B extends A{b=(log+='b',this.a+1);constructor(){log+='q';var x=(super(),log+='r');log+='B';}}\nvar b=new B();var result=log==='qaAbrB'&&b.a===1&&b.b===2;"
+    },
+    {
+      "name": "super returning another object receives derived fields and brands",
+      "source": "var saved={};class A{a=1;constructor(){return saved;}}\nclass B extends A{b=2;#x=3;read(){return this.#x;}}\nvar b=new B();var result=b===saved&&!('a' in b)&&b.b===2&&B.prototype.read.call(b)===3;"
+    },
+    {
+      "name": "derived constructor returning without super skips instance elements",
+      "source": "var n=0;class A{}class B extends A{x=++n;#x=1;constructor(){return {};}static has(o){return #x in o;}}\nvar b=new B();var result=n===0&&!('x' in b)&&!B.has(b);"
+    },
+    {
+      "name": "fields use own data definition without inherited setters",
+      "source": "var calls=0;class A{set x(v){calls++;}}class C extends A{x=4;}\nvar c=new C(),d=Object.getOwnPropertyDescriptor(c,'x');var result=calls===0&&d.value===4&&d.writable&&d.enumerable&&d.configurable;"
+    },
+    {
+      "name": "duplicate public fields overwrite values including an absent initializer",
+      "source": "var log='';class C{x=(log+='a',3);x=(log+='b',4);x;}\nvar c=new C();var result=log==='ab'&&Object.prototype.hasOwnProperty.call(c,'x')&&c.x===undefined;"
+    },
+    {
+      "name": "symbol and proto fields are own properties and coerce a computed key once",
+      "source": "var s=Symbol('k'),n=0,k={toString(){n++;return '__proto__';}};class C{[s]=5;[k]=7;}\nvar a=new C(),b=new C();var result=n===1&&a[s]===5&&b[s]===5&&a.__proto__===7&&Object.getPrototypeOf(a)===C.prototype;"
+    },
+    {
+      "name": "field closures capture outer scope rather than constructor parameters",
+      "source": "var x=4;class C{f=()=>x;constructor(x){this.x=x;}}\nvar c=new C(8);var result=c.f()===4&&c.x===8;"
+    },
+    {
+      "name": "initializer arrows capture instance this and undefined new target",
+      "source": "class C{x=3;f=()=>this;target=new.target;static f=()=>this;static target=new.target;}\nvar c=new C();var result=c.f()===c&&c.target===undefined&&C.f()===C&&C.target===undefined;"
+    },
+    {
+      "name": "anonymous field functions and classes receive names including private names",
+      "source": "var s=Symbol('s');class C{f=function(){};arrow=()=>0;klass=class{};[s]=function(){};#hidden=function(){};read(){return this.#hidden.name;}static f=function(){};}\nvar c=new C();var result=c.f.name==='f'&&c.arrow.name==='arrow'&&c.klass.name==='klass'&&c[s].name==='[s]'&&c.read()==='#hidden'&&C.f.name==='f';",
+      "referenceDifferences": {
+        "18": {
+          "value": false,
+          "reason": "Node 18 gives an anonymous Symbol-keyed field initializer the name undefined. ES2025 DefineField/NamedEvaluation requires [s]; Node 24 agrees."
+        }
+      }
+    },
+    {
+      "name": "private methods are installed before fields regardless of source order",
+      "source": "class C{x=this.#m();#m(){return 8;}#y=this.#m()+1;read(){return this.#y;}}\nvar c=new C();var result=c.x===8&&c.read()===9;"
+    },
+    {
+      "name": "private fields become available in source order and abrupt initialization stops",
+      "source": "var saved,late=0;class C{a=(saved=this,1);#x=this.#y;#y=2;z=++late;static hasX(o){return #x in o;}static hasY(o){return #y in o;}}\nvar caught=false;try{new C();}catch(e){caught=e instanceof TypeError;}var result=caught&&saved.a===1&&late===0&&!C.hasX(saved)&&!C.hasY(saved);"
+    },
+    {
+      "name": "private accessors pair and remain absent from public reflection",
+      "source": "class C{#x=2;get #v(){return this.#x;}set #v(x){this.#x=x;}read(){return this.#v;}write(x){this.#v=x;}}\nvar c=new C();c.write(7);var result=c.read()===7&&Object.getOwnPropertyNames(c).length===0&&Object.getOwnPropertySymbols(c).length===0;"
+    },
+    {
+      "name": "private methods preserve receivers and extracted functions require the brand",
+      "source": "class C{#x=9;#m(){return this.#x;}method(){return this.#m;}call(){return this.#m();}}\nvar c=new C(),m=c.method(),caught=false;try{m.call({});}catch(e){caught=e instanceof TypeError;}var result=c.call()===9&&m.call(c)===9&&caught;"
+    },
+    {
+      "name": "private method assignment is rejected after right hand evaluation",
+      "source": "var log='';class C{#m(){}set(o){o.#m=(log+='r',1);}}\nvar c=new C(),caught=0;try{c.set(c);}catch(e){caught+=e instanceof TypeError;}try{c.set({});}catch(e){caught+=e instanceof TypeError;}var result=log==='rr'&&caught===2;"
+    },
+    {
+      "name": "private compound and update references evaluate the receiver once",
+      "source": "var calls=0;class C{#x=3;get(){calls++;return this;}work(){var before=this.get().#x++;this.get().#x+=4;return before+this.#x;}read(){return this.#x;}}\nvar c=new C();var result=c.work()===11&&c.read()===8&&calls===2;"
+    },
+    {
+      "name": "private compound reads fail before evaluating the right hand side",
+      "source": "var n=0;class C{#x=0;set(o){o.#x+=(++n);}}\nvar c=new C(),caught=false;try{c.set({});}catch(e){caught=e instanceof TypeError;}var result=caught&&n===0;"
+    },
+    {
+      "name": "private destructuring assignment writes the captured receiver",
+      "source": "class C{#x=0;set(v){[this.#x]=v;return this.#x;}}\nvar c=new C();var result=c.set([8])===8;"
+    },
+    {
+      "name": "private in checks brands without property coercion and rejects primitives",
+      "source": "var n=0;class C{#x;static has(o){return #x in o;}}\nvar c=new C(),fake={'#x':1,valueOf(){n++;return c;}},caught=0;for(var v of [null,undefined,0,'',true]){try{C.has(v);}catch(e){caught+=e instanceof TypeError;}}\nvar result=C.has(c)&&!C.has(fake)&&!C.has(C.prototype)&&caught===5&&n===0;"
+    },
+    {
+      "name": "private field brands can stamp nonextensible returned objects only once",
+      "source": "var o=Object.preventExtensions({});class A{constructor(x){return x;}}class C extends A{#x=6;static read(x){return x.#x;}}\nvar a=new C(o),caught=false;try{new C(o);}catch(e){caught=e instanceof TypeError;}var result=a===o&&C.read(o)===6&&caught&&Object.getOwnPropertyNames(o).length===0;"
+    },
+    {
+      "name": "private names are fresh for every class evaluation",
+      "source": "function make(){return class{#x=2;static has(o){return #x in o;}read(o){return o.#x;}};}var A=make(),B=make(),a=new A(),b=new B(),caught=false;try{a.read(b);}catch(e){caught=e instanceof TypeError;}var result=A.has(a)&&!A.has(b)&&B.has(b)&&!B.has(a)&&caught;"
+    },
+    {
+      "name": "private names in nested classes shadow outer names",
+      "source": "class A{#x=4;make(){var outer=this;return class{#x=7;read(){return this.#x;}outer(){return #x in outer;}};}read(){return this.#x;}}\nvar a=new A(),B=a.make(),b=new B();var result=a.read()===4&&b.read()===7&&!b.outer();"
+    },
+    {
+      "name": "nested class closures retain unshadowed outer private names",
+      "source": "class A{#x=4;make(){var outer=this;return class{read(){return outer.#x;}};}}\nvar a=new A(),B=a.make();var result=new B().read()===4;"
+    },
+    {
+      "name": "static private fields brand only the original constructor",
+      "source": "class A{static #x=8;static read(){return this.#x;}static has(o){return #x in o;}}class B extends A{}\nvar caught=false;try{B.read();}catch(e){caught=e instanceof TypeError;}var result=A.read()===8&&A.has(A)&&!A.has(B)&&caught;"
+    },
+    {
+      "name": "static private methods precede static fields and blocks",
+      "source": "class C{static x=C.#m();static{this.y=this.#m()+1;}static #m(){return 5;}}\nvar result=C.x===5&&C.y===6;"
+    },
+    {
+      "name": "static blocks share class private names and use isolated var scopes",
+      "source": "var x=1,log='';class C{static #x=3;static{var x=2;log+=x;this.y=this.#x;}static{log+=x;this.z=typeof local;}static{var local=4;}}\nvar result=x===1&&log==='21'&&C.y===3&&C.z==='undefined';"
+    },
+    {
+      "name": "static block functions hoist locally without leaking",
+      "source": "class C{static{x();function x(){C.a=7;}}}var result=C.a===7&&typeof x==='undefined';"
+    },
+    {
+      "name": "static initialization has initialized inner binding and strict code",
+      "source": "var C=class Inner{static same=Inner;static{this.a=this===Inner;try{accidentalClassGlobal=1;}catch(e){this.strict=e instanceof ReferenceError;}}};var result=C.same===C&&C.a&&C.strict&&typeof Inner==='undefined'&&typeof accidentalClassGlobal==='undefined';"
+    },
+    {
+      "name": "static blocks and instance initializers have the correct super home object",
+      "source": "class A{get x(){return this.base+2;}static get x(){return this.base+3;}}class B extends A{base=4;x=super.x;static base=5;static{this.y=super.x;}}\nvar b=new B();var result=b.x===6&&B.y===8;"
+    },
+    {
+      "name": "abrupt static initialization preserves earlier effects without later fields",
+      "source": "var saved,late=0,token={};try{class C{static a=(saved=this,1);static{throw token;}static b=++late;}}catch(e){var caught=e===token;}\nvar result=caught&&saved.a===1&&!('b' in saved)&&late===0;"
+    },
+    {
+      "name": "reentrant construction sees all instance fields during static initialization",
+      "source": "class C{static first=new C();x=3;#y=4;read(){return this.#y;}}\nvar result=C.first.x===3&&C.first.read()===4;"
+    },
+    {
+      "name": "field initializer abrupt values propagate exactly once",
+      "source": "var token={},count=0,saved;class C{a=(saved=this,1);b=(()=>{count++;throw token;})();c=++count;}\nvar caught;try{new C();}catch(e){caught=e;}var result=caught===token&&count===1&&saved.a===1&&!('b' in saved)&&!('c' in saved);"
+    },
+    {
+      "name": "generator private methods retain private environments across suspension",
+      "source": "class C{#x=3;*#g(){yield this.#x;this.#x++;yield this.#x;}run(){return this.#g();}}\nvar c=new C(),i=c.run();var result=i.next().value===3&&i.next().value===4&&i.next().done;"
+    },
+    {
+      "name": "computed key failures stop later key and static evaluation",
+      "source": "var log='',token={};function key(){log+='a';throw token;}var caught;try{class C{[key()]=1;static x=(log+='s',2);[log+='b']=3;}}catch(e){caught=e;}var result=caught===token&&log==='a';"
+    },
+    {
+      "name": "private getter exceptions preserve thrown identity",
+      "source": "var token={};class C{get #x(){throw token;}read(){return this.#x;}}var c=new C(),caught;try{c.read();}catch(e){caught=e;}var result=caught===token;"
+    },
+    {
+      "name": "closures survive their factory and retain private values across allocation",
+      "source": "function make(){class C{#x={v:9};read(){return this.#x.v;}static{this.initial=new C();}}return C.initial;}var c=make();for(var i=0;i<2000;i++){({i:i});}var result=c.read()===9;"
+    },
+    {
+      "name": "direct eval reads and writes lexically available private names",
+      "source": "class C{#x=2;read(){return eval('this.#x');}write(){eval('this.#x=7');}has(o){return eval('#x in o');}}\nvar c=new C();var before=c.read();c.write();var result=before===2&&c.read()===7&&c.has(c)&&!c.has({});"
+    },
+    {
+      "name": "direct eval in initializers inherits this private names and super",
+      "source": "class A{get x(){return 5;}}class C extends A{#x=3;x=eval('this.#x+super.x');static #s=7;static{this.x=eval('this.#s');}}\nvar result=new C().x===8&&C.x===7;"
+    },
+    {
+      "name": "indirect eval and Function constructor do not inherit private names",
+      "source": "class C{#x=1;check(){var a=false,b=false;try{(0,eval)('this.#x');}catch(e){a=e instanceof SyntaxError;}try{Function('return this.#x');}catch(e){b=e instanceof SyntaxError;}return a&&b;}}\nvar result=new C().check();"
+    },
+    {
+      "name": "heritage prototype getters complete before computed keys and static initialization",
+      "source": "var log='';function A(){}var B=A.bind(null);Object.defineProperty(B,'prototype',{get:function(){log+='p';return A.prototype;}});function field(){log+='k';return 'x';}class C extends (log+='h',B){[field()]=3;static x=(log+='s',4);}var c=new C();var result=log==='hpks'&&c.x===3&&C.x===4&&Object.getPrototypeOf(C.prototype)===A.prototype;",
+      "referenceDifferences": {
+        "18": {
+          "value": false,
+          "reason": "Node18 and24 evaluate computed field names before a bound-superclass prototype getter. Pinned ES2025 15.7.14 step8.h.i requires prototype Get before step25 element evaluation; Mantle must return true."
+        },
+        "24": {
+          "value": false,
+          "reason": "Node18 and24 evaluate computed field names before a bound-superclass prototype getter. Pinned ES2025 15.7.14 step8.h.i requires prototype Get before step25 element evaluation; Mantle must return true."
+        }
+      }
+    }
+  ]
+}

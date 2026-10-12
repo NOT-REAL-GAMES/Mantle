@@ -9,11 +9,11 @@
 //! a currently executing compilation/native builtin is not forcibly interrupted.
 use crate::{
     CompileGoal, CompileLimits, CompilePhase, Diagnostic, DiagnosticKind, SourceTrust,
-    compile_eval_profiled, compile_profiled,
+    compile_eval_context_profiled, compile_profiled,
 };
 use rustscript_vm::js::{
-    JsActiveClock, JsDynamicFunction, JsError, JsException, JsHost, JsLimits, JsProgram,
-    JsRunResult, JsRuntime, JsValue,
+    JsActiveClock, JsDynamicFunction, JsError, JsEvalContext, JsException, JsHost, JsLimits,
+    JsProgram, JsRunResult, JsRuntime, JsValue,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
@@ -140,16 +140,16 @@ pub(super) fn compile_script(
 fn compile_context(
     url: &str,
     source: &str,
-    strict_eval: Option<bool>,
+    eval_context: Option<&JsEvalContext>,
 ) -> (Result<JsProgram, CompileFailure>, Duration) {
     // Profiling supplies the stage boundary without a second parser or relaxed
     // limits. It does not enable any language feature or change quota policy.
-    let (result, profile) = if let Some(inherited_strict) = strict_eval {
-        compile_eval_profiled(
+    let (result, profile) = if let Some(context) = eval_context {
+        compile_eval_context_profiled(
             url,
             source,
             SourceTrust::UntrustedDocument,
-            inherited_strict,
+            context,
             CompileLimits::default(),
         )
     } else {
@@ -216,7 +216,22 @@ impl JsHost for Host {
         url: &str,
         inherited_strict: bool,
     ) -> Result<JsProgram, JsException> {
-        self.compile_source(source, url, Some(inherited_strict))
+        self.compile_eval_context(
+            source,
+            url,
+            &JsEvalContext {
+                strict: inherited_strict,
+                ..JsEvalContext::default()
+            },
+        )
+    }
+    fn compile_eval_context(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        context: &JsEvalContext,
+    ) -> Result<JsProgram, JsException> {
+        self.compile_source(source, url, Some(context))
     }
 }
 impl Host {
@@ -224,7 +239,7 @@ impl Host {
         &mut self,
         source: &[u16],
         url: &str,
-        strict_eval: Option<bool>,
+        eval_context: Option<&JsEvalContext>,
     ) -> Result<JsProgram, JsException> {
         let failure = |kind, message: &str| CompileFailure {
             diagnostic: Diagnostic {
@@ -242,7 +257,7 @@ impl Host {
                 "dynamic source byte limit exceeded",
             ))
         } else if let Ok(source) = String::from_utf16(source) {
-            let (result, active) = compile_context(url, &source, strict_eval);
+            let (result, active) = compile_context(url, &source, eval_context);
             self.compiler_time += active;
             result
         } else {

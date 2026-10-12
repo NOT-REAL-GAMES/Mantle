@@ -570,6 +570,14 @@ impl JsHost for ModernHost {
     ) -> Result<JsProgram, JsException> {
         self.compiler.compile_eval(source, url, strict)
     }
+    fn compile_eval_context(
+        &mut self,
+        source: &[u16],
+        url: &str,
+        context: &rustscript_vm::js::JsEvalContext,
+    ) -> Result<JsProgram, JsException> {
+        self.compiler.compile_eval_context(source, url, context)
+    }
 }
 #[derive(Clone, Copy)]
 enum Phase {
