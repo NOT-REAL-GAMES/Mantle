@@ -13,6 +13,7 @@ fn program(text: Arc<[u16]>) -> JsProgram {
             locals: vec![],
             lexicals: vec![],
             arrow: false,
+            generator: false,
             code: vec![
                 I::Constant {
                     dst: 0,

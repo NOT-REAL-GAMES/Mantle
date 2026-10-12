@@ -44,6 +44,7 @@ pub struct JsFunction {
     pub locals: Vec<String>,
     pub lexicals: Vec<JsLexicalBinding>,
     pub arrow: bool,
+    pub generator: bool,
     pub code: Vec<JsInstruction>,
     pub register_count: u16,
     pub strict: bool,
@@ -114,6 +115,26 @@ pub enum JsBinaryOp {
 }
 #[derive(Clone, Debug)]
 pub enum JsInstruction {
+    /// Eager FDI ends here; the remaining function body starts on first next().
+    GeneratorStart,
+    Yield {
+        dst: u16,
+        value: u16,
+    },
+    YieldDelegate {
+        dst: u16,
+        value: u16,
+    },
+    /// Trusted delegation receives the resume kind (normal/throw/return).
+    YieldResult {
+        mode: u16,
+        value: u16,
+        result: u16,
+    },
+    /// Return from the surrounding generator through transparent helper frames.
+    GeneratorReturn {
+        value: u16,
+    },
     Constant {
         dst: u16,
         value: JsConstant,
@@ -515,6 +536,17 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 return Err(fail("invalid parameter initialization plan"));
             }
         }
+        if function.generator
+            && (function.arrow
+                || function
+                    .code
+                    .iter()
+                    .filter(|op| matches!(op, JsInstruction::GeneratorStart))
+                    .count()
+                    != 1)
+        {
+            return Err(fail("invalid generator initialization boundary"));
+        }
         let mut lexical_names = std::collections::BTreeSet::new();
         for binding in &function.lexicals {
             if !lexical_names.insert(&binding.name)
@@ -527,6 +559,19 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
         for instruction in &function.code {
             let mut registers = Vec::new();
             match instruction {
+                JsInstruction::GeneratorStart => {
+                    if !function.generator {
+                        return Err(fail("generator boundary in ordinary function"));
+                    }
+                }
+                JsInstruction::Yield { dst, value }
+                | JsInstruction::YieldDelegate { dst, value } => registers.extend([*dst, *value]),
+                JsInstruction::YieldResult {
+                    mode,
+                    value,
+                    result,
+                } => registers.extend([*mode, *value, *result]),
+                JsInstruction::GeneratorReturn { value } => registers.push(*value),
                 JsInstruction::RegExp { dst, source, flags } => {
                     registers.push(*dst);
                     super::validate_regex_literal(source, flags).map_err(|error| {
@@ -572,7 +617,7 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     let Some(function) = program.functions.get(*constructor as usize) else {
                         return Err(fail("class constructor outside function table"));
                     };
-                    if !function.strict || function.arrow {
+                    if !function.strict || function.arrow || function.generator {
                         return Err(fail("class constructor must be a strict ordinary function"));
                     }
                 }

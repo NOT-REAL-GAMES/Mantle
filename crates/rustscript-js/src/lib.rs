@@ -2,7 +2,10 @@
 //! No JavaScript execution engine is embedded by this crate.
 mod dynamic_function;
 mod lower;
-pub use dynamic_function::{compile_function_measured, compile_function_profiled};
+pub use dynamic_function::{
+    compile_function_measured, compile_function_profiled, compile_generator_function_measured,
+    compile_generator_function_profiled,
+};
 pub mod test262;
 pub mod test262_modern;
 

@@ -1,0 +1,391 @@
+{
+  "description": "Synchronous generator semantic controls; expected global result is true in each fresh realm.",
+  "cases": [
+    {
+      "group": "basic",
+      "name": "call initializes parameters but defers the body",
+      "source": "var log='';function mark(x){log+=x;return x;}\nfunction* g(a=mark('p')){log+='b';yield a;log+='e';}\nvar i=g(),before=log,a=i.next(90),after=log,b=i.next();\nvar result=before==='p'&&after==='pb'&&a.value==='p'&&!a.done&&b.done&&b.value===undefined&&log==='pbe';"
+    },
+    {
+      "group": "basic",
+      "name": "parameter errors occur during call without body finally",
+      "source": "var body=false,closed=false,caught=false;function* g(a=missing){body=true;try{yield 1;}finally{closed=true;}}\ntry{g();}catch(e){caught=e instanceof ReferenceError;}var result=caught&&!body&&!closed;"
+    },
+    {
+      "group": "basic",
+      "name": "first next argument is ignored and later values resume yield",
+      "source": "function* g(){var x=yield 2;return x+3;}var i=g();var a=i.next(99),b=i.next(4),c=i.next(8);var result=a.value===2&&!a.done&&b.value===7&&b.done&&c.value===undefined&&c.done;"
+    },
+    {
+      "group": "basic",
+      "name": "empty yield returns undefined and resumes to expression",
+      "source": "function* g(){return (yield);}var i=g(),a=i.next(),b=i.next(9);var result=a.value===undefined&&!a.done&&b.done&&b.value===9;"
+    },
+    {
+      "group": "basic",
+      "name": "independent instances retain separate arguments and locals",
+      "source": "function* g(x){yield arguments[0];yield ++x;return x;}\nvar a=g(2),b=g(8);var result=a.next().value===2&&b.next().value===8&&a.next().value===3&&b.next().value===9&&a.next().value===3;"
+    },
+    {
+      "group": "basic",
+      "name": "sloppy simple arguments remain mapped across suspension",
+      "source": "function* g(a){yield arguments[0];arguments[0]=7;yield a;a=8;return arguments[0];}var i=g(2);var result=i.next().value===2&&i.next().value===7&&i.next().value===8;"
+    },
+    {
+      "group": "basic",
+      "name": "default parameters retain closures and unmapped arguments",
+      "source": "function* g(a=4,get=()=>a){yield get();arguments[0]=9;yield a;a=6;return get();}var i=g();var result=i.next().value===4&&i.next().value===4&&i.next().value===6;"
+    },
+    {
+      "group": "basic",
+      "name": "completion does not reuse result object identities",
+      "source": "function* g(){yield 1;return 2;}var i=g(),a=i.next(),b=i.next(),c=i.next(),d=i.next();var result=a!==b&&b!==c&&c!==d&&a.value===1&&b.value===2&&c.done&&d.done;"
+    },
+    {
+      "group": "completion",
+      "name": "throw before start skips body and finally",
+      "source": "var log='',token={};function* g(){try{log+='b';yield 1;}finally{log+='f';}}\nvar i=g(),caught;try{i.throw(token);}catch(e){caught=e;}var result=caught===token&&log===''&&i.next().done;"
+    },
+    {
+      "group": "completion",
+      "name": "return before start skips body and finally",
+      "source": "var log='';function* g(){try{log+='b';yield 1;}finally{log+='f';}}var i=g(),r=i.return(9);var result=r.done&&r.value===9&&log===''&&i.next().done;"
+    },
+    {
+      "group": "completion",
+      "name": "throw resumes catch and normal finally",
+      "source": "var log='';function* g(){try{yield 1;}catch(e){yield e+2;}finally{log+='f';}return 8;}\nvar i=g(),a=i.next(),b=i.throw(3),c=i.next();var result=a.value===1&&b.value===5&&!b.done&&c.done&&c.value===8&&log==='f';"
+    },
+    {
+      "group": "completion",
+      "name": "return survives a yielding finally",
+      "source": "var log='';function* g(){try{yield 1;}finally{log+='a';yield 2;log+='b';}}\nvar i=g();i.next();var a=i.return(9),b=i.next(7);var result=a.value===2&&!a.done&&b.done&&b.value===9&&log==='ab';"
+    },
+    {
+      "group": "completion",
+      "name": "throw survives a yielding finally",
+      "source": "var token={};function* g(){try{yield 1;}finally{yield 2;}}var i=g();i.next();var a=i.throw(token),caught;try{i.next();}catch(e){caught=e;}var result=a.value===2&&!a.done&&caught===token&&i.next().done;"
+    },
+    {
+      "group": "completion",
+      "name": "a later return replaces pending return through finally",
+      "source": "function* g(){try{yield 1;}finally{yield 2;return 8;}}var i=g();i.next();i.return(9);var r=i.return(7);var result=r.done&&r.value===7&&i.next().done;"
+    },
+    {
+      "group": "completion",
+      "name": "finally return replaces pending throw",
+      "source": "function* g(){try{yield 1;}finally{yield 2;return 8;}}var i=g();i.next();i.throw(9);var r=i.next();var result=r.done&&r.value===8;"
+    },
+    {
+      "group": "completion",
+      "name": "uncaught body exception completes generator",
+      "source": "var token={};function* g(){yield 1;throw token;}var i=g();i.next();var caught;try{i.next();}catch(e){caught=e;}var result=caught===token&&i.next().done&&i.return(3).value===3;"
+    },
+    {
+      "group": "completion",
+      "name": "completed throw preserves arbitrary thrown value",
+      "source": "function* g(){return 1;}var i=g();i.next();var caught=false;try{i.throw(undefined);}catch(e){caught=e===undefined;}var result=caught&&i.return(4).done&&i.return(4).value===4;"
+    },
+    {
+      "group": "completion",
+      "name": "executing generator rejects recursive resume without closing",
+      "source": "var i;function* g(){var count=0;try{i.next();}catch(e){count+=e instanceof TypeError;}try{i.throw(1);}catch(e){count+=e instanceof TypeError;}try{i.return(1);}catch(e){count+=e instanceof TypeError;}yield count;return 7;}\ni=g();var a=i.next(),b=i.next();var result=a.value===3&&!a.done&&b.done&&b.value===7;"
+    },
+    {
+      "group": "delegation",
+      "name": "yield star returns delegated completion value",
+      "source": "function* inner(){yield 1;return 4;}function* outer(){var x=yield*inner();yield x+2;return 9;}var i=outer();var result=i.next().value===1&&i.next().value===6&&i.next().value===9;"
+    },
+    {
+      "group": "delegation",
+      "name": "yield star forwards resume arguments with receiver",
+      "source": "var log='',it={next:function(v){log+=(this===it)+':'+arguments.length+':'+v+';';return {done:v===7,value:v};}};it[Symbol.iterator]=function(){return this;};function* g(){return yield*it;}var i=g();var a=i.next(9),b=i.next(7);var result=!a.done&&b.done&&b.value===7&&log==='true:1:undefined;true:1:7;';"
+    },
+    {
+      "group": "delegation",
+      "name": "delegated unfinished result object is returned directly",
+      "source": "var valueGets=0,r={done:false,get value(){valueGets++;return 2;}},it={next:function(){return r;}};it[Symbol.iterator]=function(){return this;};function* g(){yield*it;}var a=g().next();var result=a===r&&valueGets===0;"
+    },
+    {
+      "group": "delegation",
+      "name": "delegation captures next once",
+      "source": "var gets=0,calls=0,it={get next(){gets++;return function(){calls++;return {done:calls>1,value:3};};}};it[Symbol.iterator]=function(){return this;};function* g(){return yield*it;}var i=g();i.next();it.next=function(){throw 99;};var r=i.next();var result=gets===1&&calls===2&&r.done&&r.value===3;"
+    },
+    {
+      "group": "delegation",
+      "name": "throw method result can yield and finish normally",
+      "source": "var calls=0,it={next:function(){return {done:calls++>0,value:4};},throw:function(v){return {done:false,value:v+2};}};it[Symbol.iterator]=function(){return this;};function* g(){return yield*it;}var i=g();i.next();var a=i.throw(5),b=i.next();var result=a.value===7&&!a.done&&b.done&&b.value===4;"
+    },
+    {
+      "group": "delegation",
+      "name": "missing throw closes delegate then throws TypeError",
+      "source": "var closed=0,caught=false,it={next:function(){return {done:false,value:1};},return:function(){closed+=arguments.length===0;return {};}};it[Symbol.iterator]=function(){return this;};function* g(){yield*it;}var i=g();i.next();try{i.throw(3);}catch(e){caught=e instanceof TypeError;}var result=caught&&closed===1&&i.next().done;"
+    },
+    {
+      "group": "delegation",
+      "name": "missing throw preserves abrupt return getter",
+      "source": "var token={},it={next:function(){return {done:false};},get return(){throw token;}};it[Symbol.iterator]=function(){return this;};function* g(){yield*it;}var i=g();i.next();var caught;try{i.throw(3);}catch(e){caught=e;}var result=caught===token;"
+    },
+    {
+      "group": "delegation",
+      "name": "missing throw rejects primitive return result",
+      "source": "var closed=0,it={next:function(){return {done:false};},return:function(){closed++;return 0;}};it[Symbol.iterator]=function(){return this;};function* g(){yield*it;}var i=g();i.next();var caught=false;try{i.throw(3);}catch(e){caught=e instanceof TypeError;}var result=caught&&closed===1;"
+    },
+    {
+      "group": "delegation",
+      "name": "missing return propagates outer return through finally",
+      "source": "var log='',it={next:function(){return {done:false};}};it[Symbol.iterator]=function(){return this;};function* g(){try{yield*it;}finally{log+='f';}}var i=g();i.next();var r=i.return(9);var result=r.done&&r.value===9&&log==='f';"
+    },
+    {
+      "group": "delegation",
+      "name": "unfinished delegated return can be resumed with next",
+      "source": "var count=0,receiver=false,it={next:function(v){return {done:count++>0,value:v};},return:function(v){receiver=this===it&&arguments.length===1;return {done:false,value:v+1};}};it[Symbol.iterator]=function(){return this;};function* g(){return yield*it;}var i=g();i.next();var a=i.return(9),b=i.next(7);var result=receiver&&!a.done&&a.value===10&&b.done&&b.value===7;"
+    },
+    {
+      "group": "delegation",
+      "name": "completed delegated return bypasses remaining outer body",
+      "source": "var after=false,it={next:function(){return {done:false};},return:function(v){return {done:true,value:v+2};}};it[Symbol.iterator]=function(){return this;};function* g(){yield*it;after=true;}var i=g();i.next();var r=i.return(9);var result=r.done&&r.value===11&&!after;"
+    },
+    {
+      "group": "delegation",
+      "name": "throw and return methods are looked up on each resume",
+      "source": "var log='',it={next:function(){return {done:false};},get throw(){log+='t';return function(){return {done:false};};},get return(){log+='r';return function(){return {done:false};};}};it[Symbol.iterator]=function(){return this;};function* g(){yield*it;}var i=g();i.next();i.throw(1);i.throw(2);i.return(3);i.return(4);var result=log==='ttrr';"
+    },
+    {
+      "group": "delegation",
+      "name": "invalid next result throws without implicit close",
+      "source": "var closed=0,it={next:function(){return 0;},return:function(){closed++;return {};}};it[Symbol.iterator]=function(){return this;};function* g(){yield*it;}var caught=false;try{g().next();}catch(e){caught=e instanceof TypeError;}var result=caught&&closed===0;"
+    },
+    {
+      "group": "delegation",
+      "name": "done getter error throws without implicit close",
+      "source": "var closed=0,token={},it={next:function(){return {get done(){throw token;}};},return:function(){closed++;return {};}};it[Symbol.iterator]=function(){return this;};function* g(){yield*it;}var caught;try{g().next();}catch(e){caught=e;}var result=caught===token&&closed===0;"
+    },
+    {
+      "group": "delegation",
+      "name": "completion reads done before value",
+      "source": "var log='',it={next:function(){return {get done(){log+='d';return true;},get value(){log+='v';return 7;}};}};it[Symbol.iterator]=function(){log+='i';return this;};function* g(){return yield*it;}var r=g().next();var result=r.done&&r.value===7&&log==='idv';"
+    },
+    {
+      "group": "delegation",
+      "name": "nested delegation preserves inner catch and all finalizers",
+      "source": "var log='';function* a(){try{yield 1;}catch(e){yield e;}finally{log+='a';}}function* b(){try{yield*a();}finally{log+='b';}}var i=b();i.next();var x=i.throw(9),y=i.return(7);var result=x.value===9&&!x.done&&y.done&&y.value===7&&log==='ab';"
+    },
+    {
+      "group": "delegation",
+      "name": "string delegation yields Unicode code points",
+      "source": "function* g(){yield*'a\\ud83d\\ude00b';}var i=g();var result=i.next().value==='a'&&i.next().value==='\\ud83d\\ude00'&&i.next().value==='b'&&i.next().done;"
+    },
+    {
+      "group": "iteration",
+      "name": "for of break calls return and finally",
+      "source": "var log='';function* g(){try{yield 1;yield 2;}finally{log+='f';}}var total=0;for(var x of g()){total+=x;break;}var result=total===1&&log==='f';"
+    },
+    {
+      "group": "iteration",
+      "name": "destructuring closes generator after one value",
+      "source": "var closed=0;function* g(){try{yield 4;yield 5;}finally{closed++;}}var [x]=g();var result=x===4&&closed===1;"
+    },
+    {
+      "group": "iteration",
+      "name": "array and call spreads consume generator",
+      "source": "function* g(){yield 2;yield 3;return 99;}var a=[...g()];function sum(x,y){return x+y;}var result=a.length===2&&a[0]===2&&a[1]===3&&sum(...g())===5;"
+    },
+    {
+      "group": "iteration",
+      "name": "iterator close does not drain a yielding finally",
+      "source": "var log='';function* g(){try{yield 1;}finally{log+='a';yield 2;log+='b';}}var i=g();for(var x of i){break;}var before=log,r=i.next();var result=before==='a'&&r.done&&log==='ab';"
+    },
+    {
+      "group": "iteration",
+      "name": "throwing consumer keeps original exception over close throw",
+      "source": "var token={},closed=0;function* g(){try{yield 1;}finally{closed++;throw 99;}}var caught;try{for(var x of g()){throw token;}}catch(e){caught=e;}var result=caught===token&&closed===1;"
+    },
+    {
+      "group": "iteration",
+      "name": "return closes a for of iterator suspended inside generator",
+      "source": "var closed=0;function* inner(){try{yield 1;yield 2;}finally{closed++;}}function* outer(){for(var x of inner()){yield x;}}var i=outer();i.next();var r=i.return(9);var result=r.done&&r.value===9&&closed===1;"
+    },
+    {
+      "group": "identity",
+      "name": "intrinsic prototype chains and global absence",
+      "source": "function* g(){}var f=Object.getPrototypeOf(g),c=f.constructor,p=f.prototype,i=g();var result=typeof GeneratorFunction==='undefined'&&typeof f==='object'&&typeof c==='function'&&Object.getPrototypeOf(c)===Function&&Object.getPrototypeOf(f)===Function.prototype&&Object.getPrototypeOf(g.prototype)===p&&Object.getPrototypeOf(i)===g.prototype&&p.constructor===f&&c.prototype===f;"
+    },
+    {
+      "group": "identity",
+      "name": "generator functions have prototypes but are not constructors",
+      "source": "function* g(){}var caught=false;try{new g();}catch(e){caught=e instanceof TypeError;}var d=Object.getOwnPropertyDescriptor(g,'prototype');var result=caught&&d.writable&&!d.enumerable&&!d.configurable&&!Object.prototype.hasOwnProperty.call(g.prototype,'constructor');"
+    },
+    {
+      "group": "identity",
+      "name": "generator method retains own prototype and is not constructible",
+      "source": "var o={*g(){yield 1;}},caught=false;try{new o.g();}catch(e){caught=e instanceof TypeError;}var result=caught&&Object.prototype.hasOwnProperty.call(o.g,'prototype')&&Object.getPrototypeOf(o.g())===o.g.prototype;"
+    },
+    {
+      "group": "identity",
+      "name": "generator brand is not inherited or spoofed",
+      "source": "function* g(){}var i=g(),next=i.next,count=0;for(var x of [undefined,null,0,{},Object.create(i)]){try{next.call(x);}catch(e){count+=e instanceof TypeError;}}var result=count===5;"
+    },
+    {
+      "group": "identity",
+      "name": "next method is generic across genuine generator instances",
+      "source": "function* a(){yield 1;}function* b(){yield 2;}var ia=a(),ib=b();var result=ia.next.call(ib).value===2&&ib.next.call(ia).value===1;"
+    },
+    {
+      "group": "identity",
+      "name": "generator toString tags and result descriptors",
+      "source": "function* g(){yield 1;}var i=g(),r=i.next(),dv=Object.getOwnPropertyDescriptor(r,'value'),dd=Object.getOwnPropertyDescriptor(r,'done');var result=Object.prototype.toString.call(g)==='[object GeneratorFunction]'&&Object.prototype.toString.call(i)==='[object Generator]'&&Object.keys(r).join(',')==='value,done'&&dv.writable&&dv.enumerable&&dv.configurable&&dd.writable&&dd.enumerable&&dd.configurable;"
+    },
+    {
+      "group": "identity",
+      "name": "prototype chosen at call time with intrinsic fallback",
+      "source": "function* g(){yield 1;}var p={},old=g.prototype;g.prototype=p;var a=g();g.prototype=0;var b=g();var intrinsic=Object.getPrototypeOf(old);var result=Object.getPrototypeOf(a)===p&&Object.getPrototypeOf(b)===intrinsic;"
+    },
+    {
+      "group": "identity",
+      "name": "restricted caller and arguments remain inherited poison pills",
+      "source": "function* g(a){yield a;}var n=0;try{g.caller;}catch(e){n+=e instanceof TypeError;}try{g.arguments;}catch(e){n+=e instanceof TypeError;}var result=n===2&&!Object.prototype.hasOwnProperty.call(g,'caller')&&!Object.prototype.hasOwnProperty.call(g,'arguments');"
+    },
+    {
+      "group": "dynamic",
+      "name": "GeneratorFunction compiles yield defaults and rest globally",
+      "source": "var outer=7,G=Object.getPrototypeOf(function*(){}).constructor;function make(){var outer=99;return G('a=2','...rest','yield a;return outer+rest[0];');}var i=make()(undefined,3),a=i.next(),b=i.next();var result=a.value===2&&!a.done&&b.done&&b.value===10;"
+    },
+    {
+      "group": "dynamic",
+      "name": "GeneratorFunction is callable and constructible",
+      "source": "var G=Object.getPrototypeOf(function*(){}).constructor,a=G('yield 1'),b=new G('yield 2');var result=a().next().value===1&&b().next().value===2&&a.name==='anonymous'&&a.length===0;"
+    },
+    {
+      "group": "dynamic",
+      "name": "GeneratorFunction conversions precede compilation in order",
+      "source": "var log='',G=Object.getPrototypeOf(function*(){}).constructor;function part(n,v){return {toString:function(){log+=n;return v;}};}var f=G(part('a','x'),part('b','y'),part('c','yield x+y'));var result=log==='abc'&&f(2,3).next().value===5;"
+    },
+    {
+      "group": "dynamic",
+      "name": "GeneratorFunction newTarget prototype selects function prototype",
+      "source": "var G=Object.getPrototypeOf(function*(){}).constructor,p={};function N(){}N.prototype=p;var f=Reflect.construct(G,['yield 3'],N);var result=Object.getPrototypeOf(f)===p&&f().next().value===3;"
+    },
+    {
+      "group": "dynamic",
+      "name": "GeneratorFunction primitive newTarget prototype uses intrinsic fallback",
+      "source": "var G=Object.getPrototypeOf(function*(){}).constructor;function N(){}N.prototype=3;var f=Reflect.construct(G,['yield 3'],N);var result=Object.getPrototypeOf(f)===G.prototype&&f().next().value===3;"
+    },
+    {
+      "group": "dynamic",
+      "name": "GeneratorFunction rejects parameter yield before returning function",
+      "source": "var G=Object.getPrototypeOf(function*(){}).constructor,caught=false;try{G('x=yield 1','yield x');}catch(e){caught=e instanceof SyntaxError;}var result=caught;"
+    },
+    {
+      "group": "dynamic",
+      "name": "GeneratorFunction rejects nonsimple duplicates and fragment breakout",
+      "source": "var G=Object.getPrototypeOf(function*(){}).constructor,n=0;try{G('x=0','x','yield x');}catch(e){n+=e instanceof SyntaxError;}try{G('x) {yield 9;} //','yield x');}catch(e){n+=e instanceof SyntaxError;}var result=n===2;"
+    },
+    {
+      "group": "dynamic",
+      "name": "GeneratorFunction intrinsic descriptors",
+      "source": "var G=Object.getPrototypeOf(function*(){}).constructor,p=G.prototype,d=Object.getOwnPropertyDescriptor(G,'prototype'),c=Object.getOwnPropertyDescriptor(p,'constructor'),v=Object.getOwnPropertyDescriptor(p,'prototype');var result=G.length===1&&G.name==='GeneratorFunction'&&!d.writable&&!d.enumerable&&!d.configurable&&!c.writable&&!c.enumerable&&c.configurable&&!v.writable&&!v.enumerable&&v.configurable;"
+    },
+    {
+      "group": "contexts",
+      "name": "object generator method retains receiver and super home",
+      "source": "var base={n:3},o={*g(a=super.n){yield this.x+a;return super.n;}},copy={x:7,g:o.g};Object.setPrototypeOf(o,base);var i=copy.g();var result=i.next().value===10&&i.next().value===3;"
+    },
+    {
+      "group": "contexts",
+      "name": "class instance and static generator methods preserve super",
+      "source": "class A {f(){return 3;}static f(){return 4;}}class B extends A {*g(){yield super.f();return this.n;}static *g(){yield super.f();return this.n;}}var b=new B();b.n=5;B.n=6;var i=b.g(),j=B.g();var result=i.next().value===3&&i.next().value===5&&j.next().value===4&&j.next().value===6;"
+    },
+    {
+      "group": "contexts",
+      "name": "yield preserves loop lexical environments",
+      "source": "function* g(){var out=[];for(let i=0;i<3;i++){out.push(()=>i);yield i;}return out;}var i=g();i.next();i.next();i.next();var a=i.next().value;var result=a[0]()===0&&a[1]()===1&&a[2]()===2;"
+    },
+    {
+      "group": "contexts",
+      "name": "yield in computed assignment captures base and key once",
+      "source": "var log='',o={},current=o;function base(){log+='b';return current;}function key(){log+='k';return 'x';}function* g(){base()[key()]=yield 2;return o.x;}var i=g(),a=i.next();current={};var b=i.next(7);var result=log==='bk'&&a.value===2&&b.value===7&&o.x===7&&current.x===undefined;"
+    },
+    {
+      "group": "contexts",
+      "name": "direct eval and arrows observe resumed generator locals",
+      "source": "function* g(x){var f=()=>this.n+x;yield eval('x+1');eval('x=7');return f();}var i=g.call({n:3},2);var result=i.next().value===3&&i.next().value===10;"
+    },
+    {
+      "group": "contexts",
+      "name": "yield inside finally preserves labelled break completion",
+      "source": "function* g(){outer:for(var k=0;k<2;k++){try{yield k;break outer;}finally{yield 8;}}return 9;}var i=g();var result=i.next().value===0&&i.next().value===8&&i.next().value===9&&i.next().done;"
+    },
+    {
+      "group": "contexts",
+      "name": "block generator declaration stays lexical without Annex B var bridge",
+      "source": "var before=typeof hidden;{function* hidden(){yield 3;}var inner=hidden().next().value;}var result=before==='undefined'&&inner===3&&typeof hidden==='undefined';"
+    },
+    {
+      "group": "dynamic",
+      "name": "simple sloppy generator duplicates keep last parameter mapping",
+      "source": "var G=Object.getPrototypeOf(function*(){}).constructor,f=G('x','x','yield x;arguments[1]=8;return x;'),i=f(2,3);var result=i.next().value===3&&i.next().value===8;"
+    },
+    {
+      "group": "delegation",
+      "name": "completed delegated throw continues the outer body",
+      "source": "var after=false,it={next:function(){return {done:false};},throw:function(v){return {done:true,value:v+1};}};it[Symbol.iterator]=function(){return this;};function* g(){var x=yield*it;after=true;return x+2;}var i=g();i.next();var r=i.throw(4);var result=r.done&&r.value===7&&after;"
+    },
+    {
+      "group": "delegation",
+      "name": "unfinished return result retains identity without reading value",
+      "source": "var gets=0,r={done:false,get value(){gets++;return 2;}},it={next:function(){return {done:false};},return:function(){return r;}};it[Symbol.iterator]=function(){return this;};function* g(){yield*it;}var i=g();i.next();var a=i.return(9);var result=a===r&&gets===0;"
+    },
+    {
+      "group": "delegation",
+      "name": "invalid throw result completes without calling return",
+      "source": "var closed=0,it={next:function(){return {done:false};},throw:function(){return null;},return:function(){closed++;return {};}};it[Symbol.iterator]=function(){return this;};function* g(){yield*it;}var i=g();i.next();var caught=false;try{i.throw(7);}catch(e){caught=e instanceof TypeError;}var result=caught&&closed===0&&i.next().done;"
+    },
+    {
+      "group": "delegation",
+      "name": "noncallable return method throws and completes generator",
+      "source": "var it={next:function(){return {done:false};},return:7};it[Symbol.iterator]=function(){return this;};function* g(){yield*it;}var i=g();i.next();var caught=false;try{i.return(8);}catch(e){caught=e instanceof TypeError;}var result=caught&&i.next().done;"
+    },
+    {
+      "group": "basic",
+      "name": "yield operands preserve surrounding expression temporaries",
+      "source": "function* g(){return 1+(yield 2)*3+(yield 4);}var i=g(),a=i.next(),b=i.next(5),c=i.next(6);var result=a.value===2&&b.value===4&&c.done&&c.value===22;"
+    },
+    {
+      "group": "basic",
+      "name": "separate nested generator resumes preserve caller state",
+      "source": "function* inner(x){yield x;return x+1;}function* outer(){var i=inner(3);yield i.next().value+2;return i.next().value+4;}var i=outer();var result=i.next().value===5&&i.next().value===8;"
+    },
+    {
+      "group": "identity",
+      "name": "generator instance prototype lookup follows parameter effects",
+      "source": "var p={};function* g(a=(g.prototype=p)){yield a;}var i=g();var next=Object.getPrototypeOf(function*(){}).prototype.next;var result=Object.getPrototypeOf(i)===p&&next.call(i).value===p;",
+      "referenceDifference": {
+        "value": false,
+        "reason": "ECMA-262 edition16 section15.5.2 performs parameter initialization before OrdinaryCreateFromConstructor reads the live prototype. Node18/24 (V8) choose the old prototype; both unchanged Test262 generator-created-after-decl-inst.js controls require the specification order. Mantle must return true.",
+        "verifiedVersions": [
+          "v18.16.1",
+          "v24.19.0"
+        ]
+      }
+    },
+    {
+      "group": "contexts",
+      "name": "generator lexical this and strict this survive resume",
+      "source": "function* strict(){'use strict';yield this;}var i=strict.call(undefined);function* sloppy(){yield typeof this;return ()=>this;}var j=sloppy.call(7);var a=j.next(),b=j.next();var result=i.next().value===undefined&&a.value==='object'&&b.value().valueOf()===7;"
+    },
+    {
+      "group": "identity",
+      "name": "dynamic ordinary functions retain undefined legacy placeholders while generators inherit poison",
+      "source": "var f=Function('return 3'),g=Object.getPrototypeOf(function*(){}).constructor('yield 3'),ok=f()===3;for(var i=0;i<2;i++){var k=i?'arguments':'caller',d=Object.getOwnPropertyDescriptor(f,k);ok=ok&&d.value===undefined&&!d.writable&&!d.enumerable&&!d.configurable&&!Object.prototype.hasOwnProperty.call(g,k);try{g[k];ok=false;}catch(e){ok=ok&&e instanceof TypeError;}}var result=ok;",
+      "referenceDifference": {
+        "value": false,
+        "reason": "ECMA-262 edition16 section17.1 permits implementation-defined caller/arguments properties on ordinary non-strict functions. Mantle preserves its previous undefined reads without live reflection; Node uses null-valued inactive properties. This case verifies the documented Mantle policy, not a specification-mandated undefined value.",
+        "verifiedVersions": [
+          "18.16.1",
+          "24.19.0"
+        ]
+      }
+    }
+  ]
+}

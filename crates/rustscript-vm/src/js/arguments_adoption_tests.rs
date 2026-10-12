@@ -251,6 +251,7 @@ fn old_list_receipt_promotes_into_forwarding_frame_without_fresh_payload_debt() 
             locals: vec![],
             lexicals: vec![],
             arrow: false,
+            generator: false,
             strict: false,
             locations: vec![],
             register_count: 1,

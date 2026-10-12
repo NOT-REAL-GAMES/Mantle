@@ -3,6 +3,123 @@
 Date: 2026-10-12. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Broad compatibility milestone: synchronous generators
+
+Synchronous generator declarations, expressions and object/class methods now
+execute in the existing stackless VM. Parameter/default and declaration work
+precedes suspension; `next`, `throw`, `return`, yielding cleanup and `yield*`
+preserve their distinct completion rules. GeneratorFunction uses the same
+bounded frontend as ordinary dynamic Function code. Suspended frames retain GC
+roots, captured references and pending completions; admission, cancellation and
+job budgets remain bounded. Async functions/generators remain unsupported.
+
+The final macOS native Release run completes **80,410/80,410** with **49,530 pass /
+6,391 fail / 24,340 unsupported / 84 harness / 65 resource**, and zero timeout,
+internal, verification or protocol outcomes. All **45,062 prior passes remain**;
+**4,468 additional variants pass** (4,392 formerly unsupported, 76 failing).
+The raw pass share is **61.60%**, not an ES2025 conformance or project-completion
+percentage. There are no new resource outcomes. Source hashes, metadata, ordered
+case identities and quotas were independently compared against the committed
+`20439db` baseline. No upstream test, variant, quota or verdict rule was changed.
+**Physical iPhone verification of this checkpoint remains pending**: Apple’s
+preflight could not establish a connection, then the user confirmed the phone
+was unavailable. No install, launch or simulator operation followed.
+
+Gains include **4,466 positive-metadata variants and two runtime negatives**:
+the switch-block generator tests correctly throw ReferenceError when `x` is read
+outside its scope. Positive metadata does not imply complete feature support.
+**Fourteen new Iterator-helper passes are incidental**: absent helpers produce
+the TypeError expected by non-callable-argument tests. They do not establish
+Iterator-helper implementation. Historical incidental-pass qualifications remain.
+Two retained caller tests explicitly bypass unsupported reflection when a read
+returns undefined; they are not new gains or evidence of live caller support.
+
+The shared Function.prototype restricted accessors are now installed. Ordinary
+non-strict functions shadow them with immutable, nonenumerable, undefined-valued
+`caller`/`arguments` placeholders, preserving previous read behavior. Strict
+functions, arrows, methods, generators, bound functions and built-ins retain the
+throwing inherited accessors. This permitted legacy policy does not expose live
+stack/argument reflection; own-property presence differs from the older absent
+properties. Initial candidates exposed 21 caller-read regressions, then two
+conditional-reflection regressions; both failed runs remain preserved. The final
+full run retains every prior pass.
+
+The original frozen CLI selection covers **27 directories / 6,017 sources /
+11,624 unique variants**, preserving async/module and other unsupported cases.
+Its first candidate records **8,221 pass / 94 fail / 3,204 unsupported / 84 harness /
+8 resource / 13 external parent timeouts**, with 4,321 new passes and the 21
+caller regressions above. This failed pre-fix result was not overwritten or
+substituted with native verdicts. The final source was verified through the
+complete native suite, which includes every selected ID. Its selected-ID projection
+is **8,253 pass / 73 fail / 3,206 unsupported / 84 harness / 8 resource**, retaining
+all **3,921 selected prior passes** and gaining **4,332**. This is a native
+projection, not a CLI rerun. CLI UTC/external wall deadlines and native
+system-timezone/cooperative active deadlines remain separate.
+
+Newly reachable failures include missing Iterator/helpers (**262**), Set (**62**)
+and Proxy (**4**), plus global eval declaration validation (**3**), anonymous
+generator assignment names (**2**) and class property-key ordering (**4**).
+These **337 unsupported-to-fail transitions** remain failures. Ten newly reached
+harness cases stop at the existing nativeFunctionMatcher.js regex source limit;
+all 84 harness and 65 resource outcomes remain visible. ES2025 parity is open.
+
+Final portable checks pass **1,483 Rust tests / 3,186 Node tests**, formatting,
+all-target workspace Clippy, WASM build/Clippy and the standalone native probe.
+Two pre-existing Rust ignores remain; Node skips none. Seventy-four local
+semantic cases pass with Node 18/24 checks. Two explicit reference differences
+are retained: Node/V8 reads a generator prototype before default-parameter
+side effects, contrary to the pinned EvaluateGeneratorBody order; Mantle's
+permitted undefined legacy placeholders differ from Node's inactive null values.
+The latter tests implementation policy, not a mandated undefined value. Separate
+VM tests cover GC ownership, failed frame admission, cancellation, private opcode
+rejection, shared job fuel, heap limits and immediate getter completions.
+Standalone probes do not establish the page-WASM native-import gate.
+
+All five final serial Apple builds pass using existing caches and one compiler
+job. Both macOS configurations pass **199 fixture assertions plus dispatch**;
+Release HTML5test passes **15/15**, score **17/588**, maximum job **308,302 us**.
+**macOS Debug HTML5test still fails** at the unchanged two-second active limit
+at `base.js:773:57`; all 13 failed/blocked assertions remain recorded. The full
+Test262 UI passes **10/10** checks, including filtering and pagination; its GPU
+completion capture was inspected. The iOS Debug/Release builds pass, while all
+five physical modes remain pending. Build success is not physical validation.
+
+Full-suite active work is **125.653 seconds**, versus 117.309 seconds in the
+previous macOS checkpoint; different executed work and uncontrolled host
+conditions prevent a like-for-like speed claim. Peak accounted VM heap is
+**4,642,390 bytes**; source buffers peak at **2,771,357 bytes** and return to zero.
+Retained diagnostic UI bytes are **10,172,969**; complete report bytes are
+**85,262,594**. Source/UI buffers remain separately accounted from VM heap.
+
+Logical Release bundles including the corpus are **19.0496 MiB CLI / 21.8493 MiB
+macOS / 21.7171 MiB iOS**, below **64 MiB**, growing **67,168 / 78,016 / 94,448
+bytes** from the preceding checkpoint. Corpus plus license remain **7,897,161
+bytes**, **34.47% of macOS / 34.68% of iOS**. All eight existing offscreen targets
+pass. Ten launches give **185.427 ms median first GPU submission / 186.301 ms
+ready**, range **174.247–1,130.723 ms**, retaining the slow sample. These cached-host
+observations are not an isolated generator speedup or display-presentation timing.
+Blank/demo settled footprint is **36,701,144 / 42,468,312 bytes**; valid 30-second
+idle CPU is **0.06612% / 0.11148%** of one core. VM frame calls remain **1 / 3**,
+GPU submissions **2 / 3**, textures **12,443,201 / 13,491,777 bytes**, and buffers
+**832 / 66,112 bytes**, excluding swapchain storage.
+
+Evidence and the reproducible patch based on `20439db` are preserved under
+`artifacts/test262-es2025/generators/`; `candidate-03`, `apple-final`,
+`native-comparison-final.json` and `native-check-summary-final.json` identify
+final verification. Earlier candidates and failed CLI/native comparisons remain
+historical evidence. Aggregate acceptance is not all-green: macOS Debug HTML5test
+fails and physical iPhone checks are pending. Existing Xcode-generated edits
+remain separate; browser-runtime and worldwide distribution gates remain open.
+
+The user selected **IsHTMLDDA for the next implementation turn**. The planning
+inventory contains **35 sources / 70 variants**, all still unsupported: **60**
+now stop directly at missing host support, and **10** at earlier syntax. It maps
+shared callability,
+Boolean conversion, typeof, loose equality and strict internal null checks.
+A callable object whose typeof is undefined needs real core semantics; simply
+adding a harness value would break existing callable/type shortcuts. The
+Test262 host object and DOM document.all remain distinct capabilities.
+
 ## Broad compatibility milestone: parameters, bindings and destructuring
 
 The interpreter now supports synchronous default/rest parameters and recursive

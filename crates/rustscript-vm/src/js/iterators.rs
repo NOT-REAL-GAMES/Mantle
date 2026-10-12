@@ -1246,6 +1246,7 @@ mod tests {
                 locals: vec![],
                 lexicals: vec![],
                 arrow: false,
+                generator: false,
                 code,
                 register_count: registers,
                 strict: true,

@@ -171,11 +171,16 @@ across VM yields and collection. Global lexical declarations do not create
 properties on `window`.
 Block function declarations are initialized on block entry. Strict scripts and
 modules keep those functions lexical; supported sloppy scripts implement Annex B
-outer bindings, including conditional declarations, declaration-time assignment,
+outer bindings for ordinary functions, including conditional declarations, declaration-time assignment,
 and lexical/parameter/global eligibility checks. The live reporting script's
 function used before its declaration now compiles unchanged. Differential tests
 cover these scope differences instead of treating every nested declaration as a
-function-wide hoist.
+function-wide hoist. Block generator declarations remain lexical in sloppy code.
+Ordinary non-strict functions expose undefined-valued own `caller` and
+`arguments` placeholders, preserving earlier read behavior while shadowing the
+new inherited restricted accessors. Live caller/argument-list reflection remains
+unsupported; these properties do not expose call stacks or argument lists. Strict functions, methods, arrows, generators, bound functions
+and built-ins inherit the standard restricted accessors.
 Ordinary class declarations and expressions support constructors, prototype and
 static methods/accessors, computed names, inheritance, lexical `super`, and
 `new.target`. Derived constructors keep their initialization state in traced VM
@@ -202,6 +207,32 @@ environments, preserving closures, direct eval and body hoisting. Non-simple
 parameter lists use unmapped arguments; function length counts parameters before
 the first top-level default or rest parameter. Rest arrays use intrinsic own data
 properties and copy at most 256 arguments per native slice.
+
+Synchronous generator declarations, expressions and object/class methods use the
+same parameter and declaration initialization. Calling a generator initializes
+parameters and body bindings before returning its suspended object; the body
+starts on the first `next`, whose argument is ignored. `yield` receives subsequent
+sent values, while `throw` and `return` enter the existing exception/finally
+machinery. Cleanup may itself yield before the pending completion finishes.
+Suspended frames retain lexical bindings, arguments, iterators and captured
+references through collection. Reentrant resume throws, and completed generators
+remain completed. Generator functions are nonconstructible; their per-function
+prototype remains writable, nonenumerable and nonconfigurable, including methods.
+
+`yield*` caches the delegate's `next` and looks up `throw`/`return` when those
+completions arrive. It passes an explicit `undefined` to the first `next`, forwards
+an unfinished delegate result object without reading its `value`, and preserves
+the distinct missing-throw closing and return-completion rules. This uses traced
+VM continuations, including suspension inside class heritage/computed-name
+expressions and destructuring defaults, rather than recursive guest execution.
+
+The intrinsic GeneratorFunction constructor is reachable through generator
+function prototypes. It converts parameter arguments before the body and compiles
+in the global environment. Ordinary Function and GeneratorFunction share the
+bounded worker and three grammar-admission passes: parameters, body, then their
+combined expression. Each selects its own body grammar; the wrapper is never
+executed. Raw unpaired UTF-16 dynamic source remains explicitly unsupported,
+while source escape sequences that produce lone surrogates are supported.
 
 Array patterns consume iterators lazily. Elisions omit the value read, rest
 exhausts the iterator, and ordinary early or abrupt completion closes it according
@@ -736,7 +767,7 @@ completions. Cleanup can replace a pending completion through its own abrupt exi
 fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
 The supported language is incomplete: class fields/private members/static blocks,
-async/generator functions, for-await-of,
+async functions, async generators, for-await-of,
 colon-form object-literal `__proto__` initializers, optional chaining,
 and explicit resource-management declarations (`using`/`await using`)
 are explicit compilation errors. Anonymous function name inference and restricted

@@ -11,6 +11,10 @@ fn builtin_length(name: &str) -> Option<u8> {
         return Some(3);
     }
     Some(match name {
+        "GeneratorFunction"
+        | "Generator.prototype.next"
+        | "Generator.prototype.return"
+        | "Generator.prototype.throw" => 1,
         "TypedArray.prototype.copyWithin"
         | "TypedArray.prototype.slice"
         | "TypedArray.prototype.subarray"
@@ -361,6 +365,7 @@ pub(super) fn is_constructor(name: &str) -> bool {
             | "Object"
             | "Symbol"
             | "Function"
+            | "GeneratorFunction"
             | "Array"
             | "String"
             | "Number"
@@ -417,7 +422,7 @@ impl JsRuntime {
         Ok(())
     }
 
-    fn intrinsic_property(
+    pub(super) fn intrinsic_property(
         &mut self,
         id: u64,
         name: &str,

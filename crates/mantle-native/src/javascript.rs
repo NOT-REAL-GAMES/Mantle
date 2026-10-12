@@ -1433,42 +1433,15 @@ impl JsHost for WebHost {
         body: &[u16],
         url: &str,
     ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
-        let (compiled, profile) = rustscript_js::compile_function_profiled(
-            url,
-            parameters,
-            body,
-            self.trust,
-            rustscript_js::CompileLimits::default(),
-        );
-        self.external_active_time = self
-            .external_active_time
-            .saturating_add(profile.worker_active_time);
-        let units = parameters
-            .iter()
-            .fold(body.len(), |sum, value| sum.saturating_add(value.len()));
-        self.work_units.set(
-            self.work_units
-                .get()
-                .saturating_add(units.saturating_mul(2).div_ceil(16) as u64),
-        );
-        let stage = profile.phases.last().map(|entry| entry.phase);
-        compiled.map_err(|error| match error.kind {
-            rustscript_js::DiagnosticKind::Resource | rustscript_js::DiagnosticKind::Internal => {
-                JsException::resource(error.to_string())
-            }
-            rustscript_js::DiagnosticKind::Syntax
-                if matches!(
-                    stage,
-                    Some(
-                        rustscript_js::CompilePhase::Parser | rustscript_js::CompilePhase::Semantic
-                    )
-                ) =>
-            {
-                JsException::syntax_error(error.to_string())
-            }
-            // A lowering rejection must not be caught as a successful grammar probe.
-            _ => JsException::unsupported(error.to_string()),
-        })
+        self.compile_dynamic_function(parameters, body, url, false)
+    }
+    fn compile_generator_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
+        self.compile_dynamic_function(parameters, body, url, true)
     }
     fn compile_eval(
         &mut self,
@@ -3026,6 +2999,14 @@ impl JsHost for MeasuredHost<'_, '_> {
     ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
         self.host.compile_function(parameters, body, url)
     }
+    fn compile_generator_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
+        self.host.compile_generator_function(parameters, body, url)
+    }
     fn compile_eval(
         &mut self,
         source: &[u16],
@@ -3039,3 +3020,55 @@ impl JsHost for MeasuredHost<'_, '_> {
 #[cfg(test)]
 #[path = "javascript_host_tests.rs"]
 mod host_tests;
+
+impl WebHost {
+    fn compile_dynamic_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+        generator: bool,
+    ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
+        let compiler = if generator {
+            rustscript_js::compile_generator_function_profiled
+        } else {
+            rustscript_js::compile_function_profiled
+        };
+        let (compiled, profile) = compiler(
+            url,
+            parameters,
+            body,
+            self.trust,
+            rustscript_js::CompileLimits::default(),
+        );
+        self.external_active_time = self
+            .external_active_time
+            .saturating_add(profile.worker_active_time);
+        let units = parameters
+            .iter()
+            .fold(body.len(), |sum, value| sum.saturating_add(value.len()));
+        self.work_units.set(
+            self.work_units
+                .get()
+                .saturating_add(units.saturating_mul(2).div_ceil(16) as u64),
+        );
+        let stage = profile.phases.last().map(|entry| entry.phase);
+        compiled.map_err(|error| match error.kind {
+            rustscript_js::DiagnosticKind::Resource | rustscript_js::DiagnosticKind::Internal => {
+                JsException::resource(error.to_string())
+            }
+            rustscript_js::DiagnosticKind::Syntax
+                if matches!(
+                    stage,
+                    Some(
+                        rustscript_js::CompilePhase::Parser | rustscript_js::CompilePhase::Semantic
+                    )
+                ) =>
+            {
+                JsException::syntax_error(error.to_string())
+            }
+            // A lowering rejection must not be caught as a successful grammar probe.
+            _ => JsException::unsupported(error.to_string()),
+        })
+    }
+}

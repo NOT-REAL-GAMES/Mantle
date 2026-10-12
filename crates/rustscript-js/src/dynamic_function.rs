@@ -1,4 +1,5 @@
-//! CreateDynamicFunction validates FormalParameters and FunctionBody separately.
+//! CreateDynamicFunction validates FormalParameters and the selected function
+//! body grammar separately (ordinary FunctionBody or synchronous GeneratorBody).
 //! The bounded wrappers are parser contexts, never executable guest scripts.
 use super::*;
 use oxc_ast::ast::{Expression, Program, Statement};
@@ -6,9 +7,15 @@ use rustscript_vm::js::{JsDynamicFunction, JsInstruction};
 use std::sync::Arc;
 
 const PREFIX: &str = "(function anonymous(";
+const GENERATOR_PREFIX: &str = "(function* anonymous(";
 const MIDDLE: &str = "\n) {\n";
 const SUFFIX: &str = "\n})";
-const OVERHEAD: usize = PREFIX.len() + MIDDLE.len() + SUFFIX.len();
+fn prefix(generator: bool) -> &'static str {
+    if generator { GENERATOR_PREFIX } else { PREFIX }
+}
+fn overhead(generator: bool) -> usize {
+    prefix(generator).len() + MIDDLE.len() + SUFFIX.len()
+}
 
 /// Compile an ordinary Function constructor after the VM has converted every
 /// parameter argument, then the body argument, using intrinsic ToString.
@@ -26,7 +33,7 @@ pub fn compile_function_profiled(
     limits: CompileLimits,
 ) -> (Result<JsDynamicFunction, Diagnostic>, CompileProfile) {
     let (result, _, profile) =
-        compile_function_goal(source_url, parameters, body, trust, limits, true);
+        compile_function_goal(source_url, parameters, body, trust, limits, false, true);
     (result, profile.expect("profiling was requested"))
 }
 
@@ -43,6 +50,41 @@ pub fn compile_function_measured(
         trust,
         CompileLimits::default(),
         false,
+        false,
+    );
+    (result, active)
+}
+
+/// Compile a synchronous GeneratorFunction using the same bounded, isolated
+/// fragment parsing as Function, with GeneratorExpression/GeneratorBody goals.
+/// The returned target is not executed and is instantiated in the global realm
+/// by the host, independent of the caller's lexical environment.
+pub fn compile_generator_function_profiled(
+    source_url: &str,
+    parameters: &[Arc<[u16]>],
+    body: &[u16],
+    trust: SourceTrust,
+    limits: CompileLimits,
+) -> (Result<JsDynamicFunction, Diagnostic>, CompileProfile) {
+    let (result, _, profile) =
+        compile_function_goal(source_url, parameters, body, trust, limits, true, true);
+    (result, profile.expect("profiling was requested"))
+}
+
+pub fn compile_generator_function_measured(
+    source_url: &str,
+    parameters: &[Arc<[u16]>],
+    body: &[u16],
+    trust: SourceTrust,
+) -> (Result<JsDynamicFunction, Diagnostic>, Duration) {
+    let (result, active, _) = compile_function_goal(
+        source_url,
+        parameters,
+        body,
+        trust,
+        CompileLimits::default(),
+        true,
+        false,
     );
     (result, active)
 }
@@ -53,6 +95,7 @@ fn compile_function_goal(
     body: &[u16],
     trust: SourceTrust,
     limits: CompileLimits,
+    generator: bool,
     profiling: bool,
 ) -> (
     Result<JsDynamicFunction, Diagnostic>,
@@ -89,7 +132,14 @@ fn compile_function_goal(
             .spawn_scoped(scope, || {
                 let clock = JsActiveClock::start();
                 let mut profile = profiling.then(|| CompileProfile::new(CompileGoal::Script, 0));
-                let result = compile_inner(source_url, parameters, body, limits, profile.as_mut());
+                let result = compile_inner(
+                    source_url,
+                    parameters,
+                    body,
+                    limits,
+                    generator,
+                    profile.as_mut(),
+                );
                 let active = clock.elapsed();
                 if let Some(profile) = &mut profile {
                     profile.worker_active_time = active;
@@ -112,6 +162,7 @@ fn source_lengths(
     parameters: &[Arc<[u16]>],
     body: &[u16],
     limit: usize,
+    generator: bool,
 ) -> Result<(usize, usize), Diagnostic> {
     let resource = || {
         diagnostic(
@@ -123,7 +174,9 @@ fn source_lengths(
     // Each separator and UTF-16 unit requires at least one UTF-8 source byte.
     // Reject an excessive argument vector before walking its entries.
     let commas = parameters.len().saturating_sub(1);
-    let mut minimum = OVERHEAD.checked_add(commas).ok_or_else(resource)?;
+    let mut minimum = overhead(generator)
+        .checked_add(commas)
+        .ok_or_else(resource)?;
     if minimum > limit || minimum > u32::MAX as usize || body.len() > limit {
         return Err(resource());
     }
@@ -133,7 +186,7 @@ fn source_lengths(
             return Err(resource());
         }
     }
-    let mut total = OVERHEAD + commas;
+    let mut total = overhead(generator) + commas;
     let mut parameter_bytes = commas;
     for (index, units) in parameters
         .iter()
@@ -161,7 +214,10 @@ fn source_lengths(
             parameter_bytes += total - before;
         }
     }
-    Ok((parameter_bytes, total - OVERHEAD - parameter_bytes))
+    Ok((
+        parameter_bytes,
+        total - overhead(generator) - parameter_bytes,
+    ))
 }
 
 fn reserve_source(url: &str, bytes: usize) -> Result<String, Diagnostic> {
@@ -176,9 +232,9 @@ fn reserve_source(url: &str, bytes: usize) -> Result<String, Diagnostic> {
     Ok(source)
 }
 
-fn wrapper(url: &str, parameters: &str, body: &str) -> Result<String, Diagnostic> {
-    let mut source = reserve_source(url, OVERHEAD + parameters.len() + body.len())?;
-    source.push_str(PREFIX);
+fn wrapper(url: &str, parameters: &str, body: &str, generator: bool) -> Result<String, Diagnostic> {
+    let mut source = reserve_source(url, overhead(generator) + parameters.len() + body.len())?;
+    source.push_str(prefix(generator));
     source.push_str(parameters);
     source.push_str(MIDDLE);
     source.push_str(body);
@@ -203,8 +259,9 @@ fn validate_shape(
     ast: &Program<'_>,
     parameter_bytes: usize,
     body_bytes: usize,
+    generator: bool,
 ) -> Result<(), Diagnostic> {
-    let length = (OVERHEAD + parameter_bytes + body_bytes) as u32;
+    let length = (overhead(generator) + parameter_bytes + body_bytes) as u32;
     let failure = || {
         syntax(
             url,
@@ -227,19 +284,19 @@ fn validate_shape(
     let Some(body) = &function.body else {
         return Err(failure());
     };
-    let parameter_end = (PREFIX.len() + parameter_bytes + 2) as u32;
-    let body_start = (PREFIX.len() + parameter_bytes + 3) as u32;
+    let parameter_end = (prefix(generator).len() + parameter_bytes + 2) as u32;
+    let body_start = (prefix(generator).len() + parameter_bytes + 3) as u32;
     if statement.span != Span::new(0, length)
         || parenthesized.span != Span::new(0, length)
         || function.span != Span::new(1, length - 1)
-        || function.params.span != Span::new((PREFIX.len() - 1) as u32, parameter_end)
+        || function.params.span != Span::new((prefix(generator).len() - 1) as u32, parameter_end)
         || body.span != Span::new(body_start, length - 1)
         || function
             .id
             .as_ref()
             .is_none_or(|id| id.name.as_str() != "anonymous")
         || function.r#async
-        || function.generator
+        || function.generator != generator
     {
         return Err(failure());
     }
@@ -251,6 +308,7 @@ fn compile_inner(
     parameters: &[Arc<[u16]>],
     body: &[u16],
     limits: CompileLimits,
+    generator: bool,
     mut profile: Option<&mut CompileProfile>,
 ) -> Result<JsDynamicFunction, Diagnostic> {
     let quota = mantle_guard::Scope::with_profile(
@@ -266,9 +324,9 @@ fn compile_inner(
     phase.phase = CompilePhase::Source;
     let attempt = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let (parameter_bytes, body_bytes) =
-            source_lengths(url, parameters, body, limits.source_bytes)?;
+            source_lengths(url, parameters, body, limits.source_bytes, generator)?;
         if let Some(profile) = profile.as_deref_mut() {
-            profile.source_bytes = OVERHEAD + parameter_bytes + body_bytes;
+            profile.source_bytes = overhead(generator) + parameter_bytes + body_bytes;
         }
         let mut parameter_text = reserve_source(url, parameter_bytes)?;
         for (index, units) in parameters.iter().enumerate() {
@@ -292,7 +350,7 @@ fn compile_inner(
                 1 => ("", body_text.as_str()),
                 _ => (parameter_text.as_str(), body_text.as_str()),
             };
-            let source = wrapper(url, parameters, body)?;
+            let source = wrapper(url, parameters, body, generator)?;
             phase.next(&mut profile, CompilePhase::Parser);
             let allocator = Allocator::default();
             let parsed = parse_checked(
@@ -312,7 +370,7 @@ fn compile_inner(
                 // The body-only pass has an empty parameter prefix. Translate
                 // its body/suffix locations into the final synthesized source.
                 if pass == 1 {
-                    let body_start = (PREFIX.len() + MIDDLE.len() - 2) as u32;
+                    let body_start = (prefix(generator).len() + MIDDLE.len() - 2) as u32;
                     if error.start >= body_start {
                         error.start += parameter_bytes as u32;
                     }
@@ -322,12 +380,14 @@ fn compile_inner(
                 }
                 error
             })?;
-            validate_shape(url, &parsed, parameters.len(), body.len()).map_err(|mut error| {
-                if pass == 1 {
-                    error.end += parameter_bytes as u32;
-                }
-                error
-            })?;
+            validate_shape(url, &parsed, parameters.len(), body.len(), generator).map_err(
+                |mut error| {
+                    if pass == 1 {
+                        error.end += parameter_bytes as u32;
+                    }
+                    error
+                },
+            )?;
             if pass == 2 {
                 phase.next(&mut profile, CompilePhase::Lowering);
                 let program = lower::compile(url, &source, &parsed, limits, false)?;

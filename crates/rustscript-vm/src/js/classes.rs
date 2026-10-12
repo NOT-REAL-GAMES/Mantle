@@ -139,11 +139,12 @@ impl JsRuntime {
                 JsError::Verification("an arrow cannot be made into a method".into()).into(),
             );
         }
+        let generator = self.programs[program as usize].functions[definition as usize].generator;
         // The intrinsic transition cannot invoke guest property behavior. Its
-        // one descriptor scan compares only this fixed nine-unit string key.
+        // scan compares at most these three bounded metadata keys per property.
         self.charge(
             (object.properties.len() as u64)
-                .saturating_mul(10)
+                .saturating_mul(25)
                 .saturating_add(1),
         )?;
         let object = self.get_object_mut(function)?;
@@ -158,9 +159,14 @@ impl JsRuntime {
         *home_object = Some(home);
         *constructible = false;
         const PROTOTYPE: &[u16] = &[112, 114, 111, 116, 111, 116, 121, 112, 101];
-        object
-            .properties
-            .retain(|property| property.key.as_string() != Some(PROTOTYPE));
+        const CALLER: &[u16] = &[99, 97, 108, 108, 101, 114];
+        const ARGUMENTS: &[u16] = &[97, 114, 103, 117, 109, 101, 110, 116, 115];
+        object.properties.retain(|property| {
+            let name = property.key.as_string();
+            (generator || name != Some(PROTOTYPE))
+                && name != Some(CALLER)
+                && name != Some(ARGUMENTS)
+        });
         Ok(())
     }
     pub(super) fn class_method(

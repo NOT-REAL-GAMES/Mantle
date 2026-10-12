@@ -551,6 +551,15 @@ impl JsHost for ModernHost {
     ) -> Result<JsDynamicFunction, JsException> {
         self.compiler.compile_function(parameters, body, url)
     }
+    fn compile_generator_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<JsDynamicFunction, JsException> {
+        self.compiler
+            .compile_generator_function(parameters, body, url)
+    }
     fn compile_eval(
         &mut self,
         source: &[u16],
@@ -1251,10 +1260,13 @@ mod tests {
     }
     #[test]
     fn unsupported_lowering_and_dynamic_compilation_are_not_syntax_passes() {
-        let mut request = input("function* g(){}", "sloppy");
+        let mut request = input("async function* g(){}", "sloppy");
         request["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
         category(&case(request), "unsupported");
-        let report = case(input("try{eval('function* g(){}');}catch(e){}", "sloppy"));
+        let report = case(input(
+            "try{eval('async function* g(){}');}catch(e){}",
+            "sloppy",
+        ));
         category(&report, "unsupported");
         assert_eq!(report["dynamicCompilation"], true);
     }

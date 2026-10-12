@@ -133,6 +133,7 @@ impl Compiler<'_> {
             locals: vec![],
             lexicals: vec![],
             arrow: false,
+            generator: false,
             code: vec![],
             register_count: 0,
             strict,
@@ -207,7 +208,7 @@ impl Compiler<'_> {
         strict: bool,
         span: Span,
     ) -> R<u32> {
-        self.body_with_parameters(name, params, None, body, strict, span, false)
+        self.body_with_parameters(name, params, None, body, strict, span, false, false)
     }
     #[allow(clippy::too_many_arguments)]
     fn body_with_parameters(
@@ -219,6 +220,7 @@ impl Compiler<'_> {
         strict: bool,
         span: Span,
         arrow: bool,
+        generator: bool,
     ) -> R<u32> {
         if self.functions.len() >= self.limits.functions {
             return Err(self.err(span, "JavaScript function limit exceeded"));
@@ -237,6 +239,7 @@ impl Compiler<'_> {
             annex_declarations: BTreeMap::new(),
         };
         f.function.arrow = arrow;
+        f.function.generator = generator;
         if let Some(parameters) = parameters {
             let (names, plan) = self.parameter_metadata(parameters, body)?;
             f.function.params = names;
@@ -260,6 +263,12 @@ impl Compiler<'_> {
         for s in body {
             self.hoist(&mut f, s, true)?;
         }
+        if generator {
+            // EvaluateGeneratorBody performs FDI at the call, then suspends
+            // before evaluating any authored body statement. Parameter defaults
+            // and binding failures must therefore precede this boundary.
+            self.emit(&mut f, I::GeneratorStart, span)?;
+        }
         if f.function.name == "<script>" {
             f.completion = Some(self.constant(&mut f, self.script_completion.clone(), span)?);
         }
@@ -276,10 +285,10 @@ impl Compiler<'_> {
         Ok(index)
     }
     fn function(&mut self, parent: &FunctionBuilder, f: &Function<'_>) -> R<u32> {
-        if f.r#async || f.generator {
+        if f.r#async {
             return Err(self.err(
                 f.span,
-                "async and generator functions are not supported yet",
+                "async functions and async generators are not supported yet",
             ));
         }
         let body = f
@@ -300,6 +309,7 @@ impl Compiler<'_> {
             strict,
             f.span,
             false,
+            f.generator,
         )
     }
     fn declare(&mut self, f: &mut FunctionBuilder, name: String, span: Span) -> R<()> {
@@ -451,6 +461,7 @@ impl Compiler<'_> {
                 strict,
                 arrow.span,
                 true,
+                false,
             );
         }
         if self.functions.len() >= self.limits.functions {
@@ -1972,6 +1983,21 @@ impl Compiler<'_> {
     fn expr_inner(&mut self, f: &mut FunctionBuilder, e: &Expression<'_>) -> R<u16> {
         let span = e.span();
         match e {
+            Expression::YieldExpression(expression) => {
+                let value = if let Some(argument) = &expression.argument {
+                    self.expr(f, argument)?
+                } else {
+                    self.constant(f, C::Undefined, span)?
+                };
+                let dst = self.reg(f, span)?;
+                let instruction = if expression.delegate {
+                    I::YieldDelegate { dst, value }
+                } else {
+                    I::Yield { dst, value }
+                };
+                self.emit(f, instruction, span)?;
+                Ok(dst)
+            }
             Expression::BooleanLiteral(v) => self.constant(f, C::Boolean(v.value), span),
             Expression::NullLiteral(_) => self.constant(f, C::Null, span),
             Expression::NumericLiteral(v) => self.constant(f, C::Number(v.value), span),

@@ -789,6 +789,7 @@ fn descriptor_reads_live_mapped_argument_and_delete_removes_the_mapping() {
                 locals: Vec::new(),
                 lexicals: Vec::new(),
                 arrow: false,
+                generator: false,
                 strict: false,
                 register_count: 2,
                 locations: Vec::new(),

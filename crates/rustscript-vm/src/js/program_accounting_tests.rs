@@ -17,6 +17,7 @@ fn constant_program(units: usize) -> JsProgram {
         locals: Vec::new(),
         lexicals: Vec::new(),
         arrow: false,
+        generator: false,
         code,
         register_count: 1,
         strict: false,

@@ -80,7 +80,13 @@ impl Compiler<'_> {
         function: &Function<'_>,
     ) -> R<()> {
         let name = self.function_name(function)?;
-        if f.function.strict || f.annex_blocked.contains_key(&name) {
+        // Annex B.3.2 only bridges ordinary FunctionDeclarations. Block-scoped
+        // generator declarations remain lexical in sloppy code as well.
+        if function.generator
+            || function.r#async
+            || f.function.strict
+            || f.annex_blocked.contains_key(&name)
+        {
             return Ok(());
         }
         let enabled = if let Some(register) = f.annex_names.get(&name) {

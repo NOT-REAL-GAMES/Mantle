@@ -205,7 +205,7 @@ fn scope_and_syntax_errors_do_not_become_programs() {
     );
     let generator_error = compile(
         "fixture:future.js",
-        "function* f(){}",
+        "async function* f(){}",
         SourceTrust::TrustedFixture,
     )
     .unwrap_err();

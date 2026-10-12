@@ -7,6 +7,7 @@ pub(super) struct DynamicFunctionState {
     arguments: Vec<JsValue>,
     strings: Vec<Arc<[u16]>>,
     compiled: Option<(u32, u32)>,
+    generator: bool,
 }
 impl DynamicFunctionState {
     pub(super) fn trace(&self, pending: &mut Vec<u64>) {
@@ -32,9 +33,30 @@ impl DynamicFunctionState {
 impl JsRuntime {
     pub(super) fn construct_dynamic_function(
         &mut self,
+        arguments: Vec<JsValue>,
+        new_target: JsValue,
+        destination: Option<u16>,
+        host: &mut impl JsHost,
+    ) -> Result<InvocationResult, Fault> {
+        self.construct_dynamic_goal(arguments, new_target, destination, false, host)
+    }
+
+    pub(super) fn construct_dynamic_generator_function(
+        &mut self,
+        arguments: Vec<JsValue>,
+        new_target: JsValue,
+        destination: Option<u16>,
+        host: &mut impl JsHost,
+    ) -> Result<InvocationResult, Fault> {
+        self.construct_dynamic_goal(arguments, new_target, destination, true, host)
+    }
+
+    fn construct_dynamic_goal(
+        &mut self,
         mut arguments: Vec<JsValue>,
         new_target: JsValue,
         destination: Option<u16>,
+        generator: bool,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         // Reserve before retaining converted strings. These small transient
@@ -54,6 +76,7 @@ impl JsRuntime {
                 arguments,
                 strings,
                 compiled: None,
+                generator,
             })),
             None,
         )?;
@@ -147,14 +170,18 @@ impl JsRuntime {
                     let (body, parameters) = state.strings.split_last().ok_or_else(|| {
                         JsError::Internal("Function constructor body missing".into())
                     })?;
-                    let result = host.compile_function(parameters, body, "<Function>");
+                    let result = if state.generator {
+                        host.compile_generator_function(parameters, body, "<GeneratorFunction>")
+                    } else {
+                        host.compile_function(parameters, body, "<Function>")
+                    };
                     let compiled = self.finish_host(host, result)?;
                     let function = compiled.function;
                     if compiled
                         .program
                         .functions
                         .get(function as usize)
-                        .is_none_or(|f| f.arrow)
+                        .is_none_or(|f| f.arrow || f.generator != state.generator)
                         || function == compiled.program.entry
                     {
                         return Err(
@@ -184,7 +211,13 @@ impl JsRuntime {
                         )
                         .into());
                     }
-                    _ => self.function_prototype,
+                    _ => {
+                        if self.dynamic_function_state(id)?.generator {
+                            self.generator_function_prototype
+                        } else {
+                            self.function_prototype
+                        }
+                    }
                 };
                 // The name is metadata, not a named-expression self binding.
                 let value = self.closure(program, function, self.global_env)?;

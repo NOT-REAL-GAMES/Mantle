@@ -9,7 +9,7 @@
 //! a currently executing compilation/native builtin is not forcibly interrupted.
 use crate::{
     CompileGoal, CompileLimits, CompilePhase, Diagnostic, DiagnosticKind, SourceTrust,
-    compile_eval_profiled, compile_function_profiled, compile_profiled,
+    compile_eval_profiled, compile_profiled,
 };
 use rustscript_vm::js::{
     JsActiveClock, JsDynamicFunction, JsError, JsException, JsHost, JsLimits, JsProgram,
@@ -200,21 +200,15 @@ impl JsHost for Host {
         body: &[u16],
         url: &str,
     ) -> Result<JsDynamicFunction, JsException> {
-        let (result, profile) = compile_function_profiled(
-            url,
-            parameters,
-            body,
-            SourceTrust::UntrustedDocument,
-            CompileLimits::default(),
-        );
-        self.compiler_time = self
-            .compiler_time
-            .saturating_add(profile.worker_active_time);
-        let stage = profile
-            .phases
-            .last()
-            .map_or(CompilePhase::Worker, |phase| phase.phase);
-        self.dynamic_result(result.map_err(|diagnostic| CompileFailure { diagnostic, stage }))
+        self.compile_dynamic_function(parameters, body, url, false)
+    }
+    fn compile_generator_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<JsDynamicFunction, JsException> {
+        self.compile_dynamic_function(parameters, body, url, true)
     }
     fn compile_eval(
         &mut self,
@@ -628,6 +622,37 @@ impl Test262Runner {
     }
 }
 
+impl Host {
+    fn compile_dynamic_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+        generator: bool,
+    ) -> Result<JsDynamicFunction, JsException> {
+        let compiler = if generator {
+            crate::compile_generator_function_profiled
+        } else {
+            crate::compile_function_profiled
+        };
+        let (result, profile) = compiler(
+            url,
+            parameters,
+            body,
+            SourceTrust::UntrustedDocument,
+            CompileLimits::default(),
+        );
+        self.compiler_time = self
+            .compiler_time
+            .saturating_add(profile.worker_active_time);
+        let stage = profile
+            .phases
+            .last()
+            .map_or(CompilePhase::Worker, |phase| phase.phase);
+        self.dynamic_result(result.map_err(|diagnostic| CompileFailure { diagnostic, stage }))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -686,7 +711,7 @@ mod tests {
 
     #[test]
     fn unsupported_dynamic_source_is_never_a_passing_syntax_exception() {
-        let result = case("", "try { eval('function* g() {}'); } catch(e) {};");
+        let result = case("", "try { eval('async function* g() {}'); } catch(e) {};");
         assert_eq!(result["phase"], "test_runtime", "{result}");
         assert_eq!(result["category"], "unsupported");
         assert_eq!(result["dynamicCompilation"], true);
@@ -797,7 +822,7 @@ mod tests {
         assert_eq!(report["phase"], "test_runtime", "{report}");
         assert_eq!(report["category"], "resource");
         assert_eq!(report["harnessPreflight"], "passed");
-        let report = case("throw new Error('harness');\n", "function* g(){}");
+        let report = case("throw new Error('harness');\n", "async function* g(){}");
         assert_eq!(report["phase"], "harness_runtime", "{report}");
         assert_eq!(report["harnessPreflight"], "failed");
         assert_eq!(report["combinedFailure"]["category"], "unsupported");

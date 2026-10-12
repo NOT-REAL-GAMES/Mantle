@@ -13,6 +13,7 @@ fn definition() -> JsFunction {
         locals: Vec::new(),
         lexicals: Vec::new(),
         arrow: true,
+        generator: false,
         strict: false,
         code: vec![
             I::RestArguments { dst: 0, start: 0 },

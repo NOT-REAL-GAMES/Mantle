@@ -32,33 +32,15 @@ impl JsHost for Host {
         body: &[u16],
         url: &str,
     ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
-        let (result, profile) = rustscript_js::compile_function_profiled(
-            url,
-            parameters,
-            body,
-            SourceTrust::UntrustedDocument,
-            rustscript_js::CompileLimits::default(),
-        );
-        self.compiler_time = self
-            .compiler_time
-            .saturating_add(profile.worker_active_time);
-        let stage = profile.phases.last().map(|entry| entry.phase);
-        result.map_err(|error| match error.kind {
-            DiagnosticKind::Resource | DiagnosticKind::Internal => {
-                JsException::resource(error.to_string())
-            }
-            DiagnosticKind::Syntax
-                if matches!(
-                    stage,
-                    Some(
-                        rustscript_js::CompilePhase::Parser | rustscript_js::CompilePhase::Semantic
-                    )
-                ) =>
-            {
-                JsException::syntax_error(error.to_string())
-            }
-            _ => JsException::unsupported(error.to_string()),
-        })
+        self.compile_dynamic_function(parameters, body, url, false)
+    }
+    fn compile_generator_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+    ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
+        self.compile_dynamic_function(parameters, body, url, true)
     }
     fn compile_eval(
         &mut self,
@@ -145,4 +127,47 @@ fn main() {
         std::process::exit(1);
     }
     println!("{}", normalized(&runtime.get_global("result")));
+}
+
+impl Host {
+    fn compile_dynamic_function(
+        &mut self,
+        parameters: &[std::sync::Arc<[u16]>],
+        body: &[u16],
+        url: &str,
+        generator: bool,
+    ) -> Result<rustscript_vm::js::JsDynamicFunction, JsException> {
+        let compiler = if generator {
+            rustscript_js::compile_generator_function_profiled
+        } else {
+            rustscript_js::compile_function_profiled
+        };
+        let (result, profile) = compiler(
+            url,
+            parameters,
+            body,
+            SourceTrust::UntrustedDocument,
+            rustscript_js::CompileLimits::default(),
+        );
+        self.compiler_time = self
+            .compiler_time
+            .saturating_add(profile.worker_active_time);
+        let stage = profile.phases.last().map(|entry| entry.phase);
+        result.map_err(|error| match error.kind {
+            DiagnosticKind::Resource | DiagnosticKind::Internal => {
+                JsException::resource(error.to_string())
+            }
+            DiagnosticKind::Syntax
+                if matches!(
+                    stage,
+                    Some(
+                        rustscript_js::CompilePhase::Parser | rustscript_js::CompilePhase::Semantic
+                    )
+                ) =>
+            {
+                JsException::syntax_error(error.to_string())
+            }
+            _ => JsException::unsupported(error.to_string()),
+        })
+    }
 }
