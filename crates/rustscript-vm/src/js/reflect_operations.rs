@@ -58,7 +58,7 @@ impl JsRuntime {
         if name == "Reflect.apply" {
             // IsCallable includes class functions whose eventual [[Call]] throws.
             // Validate it before even testing whether argumentsList is an object.
-            if self.type_of(&target) != "function" {
+            if !self.is_callable(&target) {
                 return Err(JsException::type_error("Reflect.apply target is not callable").into());
             }
             let helper = self.reflect_arguments_helper(false)?;

@@ -313,7 +313,7 @@ impl JsRuntime {
                         arg(0),
                         arg(1),
                         JsValue::Boolean(regex.is_some()),
-                        JsValue::Boolean(self.type_of(&arg(1)) == "function"),
+                        JsValue::Boolean(self.is_callable(&arg(1))),
                         converter,
                         finish,
                     ],
@@ -325,7 +325,7 @@ impl JsRuntime {
             "[[content.replaceFinish]]" => {
                 let text = self.coerce_units(&arg(0))?;
                 let matches = self.content_matches(&arg(1), &text)?;
-                if self.type_of(&arg(2)) == "function" {
+                if self.is_callable(&arg(2)) {
                     return self.content_replace_callback(text, matches, arg(2), destination, host);
                 }
                 {
@@ -526,9 +526,21 @@ impl JsRuntime {
         c.get(13, 1, 11);
         c.emit(I::Binary {
             dst: 12,
-            op: B::NotEqual,
+            op: B::StrictNotEqual,
             left: 13,
             right: 6,
+        });
+        c.emit(I::Binary {
+            dst: 18,
+            op: B::StrictNotEqual,
+            left: 13,
+            right: 5,
+        });
+        c.emit(I::Binary {
+            dst: 12,
+            op: B::BitAnd,
+            left: 12,
+            right: 18,
         });
         let skip_source = c.emit(I::JumpIfFalse {
             condition: 12,

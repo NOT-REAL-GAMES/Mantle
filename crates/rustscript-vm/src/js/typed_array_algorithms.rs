@@ -320,7 +320,7 @@ impl JsRuntime {
             }
             "mapper" => {
                 let value = arg(1);
-                if value != JsValue::Undefined && self.type_of(&value) != "function" {
+                if value != JsValue::Undefined && !self.is_callable(&value) {
                     return Err(
                         JsException::type_error("typed-array mapper is not callable").into(),
                     );
@@ -329,7 +329,7 @@ impl JsRuntime {
             }
             "method" => match arg(1) {
                 JsValue::Null | JsValue::Undefined => JsValue::Undefined,
-                value if self.type_of(&value) == "function" => value,
+                value if self.is_callable(&value) => value,
                 _ => return Err(JsException::type_error("iterator method is not callable").into()),
             },
             "object" => self.box_value(arg(1))?,

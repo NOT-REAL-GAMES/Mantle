@@ -203,9 +203,7 @@ impl JsRuntime {
     ) -> Result<InvocationResult, Fault> {
         let method = name.strip_prefix("Array.prototype.").ok_or_else(invalid)?;
         let first = args.first().cloned().unwrap_or(JsValue::Undefined);
-        if method == "toSorted"
-            && !matches!(first, JsValue::Undefined)
-            && self.type_of(&first) != "function"
+        if method == "toSorted" && !matches!(first, JsValue::Undefined) && !self.is_callable(&first)
         {
             return Err(JsException::type_error("array comparator is not callable").into());
         }
@@ -561,7 +559,7 @@ impl JsRuntime {
                 self.arguments_value_ref(&list, at)?.clone()
             }
             "callable" => {
-                if self.type_of(&arg(1)) != "function" {
+                if !self.is_callable(&arg(1)) {
                     return Err(JsException::type_error("array callback is not callable").into());
                 }
                 JsValue::Undefined

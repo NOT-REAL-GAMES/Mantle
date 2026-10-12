@@ -67,14 +67,6 @@ impl JsRuntime {
                 name: "hint".into(),
             },
             I::Constant {
-                dst: 2,
-                value: C::String(key("object").into()),
-            },
-            I::Constant {
-                dst: 3,
-                value: C::String(key("function").into()),
-            },
-            I::Constant {
                 dst: 4,
                 value: C::Null,
             },
@@ -86,38 +78,13 @@ impl JsRuntime {
         fn return_if_primitive(code: &mut Vec<I>, value: u16) {
             code.push(I::Unary {
                 dst: 8,
-                op: JsUnaryOp::TypeOf,
+                op: JsUnaryOp::IsObject,
                 value,
             });
-            code.push(I::Binary {
+            code.push(I::Unary {
                 dst: 9,
-                op: B::StrictNotEqual,
-                left: 8,
-                right: 2,
-            });
-            code.push(I::Binary {
-                dst: 10,
-                op: B::StrictNotEqual,
-                left: 8,
-                right: 3,
-            });
-            code.push(I::Binary {
-                dst: 9,
-                op: B::BitAnd,
-                left: 9,
-                right: 10,
-            });
-            let jump = code.len();
-            code.push(I::JumpIfFalse {
-                condition: 9,
-                target: jump + 2,
-            });
-            code.push(I::Return { value });
-            code.push(I::Binary {
-                dst: 9,
-                op: B::StrictEqual,
-                left: value,
-                right: 4,
+                op: JsUnaryOp::Not,
+                value: 8,
             });
             let jump = code.len();
             code.push(I::JumpIfFalse {
@@ -208,15 +175,9 @@ impl JsRuntime {
                 key: method,
             });
             code.push(I::Unary {
-                dst: 8,
-                op: JsUnaryOp::TypeOf,
-                value: 11,
-            });
-            code.push(I::Binary {
                 dst: 9,
-                op: B::StrictEqual,
-                left: 8,
-                right: 3,
+                op: JsUnaryOp::IsCallable,
+                value: 11,
             });
             let skip = code.len();
             code.push(I::JumpIfFalse {
@@ -354,9 +315,10 @@ impl JsRuntime {
         let fallback = match &this {
             JsValue::Object(id) => match &self.get_object(*id)?.kind {
                 ObjectKind::Array(_) => "Array",
-                ObjectKind::Function { .. } | ObjectKind::Builtin(_) | ObjectKind::Bound { .. } => {
-                    "Function"
-                }
+                ObjectKind::Function { .. }
+                | ObjectKind::Builtin(_)
+                | ObjectKind::Bound { .. }
+                | ObjectKind::IsHtmlDda => "Function",
                 ObjectKind::Date(_) => "Date",
                 ObjectKind::Boxed(JsValue::String(_)) => "String",
                 ObjectKind::Boxed(JsValue::Number(_)) => "Number",
@@ -649,7 +611,7 @@ impl JsRuntime {
             }
             ObjectKind::Date(_) => ["Date.prototype.toString", "Date.prototype.valueOf"],
             ObjectKind::Array(_) => ["Array.prototype.toString", "Object.prototype.valueOf"],
-            ObjectKind::Builtin(_) | ObjectKind::Bound { .. } => {
+            ObjectKind::Builtin(_) | ObjectKind::Bound { .. } | ObjectKind::IsHtmlDda => {
                 ["Function.prototype.toString", "Object.prototype.valueOf"]
             }
             ObjectKind::Boxed(JsValue::Symbol(_)) => {

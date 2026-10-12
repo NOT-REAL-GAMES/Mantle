@@ -6,7 +6,8 @@
 //! all harness scripts and the test, with unchanged production compiler/VM limits.
 //! Module evaluation/linking, async completion and agents remain explicit
 //! blockers. The runner's $262 object exposes its actual realm global and the
-//! VM's real buffer-detach operation. Access to remaining host capabilities
+//! VM's real buffer-detach operation and branded callable IsHTMLDDA object.
+//! Access to remaining host capabilities
 //! terminates as unsupported even inside try/catch.
 use crate::test262::{
     CompileFailure, Host, bounded, compile_script, runtime_failure, statistics,
@@ -33,7 +34,7 @@ Object.defineProperty($262, 'createRealm', {get:__mantle262MissingHost, configur
 Object.defineProperty($262, 'evalScript', {get:__mantle262MissingHost, configurable:true});
 Object.defineProperty($262, 'gc', {get:__mantle262MissingHost, configurable:true});
 Object.defineProperty($262, 'agent', {get:__mantle262MissingHost, configurable:true});
-Object.defineProperty($262, 'IsHTMLDDA', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'IsHTMLDDA', {value:__mantle262IsHTMLDDA, writable:true, configurable:true});
 Object.defineProperty($262, 'AbstractModuleSource', {get:__mantle262MissingHost, configurable:true});
 Object.defineProperty(globalThis, 'print', {value:(function(S, emit) {
   return function print(value) { emit(S(value)); };
@@ -41,6 +42,7 @@ Object.defineProperty(globalThis, 'print', {value:(function(S, emit) {
 delete globalThis.__mantle262MissingHost;
 delete globalThis.__mantle262Print;
 delete globalThis.__mantle262Detach;
+delete globalThis.__mantle262IsHTMLDDA;
 "#;
 const HOST_URL: &str = "test262:host-setup";
 const ERRORS: &[&str] = &[
@@ -727,6 +729,8 @@ impl ModernTest262Runner {
                                 | "$262.global"
                                 | "detachArrayBuffer"
                                 | "$262.detachArrayBuffer"
+                                | "IsHTMLDDA"
+                                | "$262.IsHTMLDDA"
                         )
                     })
                     .collect();
@@ -799,6 +803,14 @@ impl ModernTest262Runner {
                 );
                 match runtime.create_array_buffer_detacher() {
                     Ok(detach) => runtime.define_global("__mantle262Detach", detach),
+                    Err(error) => {
+                        let report = runtime_failure(&runtime, &error, "host_setup");
+                        self.runtime = Some(runtime);
+                        return Some(self.finish(report));
+                    }
+                }
+                match runtime.create_is_html_dda() {
+                    Ok(value) => runtime.define_global("__mantle262IsHTMLDDA", value),
                     Err(error) => {
                         let report = runtime_failure(&runtime, &error, "host_setup");
                         self.runtime = Some(runtime);
@@ -1327,7 +1339,6 @@ mod tests {
             "try{eval('$262.evalScript');}catch(e){}",
             "try{$262.gc();}catch(e){}",
             "try{$262.agent;}catch(e){}",
-            "try{$262.IsHTMLDDA;}catch(e){}",
             "try{$262.AbstractModuleSource;}catch(e){}",
         ] {
             let report = case(input(source, "sloppy"));
@@ -1353,7 +1364,7 @@ mod tests {
                 throw new Error('host is not ordinary');
             if (typeof $262.detachArrayBuffer !== 'function')
                 throw new Error('missing detach');
-            if ('__mantle262Detach' in globalThis || '__mantle262MissingHost' in globalThis || '__mantle262Print' in globalThis)
+            if ('__mantle262Detach' in globalThis || '__mantle262MissingHost' in globalThis || '__mantle262Print' in globalThis || '__mantle262IsHTMLDDA' in globalThis)
                 throw new Error('private host hooks leaked');
             var d = Object.getOwnPropertyDescriptor(globalThis, '$262');
             if (!d.writable || !d.configurable || d.enumerable)

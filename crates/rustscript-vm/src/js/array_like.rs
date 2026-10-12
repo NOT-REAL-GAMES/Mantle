@@ -209,7 +209,7 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         let object = if name == "Function.prototype.apply" {
-            if self.type_of(&this) != "function" {
+            if !self.is_callable(&this) {
                 return Err(JsException::type_error("apply receiver is not callable").into());
             }
             this
@@ -307,7 +307,7 @@ impl JsRuntime {
                         || matches!((&left,&right),(JsValue::Number(a),JsValue::Number(b))if a.is_nan()&&b.is_nan()),
                 )
             }
-            "callable" => JsValue::Boolean(self.type_of(&arg(1)) == "function"),
+            "callable" => JsValue::Boolean(self.is_callable(&arg(1))),
             "object" => {
                 if !is_object(&arg(1)) {
                     return Err(

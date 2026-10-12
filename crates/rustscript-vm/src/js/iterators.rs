@@ -1077,9 +1077,21 @@ impl JsRuntime {
         c.constant(6, C::Null);
         c.emit(I::Binary {
             dst: 7,
-            op: JsBinaryOp::Equal,
+            op: JsBinaryOp::StrictEqual,
             left: 9,
             right: 6,
+        });
+        c.emit(I::Binary {
+            dst: 10,
+            op: JsBinaryOp::StrictEqual,
+            left: 9,
+            right: 5,
+        });
+        c.emit(I::Binary {
+            dst: 7,
+            op: JsBinaryOp::BitOr,
+            left: 7,
+            right: 10,
         });
         let present = c.emit(I::JumpIfFalse {
             condition: 7,

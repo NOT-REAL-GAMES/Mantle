@@ -143,7 +143,7 @@ impl JsRuntime {
             }
             "[[descriptor.accessor]]" => {
                 let value = arg(0);
-                if !matches!(value, JsValue::Undefined) && self.type_of(&value) != "function" {
+                if !matches!(value, JsValue::Undefined) && !self.is_callable(&value) {
                     return Err(JsException::type_error("accessor must be a function").into());
                 }
                 value

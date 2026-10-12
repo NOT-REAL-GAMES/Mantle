@@ -27,7 +27,7 @@ impl JsRuntime {
         destination: Option<u16>,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
-        if self.type_of(&target) != "function" {
+        if !self.is_callable(&target) {
             return Err(JsException::type_error("bind receiver is not callable").into());
         }
         let JsValue::Object(target_id) = target else {

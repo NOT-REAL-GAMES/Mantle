@@ -183,7 +183,7 @@ impl JsRuntime {
             "Array.prototype.sort" => {
                 // Reject before ToObject/Get(length), matching current ECMA-262.
                 // ES5 leaves behavior with an inconsistent comparator unspecified.
-                if !matches!(arg(0), JsValue::Undefined) && self.type_of(&arg(0)) != "function" {
+                if !matches!(arg(0), JsValue::Undefined) && !self.is_callable(&arg(0)) {
                     return Err(JsException::type_error("array callback is not callable").into());
                 }
                 if matches!(this, JsValue::Null | JsValue::Undefined) {
@@ -299,7 +299,7 @@ impl JsRuntime {
                 // Logical length is independent of storage capacity (ES2025 ToLength).
                 let length = array_like::to_length(self.number_value(&arg(0))?);
                 if name != "[[array.searchLength]]"
-                    && self.type_of(&arg(1)) != "function"
+                    && !self.is_callable(&arg(1))
                     && !(name == "[[array.sortLength]]" && matches!(arg(1), JsValue::Undefined))
                 {
                     return Err(JsException::type_error("array callback is not callable").into());

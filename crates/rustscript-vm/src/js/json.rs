@@ -198,7 +198,7 @@ impl JsRuntime {
                                 JsValue::string("toISOString"),
                             )),
                             2 => {
-                                if self.type_of(&arg(1)) != "function" {
+                                if !self.is_callable(&arg(1)) {
                                     Err(JsException::type_error("toISOString is not callable")
                                         .into())
                                 } else {

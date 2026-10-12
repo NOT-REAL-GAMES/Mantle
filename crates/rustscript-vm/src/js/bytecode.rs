@@ -86,6 +86,9 @@ pub enum JsUnaryOp {
     Plus,
     BitNot,
     TypeOf,
+    /// Internal predicates; never implemented using observable typeof.
+    IsCallable,
+    IsObject,
     Void,
 }
 #[derive(Clone, Copy, Debug)]

@@ -90,7 +90,7 @@ impl JsRuntime {
         let first = args.first().cloned().unwrap_or(JsValue::Undefined);
         if matches!(method, "sort" | "toSorted")
             && !matches!(first, JsValue::Undefined)
-            && self.type_of(&first) != "function"
+            && !self.is_callable(&first)
         {
             return Err(JsException::type_error("typed-array comparator is not callable").into());
         }
@@ -326,7 +326,7 @@ impl JsRuntime {
         let op = String::from_utf16(&op).map_err(|_| invalid())?;
         let value = match op.as_str() {
             "callable" => {
-                if self.type_of(&arg(1)) != "function" {
+                if !self.is_callable(&arg(1)) {
                     return Err(
                         JsException::type_error("typed-array callback is not callable").into(),
                     );

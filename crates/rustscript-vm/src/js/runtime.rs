@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::regexp::{Match, Regex};
+use super::value::IS_HTML_DDA_BIT;
 use super::*;
 
 #[path = "annex_b.rs"]
@@ -51,6 +52,9 @@ mod generators;
 mod generators_tests;
 #[path = "inspection.rs"]
 mod inspection;
+#[cfg(test)]
+#[path = "is_html_dda_tests.rs"]
+mod is_html_dda_tests;
 #[path = "iterators.rs"]
 mod iterators;
 #[path = "json.rs"]
@@ -100,6 +104,11 @@ pub use inspection::JsExceptionInfo;
 const MAX_HEAP: usize = 32 * 1024 * 1024;
 const MAX_PROGRAMS: usize = 256;
 static NEXT_REALM: AtomicU64 = AtomicU64::new(1);
+// 31 realm bits and 32 local bits leave the high identity bit to IsHTMLDDA.
+// Keep the terminal sentinel rather than wrapping/reusing a realm namespace.
+fn next_realm_namespace(next: u64) -> Option<u64> {
+    (next != 0 && next < (1 << 31)).then(|| next + 1)
+}
 type Key = JsPropertyKey;
 
 #[derive(Clone, Debug)]
@@ -301,6 +310,7 @@ struct Property {
 #[derive(Clone, Debug)]
 enum ObjectKind {
     Ordinary,
+    IsHtmlDda,
     Generator(Box<generators::Generator>),
     IteratorRecord(Box<iterators::IteratorRecord>),
     ArgumentList(Box<arguments_list::ArgumentList>),
@@ -593,9 +603,12 @@ impl JsRuntime {
         limits.frames = limits.frames.clamp(1, 128);
         limits.registers = limits.registers.clamp(1, 100_000);
         limits.pending_jobs = limits.pending_jobs.clamp(1, 1024);
-        let realm = NEXT_REALM.fetch_add(1, Ordering::Relaxed) << 32;
+        let realm = NEXT_REALM
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, next_realm_namespace)
+            .ok()
+            .map(|realm| realm << 32);
         let mut runtime = Self {
-            realm,
+            realm: realm.unwrap_or(0),
             next_id: 1,
             heap: gc_heap::Heap::default(),
             programs: Vec::new(),
@@ -663,10 +676,18 @@ impl JsRuntime {
             unsupported_reason: [0; 1024],
             unsupported_reason_len: 0,
         };
-        if let Err(error) = runtime.initialize() {
+        if realm.is_none() {
+            runtime.deferred_fault = Some(JsError::Resource("realm identity exhausted".into()));
+        } else if let Err(error) = runtime.initialize() {
             runtime.deferred_fault = Some(error);
         }
         runtime
+    }
+    /// Create the callable Annex B IsHTMLDDA test-host object. It has ordinary
+    /// properties and a guest-unforgeable identity brand; this is not a DOM
+    /// document.all/HTMLAllCollection implementation. No global is installed.
+    pub fn create_is_html_dda(&mut self) -> Result<JsValue, JsError> {
+        self.object(ObjectKind::IsHtmlDda, Some(self.function_prototype))
     }
     pub fn stats(&self) -> &JsStats {
         &self.stats
@@ -1142,8 +1163,17 @@ impl JsRuntime {
         }
     }
     fn allocate(&mut self, entry: HeapEntry) -> Result<u64, JsError> {
+        if self.realm == 0 {
+            return Err(JsError::Resource("realm identity exhausted".into()));
+        }
         self.charge_bytes(entry_bytes(&entry))?;
-        let id = self.realm | u64::from(self.next_id);
+        let brand = if matches!(&entry, HeapEntry::Object(object) if matches!(object.kind, ObjectKind::IsHtmlDda))
+        {
+            IS_HTML_DDA_BIT
+        } else {
+            0
+        };
+        let id = self.realm | u64::from(self.next_id) | brand;
         self.next_id = self
             .next_id
             .checked_add(1)
@@ -2304,6 +2334,8 @@ impl JsRuntime {
                         JsValue::Number(f64::from(!to_i32(self.number_value(&value)?)))
                     }
                     JsUnaryOp::TypeOf => JsValue::string(self.type_of(&value)),
+                    JsUnaryOp::IsCallable => JsValue::Boolean(self.is_callable(&value)),
+                    JsUnaryOp::IsObject => JsValue::Boolean(is_object(&value)),
                     JsUnaryOp::Void => JsValue::Undefined,
                 };
                 self.put(dst, result)?;
@@ -3025,6 +3057,22 @@ impl JsRuntime {
                 // bound-chain scratch or looking up the kind repeatedly.
                 let builtin = match &self.get_object(id)?.kind {
                     ObjectKind::Function { .. } => None,
+                    ObjectKind::IsHtmlDda => {
+                        self.charge_category(args.len() as u64 + 1, ChargeKind::Arguments)?;
+                        if construct {
+                            return Err(
+                                JsException::type_error("IsHTMLDDA is not a constructor").into()
+                            );
+                        }
+                        let value = if args.is_empty()
+                            || matches!(args.first(), Some(JsValue::String(text)) if text.is_empty())
+                        {
+                            JsValue::Null
+                        } else {
+                            JsValue::Undefined
+                        };
+                        return Ok(InvocationResult::Value(value));
+                    }
                     ObjectKind::Builtin(name) => Some(name.clone()),
                     ObjectKind::Bound { .. } => {
                         let (callee, this, args, new_target) = self.flatten_bound_arguments(
@@ -3118,6 +3166,22 @@ impl JsRuntime {
             _ => Err(JsException::type_error("value is not callable").into()),
         }
     }
+    /// Internal [[Call]] capability is independent from observable typeof.
+    fn is_callable(&self, value: &JsValue) -> bool {
+        match value {
+            JsValue::HostFunction(_) => true,
+            JsValue::Object(id) => self.get_object(*id).is_ok_and(|object| {
+                matches!(
+                    object.kind,
+                    ObjectKind::Function { .. }
+                        | ObjectKind::Builtin(_)
+                        | ObjectKind::Bound { .. }
+                        | ObjectKind::IsHtmlDda
+                )
+            }),
+            _ => false,
+        }
+    }
     fn type_of(&self, value: &JsValue) -> &'static str {
         if let JsValue::Object(id) = value
             && self.get_object(*id).is_ok_and(|object| {
@@ -3138,7 +3202,7 @@ impl JsRuntime {
             match &object.kind {
                 ObjectKind::Boxed(value) => return Ok(value.clone()),
                 ObjectKind::Date(value) => return Ok(JsValue::Number(*value)),
-                ObjectKind::Builtin(_) | ObjectKind::Bound { .. } => {
+                ObjectKind::Builtin(_) | ObjectKind::Bound { .. } | ObjectKind::IsHtmlDda => {
                     // These kinds use the same native-function representation
                     // as Function.prototype.toString. Guest source is not
                     // substituted; its conversion remains explicitly gated.
@@ -3329,7 +3393,7 @@ impl JsRuntime {
             }
             O::InstanceOf => {
                 self.guard_symbol_instanceof(&right, host)?;
-                if self.type_of(&right) != "function" {
+                if !self.is_callable(&right) {
                     return Err(JsException::type_error(
                         "right side of instanceof is not callable",
                     )
@@ -3416,8 +3480,14 @@ impl JsRuntime {
         if std::mem::discriminant(left) == std::mem::discriminant(right) {
             return Ok(strict_equal(left, right));
         }
-        // IsLooselyEqual only pairs null with undefined. Boolean conversion
-        // must not also coerce the other operand's null into numeric zero.
+        // Annex B pairs the branded Object with null/undefined without any
+        // guest conversion. All other object comparisons retain normal rules.
+        if (left.is_html_dda() && matches!(right, JsValue::Null | JsValue::Undefined))
+            || (right.is_html_dda() && matches!(left, JsValue::Null | JsValue::Undefined))
+        {
+            return Ok(true);
+        }
+        // Boolean conversion must not coerce the other operand's null to zero.
         if matches!(left, JsValue::Null | JsValue::Undefined)
             || matches!(right, JsValue::Null | JsValue::Undefined)
         {
@@ -4530,7 +4600,7 @@ impl JsRuntime {
                 return self.call_function_bind_metadata(name, args);
             }
             "Function.prototype.toString" => {
-                if self.type_of(&this) != "function" {
+                if !self.is_callable(&this) {
                     return Err(JsException::type_error("receiver is not callable").into());
                 }
                 if matches!(&this, JsValue::Object(id) if self.get_object(*id).is_ok_and(|object|matches!(object.kind,ObjectKind::Function { .. })))
@@ -4739,7 +4809,7 @@ impl JsRuntime {
                 return Ok(InvocationResult::Frame);
             }
             "queueMicrotask" => {
-                if self.type_of(&arg(0)) != "function" {
+                if !self.is_callable(&arg(0)) {
                     return Err(
                         JsException::type_error("microtask callback is not callable").into(),
                     );
@@ -4959,7 +5029,7 @@ impl JsRuntime {
             _ if name.starts_with("Array.prototype.") => {
                 return self.call_array_like(name, this, args, destination, host);
             }
-            "String.prototype.replace" if self.type_of(&arg(1)) == "function" => {
+            "String.prototype.replace" if self.is_callable(&arg(1)) => {
                 return self.replace_callback(this, args, destination, host);
             }
             _ if name.starts_with("String.prototype.") => {
@@ -5156,7 +5226,7 @@ impl JsRuntime {
                 let value = self.get(&descriptor, &pkey(field), host)?;
                 let value = if matches!(value, JsValue::Undefined) {
                     None
-                } else if self.type_of(&value) == "function" {
+                } else if self.is_callable(&value) {
                     Some(value)
                 } else {
                     return Err(JsException::type_error("accessor must be a function").into());
@@ -5763,7 +5833,7 @@ impl JsRuntime {
                 JsValue::utf16(text.repeat(count))
             }
             "String.prototype.replace" => {
-                if self.type_of(&arg(1)) == "function" {
+                if self.is_callable(&arg(1)) {
                     return Err(
                         JsException::type_error("replacement callback dispatch invariant").into(),
                     );
@@ -6367,7 +6437,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                                             * (96 + std::mem::size_of::<JsValue>()),
                                     )
                         }
-                        ObjectKind::Array(_) | ObjectKind::Ordinary => {
+                        ObjectKind::Array(_) | ObjectKind::Ordinary | ObjectKind::IsHtmlDda => {
                             (object.properties.capacity() * std::mem::size_of::<Property>())
                                 .saturating_sub(
                                     object.properties.len() * (96 + std::mem::size_of::<JsValue>()),

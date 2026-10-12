@@ -3,6 +3,100 @@
 Date: 2026-10-12. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Compatibility foundation: IsHTMLDDA
+
+The VM now supplies a real callable IsHTMLDDA object for the modern Test262
+host. Internal Object/IsCallable checks are separate from observable `typeof`:
+the object is false under Boolean conversion, reports `"undefined"` under
+`typeof`, and compares loosely equal to null/undefined without conversion.
+Strict identity, properties, argument defaults, prototypes and GC roots retain
+ordinary Object behavior. Calls with no argument or an empty first String return
+null; other calls return undefined without coercion. This test host does not
+implement DOM `document.all` or HTMLAllCollection, and installs no page API.
+
+The guest-unforgeable brand uses a reserved object-identity bit, preserving the
+existing value representation and complete heap identities. Realm allocation
+cannot wrap into that bit. Calls validate the actual local heap kind; stale,
+foreign and fabricated handles are not callable. Creation, properties, callbacks
+and saved roots use existing resource accounting. Primitive conversion, JSON,
+array/typed-array callbacks, descriptors, bind/apply and reflection use actual
+callability. IteratorClose and Object.assign now exclude only exact null and
+undefined; loose nullish checks would incorrectly skip this real object.
+
+The unchanged **35-source / 70-variant** selection records **48 pass / 2 fail /
+20 unsupported** in both the Release CLI and complete native run. All 70 had
+been unsupported. Of the 60 previously stopped by host admission, 48 now pass,
+two reach the missing `String.prototype.matchAll`, and ten reach explicit custom
+String symbol-protocol guards. The other ten retain earlier nullish-coalescing,
+logical-assignment or async-iteration syntax blockers. All 48 gains have positive
+metadata: **36 normal-behavior checks and 12 expected-TypeError validations**.
+No absent-API incidental gain was found. Error-only iterator assertions alone do
+not prove invocation; separate positive VM and frontend tests cover actual calls.
+CLI UTC/external wall deadlines and native cooperative active-work deadlines
+remain distinct. No original test source, variant, quota or verdict was changed.
+
+The full macOS native Release run completes **80,410/80,410** with **49,578 pass /
+6,393 fail / 24,290 unsupported / 84 harness / 65 resource**, and zero timeout,
+internal, verification or protocol outcomes. All **49,530 previous passes remain**;
+all 48 gains and both newly reachable failures are in the frozen selection.
+There are no new resource outcomes. Ordered identities, metadata, source hashes,
+package pins and unchanged limits were compared with committed `4cf7e0f`.
+The raw pass share is **61.66%**, not a conformance or project-completion measure.
+Historical incidental-pass qualifications remain. The first report-comparison
+attempt failed because its wrapper omitted an eagerly read phone argument default;
+that tooling failure is preserved, the wrapper was corrected, and the unchanged
+terminal report passed comparison without another guest run.
+
+Portable verification passes **1,512 Rust tests / 3,186 Node tests**, formatting,
+all-target workspace Clippy, WASM build/Clippy and the standalone native probe.
+The two existing Rust ignores remain; Node skips none. The **29 new tests** cover
+coercion, genuine callability, descriptors, JSON, exact defaults, iteration,
+nonconstruction, realm identity, GC, allocation rejection and cancellation.
+Ordinary Node has no real IsHTMLDDA host object; its value was not replaced with
+an undefined shim for differential testing. Standalone probes do not establish
+the page-WASM native-import gate.
+
+All five serial Apple builds pass with cached dependencies and one compiler job.
+Both macOS configurations pass **199 fixture assertions plus dispatch**. Release
+HTML5test passes **15/15**, score **17/588**, maximum job **309,499 us**. **Debug
+HTML5test still fails** at the unchanged two-second active limit, this run at
+`base.js:757:15` (**2,000,016 us**); all 13 failed/blocked assertions are retained.
+The full Test262 UI passes **10/10** checks, including filtering and pagination;
+the final GPU capture was inspected and displays the completed counts. iOS
+Debug/Release builds pass, but **all five physical checks remain pending** because
+the user reports the iPhone unavailable. No device command, install, launch or
+simulator was attempted. Aggregate native acceptance is four passed modes, one
+failed mode and five blocked modes; Apple builds are separately successful.
+
+Full-suite active work is **126.362 seconds** versus 125.653 at the prior checkpoint;
+changed executed work and uncontrolled host conditions prevent a speed claim.
+Peak accounted VM heap is **4,640,731 bytes**; source buffers peak at **2,771,357
+bytes** and return to zero. Retained diagnostic UI bytes are **10,167,121** and
+the complete report is **85,259,021 bytes**. These host buffers remain separately
+accounted. Production fuel, active time, heap and the cooperative case deadline
+remain unchanged.
+
+Logical Release bundles including the corpus are **19.0499 MiB CLI / 21.8510 MiB
+macOS / 21.7188 MiB iOS**, below **64 MiB**. Growth is **272 / 1,776 / 1,760 bytes**
+respectively. Corpus plus license remain **7,897,161 bytes**, **34.47% of macOS /
+34.68% of iOS**. All eight existing offscreen measurement targets pass. Ten cached-
+host launches yield **176.753 ms median first GPU submission / 177.920 ms ready**,
+range **172.820–1,296.953 ms**, retaining the slow sample. Blank/demo settled
+footprint is **37,012,440 / 42,877,912 bytes**; valid 30-second idle CPU is
+**0.06553% / 0.04741%** of one core. VM frame calls remain **1 / 3**, GPU submissions
+**2 / 3**, textures **12,443,201 / 13,491,777 bytes** and buffers **832 / 66,112
+bytes**, excluding swapchain storage. These are offscreen Metal 2× observations,
+not display-presentation or iPhone performance; saved FPS preferences are unchanged.
+
+Evidence, source/spec audits and the reproducible patch based on `4cf7e0f` are
+under `artifacts/test262-es2025/ishtmldda/`; `candidate-01`, `apple-final`,
+`native-comparison-final.json` and `native-check-summary-final.json` identify the
+verified code and results. Existing Xcode-generated edits remain untouched.
+ES2025 parity, broader browser runtime, physical-device verification and worldwide
+distribution remain open. A read-only inventory identifies class elements/private
+names as a substantial next foundation: 8,115 prior first-blocker variants, with
+async and other dependencies retained. Those counts are not predicted passes.
+
 ## Broad compatibility milestone: synchronous generators
 
 Synchronous generator declarations, expressions and object/class methods now

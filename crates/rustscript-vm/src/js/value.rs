@@ -4,6 +4,11 @@ use std::sync::Arc;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+// Object handles reserve this bit for the immutable Annex B host brand.
+// Guests cannot manufacture handles. Trusted embedders must still obey the
+// existing local, live-object identity contract when constructing JsValue.
+pub(crate) const IS_HTML_DDA_BIT: u64 = 1 << 63;
+
 static NEXT_SYMBOL: AtomicU64 = AtomicU64::new(1);
 
 /// An opaque primitive identity. Descriptions never participate in equality.
@@ -238,18 +243,23 @@ impl JsValue {
             _ => None,
         }
     }
+    pub(crate) fn is_html_dda(&self) -> bool {
+        matches!(self, Self::Object(id) if id & IS_HTML_DDA_BIT != 0)
+    }
     pub fn is_truthy(&self) -> bool {
         match self {
             Self::Undefined | Self::Null => false,
             Self::Boolean(value) => *value,
             Self::Number(value) => *value != 0.0 && !value.is_nan(),
             Self::String(value) => !value.is_empty(),
+            Self::Object(id) => id & IS_HTML_DDA_BIT == 0,
             _ => true,
         }
     }
     pub fn type_of(&self) -> &'static str {
         match self {
             Self::Undefined => "undefined",
+            Self::Object(id) if id & IS_HTML_DDA_BIT != 0 => "undefined",
             Self::Boolean(_) => "boolean",
             Self::Number(_) => "number",
             Self::String(_) => "string",

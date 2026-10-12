@@ -70,7 +70,7 @@ impl JsRuntime {
                 let mapping = !matches!(mapper, JsValue::Undefined);
                 // Class constructors are callable for IsCallable, even though
                 // their [[Call]] later throws. Do not invoke the mapper here.
-                if mapping && self.type_of(&mapper) != "function" {
+                if mapping && !self.is_callable(&mapper) {
                     return Err(JsException::type_error("Array.from mapper is not callable").into());
                 }
                 let helper = self.array_from_helper()?;
@@ -103,7 +103,7 @@ impl JsRuntime {
             }
             "[[arrayFrom.method]]" => match arg(0) {
                 JsValue::Null | JsValue::Undefined => JsValue::Undefined,
-                value if self.type_of(&value) == "function" => value,
+                value if self.is_callable(&value) => value,
                 _ => return Err(JsException::type_error("iterator method is not callable").into()),
             },
             "[[arrayFrom.object]]" => {

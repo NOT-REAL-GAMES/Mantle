@@ -20,10 +20,19 @@ as separate scripts before the unchanged test source. Raw tests suppress harness
 injection and source rewriting, including raw module tests. Only strict script
 variants receive the upstream-prescribed initial strict directive.
 
-The runner's ordinary `$262` object exposes the actual realm global and the VM's
-real buffer-detach operation. The detach capability is installed only in test
-realms; it is not a page API. Remaining `$262` operations terminate explicitly
-as unsupported even when caught. Modern async completion, module linking/evaluation
+The runner's ordinary `$262` object exposes the actual realm global, the VM's
+real buffer-detach operation and a host-created `IsHTMLDDA` object. These host
+capabilities are installed only in test realms; they are not page APIs.
+`IsHTMLDDA` has ordinary object identity, properties and garbage-collector roots,
+and is callable but not constructible. Its Annex B behavior is false Boolean
+conversion, observable `typeof` equal to `"undefined"`, and loose equality with
+null or undefined without primitive conversion. Strict equality, object checks,
+argument defaults and internal nullish checks retain their ordinary semantics.
+Internal callability is independent of observable `typeof`. Calls with no
+arguments or an empty first string return null; other calls return undefined
+without coercing the argument. This Test262 host contract does not implement
+DOM `document.all` or HTMLAllCollection. Remaining `$262` operations terminate
+explicitly as unsupported even when caught. Modern async completion, module linking/evaluation
 in the test harness, foreign realms, agents and GC host capabilities remain blockers.
 Unsupported translation/resource failures cannot satisfy negative expectations.
 The native live fixture uses the same modern runner and all 80,410 primary

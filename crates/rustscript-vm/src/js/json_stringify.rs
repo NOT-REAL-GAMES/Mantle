@@ -75,7 +75,7 @@ impl StringifyOperation {
     ) -> Result<JsonAction, Fault> {
         match self.stage {
             0 => {
-                if vm.type_of(&self.replacer) != "function"
+                if !vm.is_callable(&self.replacer)
                     && let JsValue::Object(id) = self.replacer
                     && let ObjectKind::Array(length) = vm.get_object(id)?.kind
                 {
@@ -169,7 +169,7 @@ impl StringifyOperation {
                 )?;
                 vm.charge_bytes(256 + self.gap.len() * 2)?;
                 self.writer = Some(Writer {
-                    replacer: if vm.type_of(&self.replacer) == "function" {
+                    replacer: if vm.is_callable(&self.replacer) {
                         self.replacer.clone()
                     } else {
                         JsValue::Undefined
@@ -461,7 +461,7 @@ impl Writer {
                         }
                         ValueStage::ToJsonDone => {
                             let function = input.take().expect("toJSON property");
-                            if vm.type_of(&function) == "function" {
+                            if vm.is_callable(&function) {
                                 frame.stage = ValueStage::CallToJsonDone;
                                 Some(JsonAction::Call(
                                     function,
@@ -479,7 +479,7 @@ impl Writer {
                             None
                         }
                         ValueStage::Replacer => {
-                            if vm.type_of(&self.replacer) == "function" {
+                            if vm.is_callable(&self.replacer) {
                                 frame.stage = ValueStage::ReplacerDone;
                                 Some(JsonAction::Call(
                                     self.replacer.clone(),
@@ -549,7 +549,7 @@ impl Writer {
         host: &mut impl JsHost,
     ) -> Result<JsonAction, Fault> {
         if matches!(frame.value, JsValue::Undefined | JsValue::Symbol(_))
-            || vm.type_of(&frame.value) == "function"
+            || vm.is_callable(&frame.value)
         {
             if let Some(Frame::Container(parent)) = self.frames.last() {
                 if parent.length.is_some() {

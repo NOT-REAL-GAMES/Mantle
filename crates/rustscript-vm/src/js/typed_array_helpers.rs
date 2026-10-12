@@ -314,7 +314,7 @@ impl JsRuntime {
             }),
             "method" => match arg(1) {
                 JsValue::Null | JsValue::Undefined => JsValue::Undefined,
-                value if self.type_of(&value) == "function" => value,
+                value if self.is_callable(&value) => value,
                 _ => return Err(JsException::type_error("iterator method is not callable").into()),
             },
             "create" => {

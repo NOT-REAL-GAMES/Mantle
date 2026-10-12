@@ -58,9 +58,12 @@ Execution plans follow the pinned `INTERPRETING.md`:
   separate global Scripts before the test Script/Module in the same realm.
 - Negative phase and intrinsic error type must both match. Unsupported syntax,
   host APIs, resources and timeouts cannot satisfy a negative test.
-- The runner's ordinary `$262` object exposes its actual `global` and a VM-owned
-  `detachArrayBuffer` function operating on real buffer storage. This trusted
-  capability is installed only in test realms, not ordinary page realms.
+- The runner's ordinary `$262` object exposes its actual `global`, a VM-owned
+  `detachArrayBuffer` function operating on real buffer storage, and a real
+  branded callable `IsHTMLDDA` object. The latter preserves Object identity while
+  applying Annex B Boolean, `typeof` and loose-nullish-equality behavior. These
+  trusted capabilities are installed only in test realms, not ordinary page
+  realms; `IsHTMLDDA` does not supply DOM `document.all` or HTMLAllCollection.
 - Async requires actual completion notification; modules, cross-realm,
   shared-memory/agents, GC and CanBlock requirements remain visible even when
   execution is currently unsupported. Remaining `$262` host operations terminate

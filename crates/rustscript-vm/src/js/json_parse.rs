@@ -89,7 +89,7 @@ impl ParseOperation {
                     return Ok(JsonAction::Continue);
                 };
                 self.parser = None;
-                if vm.type_of(&self.reviver) != "function" {
+                if !vm.is_callable(&self.reviver) {
                     return Ok(JsonAction::Done(result));
                 }
                 let root = vm.ordinary()?;
