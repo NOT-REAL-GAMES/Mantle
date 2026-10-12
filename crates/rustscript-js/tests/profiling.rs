@@ -323,7 +323,7 @@ fn metering_policy_preserves_ids_and_exempts_only_audited_constant_getters() {
     );
     assert_eq!(
         parser_profile_metering_policy().0,
-        "oxc-0.153.0-constant-getters-v1"
+        "oxc-0.153.0-bigint-normalization-v2"
     );
     assert_eq!(parser_profile_metering_policy().1.len(), 64);
     let limits = CompileLimits::default();

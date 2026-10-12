@@ -1,5 +1,14 @@
 use super::*;
 
+// A JSON frame may retain the primitive while an action owns another copy.
+// BigInt shares immutable storage, but each retained payload is admitted.
+fn clone_bigint_payload(vm: &mut JsRuntime, value: &JsValue) -> Result<JsValue, Fault> {
+    if let JsValue::BigInt(value) = value {
+        vm.charge_bytes(value.owned_bytes())?;
+    }
+    Ok(value.clone())
+}
+
 #[derive(Clone, Debug)]
 pub(super) struct StringifyOperation {
     value: JsValue,
@@ -111,7 +120,7 @@ impl StringifyOperation {
                         ) =>
                     {
                         self.stage = 3;
-                        return Ok(JsonAction::Primitive(JsValue::Object(id), "string"));
+                        return Ok(JsonAction::String(JsValue::Object(id)));
                     }
                     _ => {}
                 }
@@ -130,7 +139,7 @@ impl StringifyOperation {
                         }
                         ObjectKind::Boxed(JsValue::String(_)) => {
                             self.stage = 6;
-                            return Ok(JsonAction::Primitive(self.space.clone(), "string"));
+                            return Ok(JsonAction::String(self.space.clone()));
                         }
                         _ => {}
                     }
@@ -448,10 +457,11 @@ impl Writer {
                         }
                         ValueStage::ReadDone => {
                             frame.value = input.take().expect("JSON read result");
-                            if is_object(&frame.value) {
+                            if is_object(&frame.value) || matches!(frame.value, JsValue::BigInt(_))
+                            {
                                 frame.stage = ValueStage::ToJsonDone;
                                 Some(JsonAction::Get(
-                                    frame.value.clone(),
+                                    clone_bigint_payload(vm, &frame.value)?,
                                     JsValue::string("toJSON"),
                                 ))
                             } else {
@@ -465,7 +475,7 @@ impl Writer {
                                 frame.stage = ValueStage::CallToJsonDone;
                                 Some(JsonAction::Call(
                                     function,
-                                    frame.value.clone(),
+                                    clone_bigint_payload(vm, &frame.value)?,
                                     vec![JsValue::utf16(frame.name.clone())],
                                 ))
                             } else {
@@ -484,7 +494,10 @@ impl Writer {
                                 Some(JsonAction::Call(
                                     self.replacer.clone(),
                                     frame.holder.clone(),
-                                    vec![JsValue::utf16(frame.name.clone()), frame.value.clone()],
+                                    vec![
+                                        JsValue::utf16(frame.name.clone()),
+                                        clone_bigint_payload(vm, &frame.value)?,
+                                    ],
                                 ))
                             } else {
                                 frame.stage = ValueStage::Unbox;
@@ -506,7 +519,18 @@ impl Writer {
                                     }
                                     ObjectKind::Boxed(JsValue::String(_)) => {
                                         frame.stage = ValueStage::StringDone;
-                                        Some(JsonAction::Primitive(frame.value.clone(), "string"))
+                                        Some(JsonAction::String(frame.value.clone()))
+                                    }
+                                    ObjectKind::Boxed(JsValue::BigInt(value)) => {
+                                        let bytes = value.owned_bytes();
+                                        vm.charge_bytes(bytes)?;
+                                        let ObjectKind::Boxed(JsValue::BigInt(value)) =
+                                            &vm.get_object(id)?.kind
+                                        else {
+                                            unreachable!()
+                                        };
+                                        frame.value = JsValue::BigInt(value.clone());
+                                        None
                                     }
                                     ObjectKind::Boxed(JsValue::Boolean(value)) => {
                                         frame.value = JsValue::Boolean(*value);
@@ -548,6 +572,11 @@ impl Writer {
         frame: ValueFrame,
         host: &mut impl JsHost,
     ) -> Result<JsonAction, Fault> {
+        if matches!(frame.value, JsValue::BigInt(_)) {
+            return Err(
+                JsException::type_error("BigInt value cannot be serialized as JSON").into(),
+            );
+        }
         if matches!(frame.value, JsValue::Undefined | JsValue::Symbol(_))
             || vm.is_callable(&frame.value)
         {

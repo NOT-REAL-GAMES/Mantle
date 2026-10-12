@@ -459,3 +459,18 @@ fn as_id(value: JsValue) -> u64 {
     };
     id
 }
+
+#[test]
+fn oversized_bigint_payload_rejects_before_digit_verification_or_program_retention() {
+    let mut vm = JsRuntime::new(JsLimits::default());
+    let before = vm.program_owned_bytes;
+    let mut program = constant_program(0);
+    let units = vm.limits.heap_bytes / 2;
+    program.functions[0].code[0] = JsInstruction::BigIntLiteral {
+        dst: 0,
+        // Deliberately malformed as well as too large: storage wins before scan.
+        value: vec![0; units].into(),
+    };
+    assert!(matches!(vm.add_program(program), Err(JsError::Resource(_))));
+    assert_eq!(vm.program_owned_bytes, before);
+}

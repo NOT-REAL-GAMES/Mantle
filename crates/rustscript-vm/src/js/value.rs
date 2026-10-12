@@ -1,3 +1,4 @@
+use super::JsBigInt;
 use std::fmt;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
@@ -217,6 +218,7 @@ pub enum JsValue {
     Null,
     Boolean(bool),
     Number(f64),
+    BigInt(JsBigInt),
     String(Arc<[u16]>),
     Symbol(JsSymbol),
     Object(u64),
@@ -251,6 +253,7 @@ impl JsValue {
             Self::Undefined | Self::Null => false,
             Self::Boolean(value) => *value,
             Self::Number(value) => *value != 0.0 && !value.is_nan(),
+            Self::BigInt(value) => value.bit_len() != 0,
             Self::String(value) => !value.is_empty(),
             Self::Object(id) => id & IS_HTML_DDA_BIT == 0,
             _ => true,
@@ -262,6 +265,7 @@ impl JsValue {
             Self::Object(id) if id & IS_HTML_DDA_BIT != 0 => "undefined",
             Self::Boolean(_) => "boolean",
             Self::Number(_) => "number",
+            Self::BigInt(_) => "bigint",
             Self::String(_) => "string",
             Self::Symbol(_) => "symbol",
             Self::HostFunction(_) => "function",

@@ -140,7 +140,46 @@ Four controls retain pinned edition-16 behavior where Node 24.19.0 differs:
 iterator completion after detach/OOB, backwards `copyWithin` after shrinking a
 tracking view, and `subarray`'s exact species argument count. Exact reference
 observations are retained; Mantle must satisfy the specification assertions.
-BigInt, shared memory, Proxy and foreign-realm dependencies remain separate work.
+Shared memory, Proxy and foreign-realm dependencies remain separate work.
+
+## BigInt primitive and binary storage
+
+The connected BigInt implementation adds an exact integer primitive, its operators
+and conversions, BigInt64Array, BigUint64Array and DataView's `getBigInt64`,
+`getBigUint64`, `setBigInt64` and `setBigUint64`. STATUS.md records the completed
+checks and remaining limitations separately from this implementation contract.
+This uses the existing VM, buffer ownership and resource limits, without a new
+execution tier or arithmetic dependency.
+
+Values through 64 magnitude bits fit inline; larger primitive values retain
+immutable shared limbs. Arithmetic, parsing and formatting advance through
+metered VM continuations with frame-owned scratch. Retained limbs and temporary
+capacities are included in the existing heap accounting. Primitive BigInt has
+no negative zero. Signed division truncates toward zero, and remainder retains
+the dividend's sign. Explicit `BigInt(number)` requires an integral finite
+Number; `Number(bigint)` rounds to binary64. These explicit conversions do not
+permit mixed Number/BigInt arithmetic or implicit Number conversion.
+
+Binary stores perform ToBigInt, so they accept eligible string, Boolean and
+object conversions but reject Number values. They retain the low 64 bits in
+two's-complement form; reads produce exact signed or unsigned BigInt values.
+DataView keeps its explicit endianness, unaligned access and required ordering
+of receiver validation, index conversion, value conversion and current-buffer
+checks. Lengths, offsets and indices still use the Number-based ToIndex rules.
+
+Both BigInt typed families share integer-indexed properties, reflection,
+resizable views, detachment, iterators and the existing typed-array methods.
+Typed-source construction and `set` reject a Number/BigInt content-type mismatch
+at their specified validation points. Species results must have the required
+content type; changing signedness within the BigInt families is permitted.
+Default sorting compares exact BigInt values without a Number intermediary;
+custom comparator results still undergo ToNumber. Overlapping `set` preserves
+the source snapshot, and same-kind byte-copy paths preserve the stored bytes.
+
+Local positive controls cover primitive arithmetic and conversion as well as
+binary storage. Historical expected-TypeError passes remain qualified as
+historical evidence; they cannot be retroactively treated as proof that an
+absent BigInt method had been implemented.
 
 ## Connected implementation sequence
 
@@ -156,9 +195,10 @@ BigInt, shared memory, Proxy and foreign-realm dependencies remain separate work
    resize rules. Generic Array implementations are reusable only where those
    rules agree; typed arrays must not become ordinary property-per-element
    Arrays.
-4. A genuine BigInt primitive and its operators/coercions before BigInt64Array,
-   BigUint64Array and DataView's BigInt methods. Number substitutes are not
-   acceptable.
+4. A genuine BigInt primitive and its operators/coercions connected to
+   BigInt64Array, BigUint64Array and DataView's BigInt methods. This implementation
+   connects that stage; STATUS.md records its verification. Number substitutes
+   are not acceptable.
 5. SharedArrayBuffer, agents and Atomics with a real shared-memory model and host
    scheduling. Single-thread ordinary loads cannot establish this capability.
 
@@ -183,6 +223,11 @@ not evidence of BigInt support. Keep execution verdicts and capability
 qualifications separate. Do not add test-ID branches or change feature admission
 after observing outcomes. Metadata tags alone cannot prove that every dependency
 or assertion exercised a supported operation.
+
+The later pre-BigInt baseline at `90e6efc` contains 30 such DataView passes,
+recorded by exact source and variant in the BigInt checkpoint's prior-pass
+inventory. These counts describe different preserved baselines; neither is a
+new BigInt candidate result.
 
 Tests must cover aliasing and collection, detached and out-of-bounds states,
 callbacks that resize or detach, allocation failure before commit, cancellation,

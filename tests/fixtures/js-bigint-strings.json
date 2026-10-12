@@ -1,0 +1,221 @@
+{
+  "specification": "ECMA-262, 16th edition (2025)",
+  "cases": [
+    {
+      "group": "receiver",
+      "name": "Generic String receiver methods format arbitrary BigInts",
+      "guards": [
+        "BigInt",
+        "String.prototype.charAt",
+        "String.prototype.repeat"
+      ],
+      "source": "var result=(function(){var n=18446744073709551616n;return String.prototype.charAt.call(n)==='1'&&String.prototype.charCodeAt.call(n,1)===56&&String.prototype.codePointAt.call(n,19)===54&&String.prototype.substring.call(n,0,2)==='18'&&String.prototype.slice.call(n,-2)==='16'&&String.prototype.substr.call(n,-2)==='16'&&String.prototype.trim.call(n)==='18446744073709551616'&&String.prototype.toLowerCase.call(n)==='18446744073709551616'&&String.prototype.toUpperCase.call(n)==='18446744073709551616'&&String.prototype.repeat.call(n,2)==='1844674407370955161618446744073709551616';})();"
+    },
+    {
+      "group": "receiver",
+      "name": "Receiver ToString precedes ordered numeric argument conversions",
+      "guards": [
+        "String.prototype.slice"
+      ],
+      "source": "var result=(function(){var log='',r={[Symbol.toPrimitive](h){log+='r';if(h!=='string')throw 1;return 18446744073709551616n;}},a={valueOf(){log+='a';return 0}},b={valueOf(){log+='b';return 2}};return String.prototype.slice.call(r,a,b)==='18'&&log==='rab';})();"
+    },
+    {
+      "group": "receiver",
+      "name": "Branded String methods reject primitive and boxed BigInts",
+      "guards": [
+        "String.prototype.toString",
+        "String.prototype.valueOf"
+      ],
+      "source": "var result=(function(){var methods=[String.prototype.toString,String.prototype.valueOf],values=[18446744073709551616n,Object(18446744073709551616n)],n=0;for(var i=0;i<2;i++)for(var j=0;j<2;j++){try{methods[i].call(values[j]);return false;}catch(e){if(!(e instanceof TypeError))return false;n++;}}return n===4;})();"
+    },
+    {
+      "group": "receiver",
+      "name": "Receiver throws before index conversion and null receivers throw first",
+      "guards": [
+        "String.prototype.charAt"
+      ],
+      "source": "var result=(function(){var marker={},calls=0,r={[Symbol.toPrimitive](){throw marker}},p={valueOf(){calls++;return 0}};try{String.prototype.charAt.call(r,p);return false;}catch(e){if(e!==marker)return false;}try{String.prototype.charAt.call(null,p);return false;}catch(e){return e instanceof TypeError&&calls===0;}})();"
+    },
+    {
+      "group": "search",
+      "name": "Search arguments format arbitrary BigInts before position",
+      "guards": [
+        "String.prototype.indexOf",
+        "String.prototype.startsWith",
+        "String.prototype.endsWith"
+      ],
+      "source": "var result=(function(){var s='x18446744073709551616y',n=18446744073709551616n;return s.indexOf(n)===1&&s.lastIndexOf(n)===1&&s.includes(n)&&s.startsWith(n,1)&&s.endsWith(n,21);})();"
+    },
+    {
+      "group": "search",
+      "name": "Receiver search and position conversions happen exactly once in order",
+      "guards": [
+        "String.prototype.indexOf"
+      ],
+      "source": "var result=(function(){var log='',r={[Symbol.toPrimitive](h){log+='r';return 'x18446744073709551616y'}},q={[Symbol.toPrimitive](h){log+='q';return 18446744073709551616n}},p={valueOf(){log+='p';return 0}};return String.prototype.indexOf.call(r,q,p)===1&&log==='rqp';})();"
+    },
+    {
+      "group": "search",
+      "name": "Search conversion precedes BigInt position TypeError",
+      "guards": [
+        "String.prototype.indexOf"
+      ],
+      "source": "var result=(function(){var calls=0,q={[Symbol.toPrimitive](){calls++;return 18446744073709551616n}};try{'x'.indexOf(q,0n);return false;}catch(e){return e instanceof TypeError&&calls===1;}})();"
+    },
+    {
+      "group": "search",
+      "name": "Receiver conversion precedes rejection of RegExp search argument",
+      "guards": [
+        "String.prototype.startsWith"
+      ],
+      "source": "var result=(function(){var calls=0,r={[Symbol.toPrimitive](){calls++;return 18446744073709551616n}};try{String.prototype.startsWith.call(r,/x/);return false;}catch(e){return e instanceof TypeError&&calls===1;}})();"
+    },
+    {
+      "group": "concat",
+      "name": "Concat converts receiver then every argument with string hint",
+      "guards": [
+        "String.prototype.concat"
+      ],
+      "source": "var result=(function(){var log='',r={[Symbol.toPrimitive](h){log+='r';if(h!=='string')throw 1;return 18446744073709551616n}},a={[Symbol.toPrimitive](h){log+='a';if(h!=='string')throw 2;return -18446744073709551616n}},b={[Symbol.toPrimitive](h){log+='b';return 'z'}};return String.prototype.concat.call(r,a,b)==='18446744073709551616-18446744073709551616z'&&log==='rab';})();"
+    },
+    {
+      "group": "concat",
+      "name": "Concat stops at throwing conversion without visiting later argument",
+      "guards": [
+        "String.prototype.concat"
+      ],
+      "source": "var result=(function(){var marker={},log='',a={[Symbol.toPrimitive](){log+='a';return 18446744073709551616n}},b={[Symbol.toPrimitive](){log+='b';throw marker}},c={[Symbol.toPrimitive](){log+='c';return 0}};try{'x'.concat(a,b,c);return false;}catch(e){return e===marker&&log==='ab';}})();"
+    },
+    {
+      "group": "concat",
+      "name": "Concat uses captured intrinsics despite global and prototype mutation",
+      "guards": [
+        "String.prototype.concat"
+      ],
+      "source": "var result=(function(){var S=String,original=S.prototype.concat,old=S.prototype.toString,r={[Symbol.toPrimitive](){String=function(){throw 1};S.prototype.toString=function(){throw 2};return 18446744073709551616n}};try{return original.call(r,18446744073709551616n)==='1844674407370955161618446744073709551616';}finally{String=S;S.prototype.toString=old;}})();"
+    },
+    {
+      "group": "concat",
+      "name": "Concat argument storage ignores poisoned Array prototype indices",
+      "guards": [
+        "String.prototype.concat"
+      ],
+      "source": "var result=(function(){var marker={};Object.defineProperty(Array.prototype,'0',{configurable:true,get:function(){throw marker}});try{return ''.concat(18446744073709551616n,-18446744073709551616n)==='18446744073709551616-18446744073709551616';}finally{delete Array.prototype[0];}})();"
+    },
+    {
+      "group": "regexp",
+      "name": "RegExp exec and test consume full BigInt decimal strings",
+      "guards": [
+        "RegExp.prototype.exec",
+        "RegExp.prototype.test"
+      ],
+      "source": "var result=(function(){var n=18446744073709551616n,re=/^18446744073709551616$/;var m=re.exec(n);return m!==null&&m[0]==='18446744073709551616'&&m.index===0&&m.input==='18446744073709551616'&&re.test(n)&&!/^0$/.test(n);})();"
+    },
+    {
+      "group": "regexp",
+      "name": "Exec brand check and test object check precede input conversion",
+      "guards": [
+        "RegExp.prototype.exec",
+        "RegExp.prototype.test"
+      ],
+      "source": "var result=(function(){var calls=0,x={[Symbol.toPrimitive](){calls++;return 18446744073709551616n}},n=0;try{RegExp.prototype.exec.call({},x);return false;}catch(e){if(!(e instanceof TypeError))return false;n++;}try{RegExp.prototype.test.call(1n,x);return false;}catch(e){if(!(e instanceof TypeError))return false;n++;}return n===2&&calls===0;})();"
+    },
+    {
+      "group": "regexp",
+      "name": "Generic test gets exec after input conversion and uses original receiver",
+      "guards": [
+        "RegExp.prototype.test"
+      ],
+      "source": "var result=(function(){var log='',r={get exec(){log+='e';return function(s){log+='c';if(this!==r||s!=='18446744073709551616')throw 1;return {}}}},x={[Symbol.toPrimitive](h){log+='t';if(h!=='string')throw 2;return 18446744073709551616n}};return RegExp.prototype.test.call(r,x)===true&&log==='tec';})();"
+    },
+    {
+      "group": "regexp",
+      "name": "Test honors live exec override on a real RegExp",
+      "guards": [
+        "RegExp.prototype.test"
+      ],
+      "source": "var result=(function(){var re=/x/,calls=0;re.exec=function(s){calls++;return null};var first=re.test(18446744073709551616n);Object.defineProperty(re,'exec',{get:function(){calls++;return function(){calls++;return {}}}});return first===false&&re.test('x')===true&&calls===3;})();"
+    },
+    {
+      "group": "regexp",
+      "name": "Test validates custom exec result and rejects missing brand only after input",
+      "guards": [
+        "RegExp.prototype.test"
+      ],
+      "source": "var result=(function(){var calls=0,x={[Symbol.toPrimitive](){calls++;return 18446744073709551616n}},a={exec:function(){calls++;return 1}},b={exec:0},n=0;try{RegExp.prototype.test.call(a,x);return false;}catch(e){if(!(e instanceof TypeError))return false;n++;}try{RegExp.prototype.test.call(b,x);return false;}catch(e){if(!(e instanceof TypeError))return false;n++;}return n===2&&calls===3;})();"
+    },
+    {
+      "group": "regexp",
+      "name": "Test falls back to builtin matching for noncallable exec on a RegExp",
+      "guards": [
+        "RegExp.prototype.test"
+      ],
+      "source": "var result=(function(){var re=/^18446744073709551616$/;re.exec=0;return RegExp.prototype.test.call(re,18446744073709551616n)===true;})();"
+    },
+    {
+      "group": "regexp",
+      "name": "Exec conversion throws original value without consulting exec property",
+      "guards": [
+        "RegExp.prototype.exec"
+      ],
+      "source": "var result=(function(){var marker={},calls=0,re=/x/;Object.defineProperty(re,'exec',{get:function(){calls++;throw 1}});var x={[Symbol.toPrimitive](){throw marker}};try{RegExp.prototype.exec.call(re,x);return false;}catch(e){return e===marker&&calls===0;}})();"
+    },
+    {
+      "group": "input",
+      "name": "URI and legacy encoders convert large BigInt input",
+      "guards": [
+        "encodeURI",
+        "encodeURIComponent",
+        "decodeURI",
+        "decodeURIComponent",
+        "escape",
+        "unescape"
+      ],
+      "source": "var result=(function(){var n=-18446744073709551616n;return encodeURI(n)==='-18446744073709551616'&&encodeURIComponent(n)==='-18446744073709551616'&&decodeURI(n)==='-18446744073709551616'&&decodeURIComponent(n)==='-18446744073709551616'&&escape(n)==='-18446744073709551616'&&unescape(n)==='-18446744073709551616';})();"
+    },
+    {
+      "group": "input",
+      "name": "URI conversion hooks retain string hint and thrown identity",
+      "guards": [
+        "encodeURIComponent",
+        "decodeURI"
+      ],
+      "source": "var result=(function(){var calls=0,x={[Symbol.toPrimitive](h){if(h!=='string')throw 1;calls++;return 18446744073709551616n}},marker={};var a=encodeURIComponent(x)==='18446744073709551616';try{decodeURI({[Symbol.toPrimitive](){throw marker}});return false;}catch(e){return a&&calls===1&&e===marker;}})();"
+    },
+    {
+      "group": "input",
+      "name": "Date parse normalizes BigInt before date grammar without number coercion",
+      "guards": [
+        "Date.parse",
+        "Number.isNaN"
+      ],
+      "source": "var result=(function(){var calls=0,x={[Symbol.toPrimitive](h){if(h!=='string')throw 1;calls++;return 18446744073709551616n}};return Number.isNaN(Date.parse(x))&&Number.isNaN(Date.parse(18446744073709551616n))&&calls===1;})();"
+    },
+    {
+      "group": "receiver",
+      "name": "Nested array inherited tag and bound-function hooks execute during trim",
+      "guards": [
+        "String.prototype.trim",
+        "Function.prototype.bind"
+      ],
+      "source": "var result=(function(){var log='',inner=[1],parent={},value=Object.create(parent),bound=(function(){}).bind(null);inner[Symbol.toPrimitive]=function(h){if(this!==inner||h!=='string')throw 1;log+='i';return ' 42 ';};Object.defineProperty(parent,Symbol.toStringTag,{get:function(){if(this!==value)throw 2;log+='t';return 'Custom';}});bound.toString=function(){if(this!==bound)throw 3;log+='b';return ' 7 ';};return String.prototype.trim.call([inner])==='42'&&String.prototype.trim.call(value)==='[object Custom]'&&String.prototype.trim.call(bound)==='7'&&log==='itb';})();"
+    },
+    {
+      "group": "search",
+      "name": "lastIndexOf treats NaN and undefined positions as the end including empty search",
+      "guards": [
+        "String.prototype.lastIndexOf",
+        "String.prototype.indexOf"
+      ],
+      "source": "var result=(function(){var s='ababa';return s.lastIndexOf('a',NaN)===4&&s.lastIndexOf('a',undefined)===4&&s.lastIndexOf('a')===4&&s.lastIndexOf('',NaN)===5&&s.lastIndexOf('',undefined)===5&&''.lastIndexOf('',NaN)===0&&s.indexOf('a',NaN)===0;})();"
+    },
+    {
+      "group": "search",
+      "name": "lastIndexOf converts receiver search and NaN object position exactly once in order",
+      "guards": [
+        "String.prototype.lastIndexOf"
+      ],
+      "source": "var result=(function(){var log='',r={[Symbol.toPrimitive](h){if(h!=='string'||this!==r)throw 1;log+='r';return 'ababa';}},q={[Symbol.toPrimitive](h){if(h!=='string'||this!==q)throw 2;log+='q';return 'a';}},p={valueOf(){if(this!==p)throw 3;log+='p';return NaN;},toString(){throw 4;}};var found=String.prototype.lastIndexOf.call(r,q,p);if(found!==4||log!=='rqp')return false;log='';var empty={[Symbol.toPrimitive](h){if(h!=='string'||this!==empty)throw 5;log+='q';return '';}};return String.prototype.lastIndexOf.call(r,empty,p)===5&&log==='rqp';})();"
+    }
+  ]
+}

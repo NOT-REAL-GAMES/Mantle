@@ -108,11 +108,11 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         let helper = self.typed_helper(operation)?;
-        if self.typed_intrinsics[22] == 0 {
+        if self.typed_intrinsics[TYPED_HELPER_SLOT] == 0 {
             let JsValue::Object(id) = self.builtin("[[typedArray]]")? else {
                 return Err(invalid().into());
             };
-            self.typed_intrinsics[22] = id;
+            self.typed_intrinsics[TYPED_HELPER_SLOT] = id;
         }
         let primitive = self.primitive_function()?;
         let mut values = vec![this];
@@ -120,7 +120,7 @@ impl JsRuntime {
         values.extend([
             target,
             primitive,
-            JsValue::Object(self.typed_intrinsics[22]),
+            JsValue::Object(self.typed_intrinsics[TYPED_HELPER_SLOT]),
         ]);
         self.invoke(helper, JsValue::Undefined, values, destination, false, host)
     }
@@ -148,10 +148,25 @@ impl JsRuntime {
         c.constant(7, C::Undefined);
         c.constant(8, C::String(key("number").into()));
         c.constant(26, C::Number(1.0));
-        if operation == "set" {
-            c.convert(11, 2, "number");
-            c.native(0, "write", &[0, 1, 11]);
-            c.emit(I::Return { value: 0 });
+        if operation == "set" || operation == "convert" {
+            let input = if operation == "set" { 2 } else { 1 };
+            c.native(20, "bigint", &[0]);
+            let number = c.unless(20);
+            c.emit(I::Unary {
+                dst: 11,
+                op: JsUnaryOp::ToBigInt,
+                value: input,
+            });
+            let converted = c.jump();
+            c.patch(number, c.here());
+            c.convert(11, input, "number");
+            c.patch(converted, c.here());
+            if operation == "set" {
+                c.native(0, "write", &[0, 1, 11]);
+                c.emit(I::Return { value: 0 });
+            } else {
+                c.emit(I::Return { value: 11 });
+            }
         } else if operation == "construct" {
             c.native(20, "isObject", &[1]);
             let primitive = c.unless(20);
@@ -178,6 +193,9 @@ impl JsRuntime {
             let generic = c.unless(20);
             c.native(11, "sourceLength", &[1]);
             c.allocate();
+            // InitializeTypedArrayFromTypedArray allocates before checking the
+            // content type, including empty arrays and cross-kind copies.
+            c.native(20, "sameContent", &[9, 1]);
             c.constant(13, C::Number(0.0));
             let copy = c.here();
             c.binary(20, B::Less, 13, 11);
@@ -294,6 +312,19 @@ impl JsRuntime {
         let operation = String::from_utf16(&operation).map_err(|_| invalid())?;
         let value = match operation.as_str() {
             "number" => JsValue::Number(self.number_value(&arg(1))?),
+            "bigint" => JsValue::Boolean(
+                self.typed_view(id(&arg(1))?)?
+                    .ok_or_else(invalid)?
+                    .element
+                    .is_bigint(),
+            ),
+            "sameContent" => {
+                self.typed_same_content(
+                    self.typed_view(id(&arg(1))?)?.ok_or_else(invalid)?,
+                    self.typed_view(id(&arg(2))?)?.ok_or_else(invalid)?,
+                )?;
+                JsValue::Undefined
+            }
             "index" => {
                 let n = self.number_value(&arg(1))?;
                 let n = number_builtins::to_integer_or_infinity(n);
@@ -452,8 +483,8 @@ impl JsRuntime {
                         .copy_from_slice(&scratch[..bytes]);
                 } else {
                     for i in start..start + count {
-                        let number = self.typed_read(source, i)?;
-                        self.typed_write_number(id(&arg(1))?, i as f64, number)?;
+                        let number = self.typed_read_value(source, i)?;
+                        self.typed_write_value(id(&arg(1))?, i as f64, &number)?;
                     }
                 }
                 JsValue::Number((start + count) as f64)
@@ -462,10 +493,7 @@ impl JsRuntime {
                 let JsValue::Number(n) = arg(2) else {
                     return Err(invalid().into());
                 };
-                let JsValue::Number(value) = arg(3) else {
-                    return Err(invalid().into());
-                };
-                self.typed_write_number(id(&arg(1))?, n, value)?;
+                self.typed_write_value(id(&arg(1))?, n, &arg(3))?;
                 arg(1)
             }
             "newList" => self.new_typed_list()?,

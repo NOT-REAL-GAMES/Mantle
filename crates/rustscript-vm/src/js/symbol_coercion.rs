@@ -604,6 +604,9 @@ impl JsRuntime {
             ObjectKind::Boxed(JsValue::Number(_)) => {
                 ["Number.prototype.toString", "Number.prototype.valueOf"]
             }
+            ObjectKind::Boxed(JsValue::BigInt(_)) => {
+                ["BigInt.prototype.toString", "BigInt.prototype.valueOf"]
+            }
             ObjectKind::Boxed(JsValue::String(_)) => {
                 ["String.prototype.toString", "String.prototype.valueOf"]
             }

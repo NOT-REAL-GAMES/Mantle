@@ -2317,6 +2317,28 @@
          let kind = self.read_next_token();
          self.finish_next(kind)
      }
+--- a/vendor/oxc-parser/src/lexer/number.rs
++++ b/vendor/oxc-parser/src/lexer/number.rs
+@@ -385,6 +385,19 @@
+     has_sep: bool,
+     allocator: &'a Allocator,
+ ) -> Str<'a> {
++    // Admit conversion work and temporary heap storage before either allocation.
++    oxc_allocator::mantle_guard::bigint_literal(
++        123,
++        s.len(),
++        match kind {
++            Kind::Decimal => 0,
++            Kind::Binary => 1,
++            Kind::Octal => 3,
++            Kind::Hex => 4,
++            _ => unreachable!(),
++        },
++        has_sep,
++    );
+     let s = if has_sep { s.cow_replace('_', "") } else { Cow::Borrowed(s) };
+     debug_assert!(!s.contains('_'));
+ 
 --- a/vendor/oxc-parser/src/lib.rs
 +++ b/vendor/oxc-parser/src/lib.rs
 @@ -265,6 +265,7 @@
@@ -3771,7 +3793,7 @@
  mod bitset;
 --- a/vendor/oxc-allocator/src/mantle_guard.rs
 +++ b/vendor/oxc-allocator/src/mantle_guard.rs
-@@ -0,0 +1,237 @@
+@@ -0,0 +1,323 @@
 +//! Mantle's scoped compiler quotas. See tools/prepare-js-parser.py.
 +use std::cell::RefCell;
 +
@@ -3789,6 +3811,8 @@
 +}
 +#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 +pub struct Counters {
++    /// Grammar entries plus admitted operand-size work. The per-site histogram
++    /// uses the same units; BigInt normalization is charged at its parser site.
 +    pub calls: usize,
 +    pub token_quota_units: usize,
 +    pub arena_bytes: usize,
@@ -4007,6 +4031,90 @@
 +    });
 +    if exhausted {
 +        fail("JavaScript compiler arena allocation limit exceeded");
++    }
++}
++
++/// Bound the pinned parser's separator copy and num-bigint radix-to-decimal
++/// normalization before either runs. These are conservative logical allowances,
++/// not allocator telemetry or elapsed-time estimates. All temporary bytes count
++/// cumulatively against the existing arena budget, including short-lived heap
++/// buffers; actual arena allocations remain separately charged by their hook.
++///
++/// `source_bytes` excludes the final `n`. Binary/octal/hex use radix_bits 1/3/4;
++/// decimal uses 0 and performs no arbitrary-precision arithmetic in the parser.
++/// Counting separators as digits deliberately overestimates nondecimal limbs.
++pub fn bigint_literal(site: usize, source_bytes: usize, radix_bits: u8, has_separator: bool) {
++    let linear = source_bytes.checked_mul(4).and_then(|n| n.checked_add(1));
++    let quadratic = if radix_bits == 0 {
++        Some(0)
++    } else {
++        source_bytes
++            .checked_sub(2)
++            .and_then(|n| n.checked_mul(usize::from(radix_bits)))
++            .and_then(|bits| bits.checked_add(31))
++            .map(|bits| bits / 32)
++            .and_then(|limbs| limbs.checked_add(1))
++            .and_then(|limbs| limbs.checked_mul(limbs))
++            .and_then(|square| square.checked_mul(64))
++    };
++    let work = linear.and_then(|linear| quadratic.and_then(|q| linear.checked_add(q)));
++    let temporary = if has_separator {
++        source_bytes.checked_add(std::mem::size_of::<String>())
++    } else {
++        Some(0)
++    }
++    .and_then(|separator_bytes| {
++        if radix_bits == 0 {
++            Some(separator_bytes)
++        } else {
++            source_bytes
++                .checked_mul(4)
++                .and_then(|n| quadratic.and_then(|q| n.checked_add(q)))
++                .and_then(|n| n.checked_add(256))
++                .and_then(|n| n.checked_add(separator_bytes))
++        }
++    });
++    let failure = CURRENT.with(|s| {
++        let mut s = s.borrow_mut();
++        let Some(state) = s.as_mut() else {
++            return None;
++        };
++        let work_failure = work.is_none_or(|work| {
++            work > state.limits.calls.saturating_sub(state.counters.calls)
++        });
++        if work_failure {
++            if let Some(profile) = state.profile.as_mut() {
++                profile.rejection = Some(Rejection {
++                    kind: RejectionKind::Calls,
++                    site: Some(site),
++                    requested_bytes: 0,
++                });
++            }
++            return Some("JavaScript parser work limit exceeded");
++        }
++        let work = work.unwrap();
++        state.counters.calls += work;
++        if let Some(profile) = state.profile.as_mut() {
++            profile.calls_by_site[site] += work as u64;
++        }
++        let arena_failure = temporary.is_none_or(|bytes| {
++            bytes > state.limits.arena_bytes.saturating_sub(state.counters.arena_bytes)
++        });
++        if arena_failure {
++            if let Some(profile) = state.profile.as_mut() {
++                profile.rejection = Some(Rejection {
++                    kind: RejectionKind::Arena,
++                    site: Some(site),
++                    requested_bytes: temporary.unwrap_or(usize::MAX),
++                });
++            }
++            return Some("JavaScript compiler arena allocation limit exceeded");
++        }
++        state.counters.arena_bytes += temporary.unwrap();
++        None
++    });
++    if let Some(message) = failure {
++        fail(message);
 +    }
 +}
 --- a/vendor/oxc-allocator/src/mantle_sites.rs
@@ -4493,8 +4601,8 @@
 +    "ts/types.rs::is_start_of_expression#1",
 +    "ts/types.rs::is_start_of_left_hand_side_expression#1",
 +];
-+pub const METERING_POLICY: &str = "oxc-0.153.0-constant-getters-v1";
-+pub const METERING_POLICY_SHA256: &str = "67b247bfb5ae4f12c3c787a5a6f9ca7427f9bab9ba5f1d0968ac2cff28635017";
++pub const METERING_POLICY: &str = "oxc-0.153.0-bigint-normalization-v2";
++pub const METERING_POLICY_SHA256: &str = "28d25208d54d9f052a42b04b749f529596984c85152716469a3306e95457e0ee";
 +pub const SITE_GUARDED: [bool; 478] = [
 +    false,
 +    false,

@@ -535,3 +535,7 @@ impl JsRuntime {
 #[cfg(test)]
 #[path = "collections_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "collections_bigint_tests.rs"]
+mod bigint_tests;

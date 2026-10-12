@@ -302,6 +302,9 @@ impl JsRuntime {
                 {
                     self.charge_category(a.len().min(b.len()) as u64, ChargeKind::String)?;
                 }
+                if matches!((&left, &right), (JsValue::BigInt(_), JsValue::BigInt(_))) {
+                    self.charge_same_value(&left, &right)?;
+                }
                 JsValue::Boolean(
                     strict_equal(&left, &right)
                         || matches!((&left,&right),(JsValue::Number(a),JsValue::Number(b))if a.is_nan()&&b.is_nan()),

@@ -3,6 +3,127 @@
 Date: 2026-10-12. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Broad compatibility milestone: connected BigInt support
+
+Exact BigInt primitives, yielding arithmetic and string conversion,
+BigInt64Array/BigUint64Array and DataView BigInt accessors now run in the existing
+bytecode interpreter. JSON, collections, property keys, descriptors and numeric
+conversion share the primitive. Small values use inline storage; larger values
+share immutable, accounted limbs. Work resumes in bounded chunks, and suspended
+scratch ownership is released on completion, exceptions, cancellation and fatal
+termination. No machine-code JIT or VM arithmetic dependency is added. Authored
+Rustscript retains its execution behavior and limits.
+
+Final candidate-03 completes **80,410/80,410** native macOS Release cases:
+**70,829 pass / 3,951 fail / 5,427 unsupported / 134 harness / 69 resource**, with
+zero timeout, internal, verification or protocol outcomes. All **67,975 previous
+passes remain**, with **2,854 gains**: 2,652 formerly unsupported and 202 formerly
+failing. Raw pass share is **88.08%**, not ES2025 conformance or project completion.
+Original case identities, sources, metadata and package pins were validated
+against committed `90e6efc`. Upstream tests, harness and production verdict policy
+are unchanged. Limits remain ten million units, two seconds active work, 16 MiB
+accounted VM heap, one million parser-work units and the six-second active-work
+diagnostic case deadline.
+
+Portable verification passes **1,728 Rust tests / 3,478 Node tests**, with two
+existing Rust ignores and no Node skips. Formatting, workspace/all-target Clippy,
+WASM build/Clippy and the standalone native probe pass. All **97 local semantic
+cases** pass in Release against both Node18 and Node24 observations. These
+include guarded positive behavior, coercion order, binary storage, string
+conversion, arithmetic and constructor metadata. The standalone probe remains
+separate from the browser page-WASM native-import gate. Failed development runs,
+their corrections and raw exits remain under `development/portable-01` through
+`portable-06` and the adjacent development logs.
+
+Preliminary candidate-01's frozen **21,521-variant** focus records **19,545 pass /
+1,467 fail / 503 unsupported / 6 resource**, retaining all 16,777 selected prior
+passes and adding 2,768, with no parent timeout. Its 94 local cases passed both
+references. Candidate-02 fixes BigInt.prototype.toString's length metadata
+and lastIndexOf's NaN-position rule, adds three guarded comparison cases, and
+receives an initial complete native suite. Candidate-03 repeats the full suite
+after the accounting correction below. The final run adds 2,774 passes inside the
+focus and 80 outside it. Preliminary results and their original inputs remain
+preserved; they are not relabeled as final-candidate measurements.
+
+Assertion-strength review remains partial. All 80 gains outside the selection
+are source-qualified: 28 behavioral, 40 error-only and 12 mixed assertions.
+Getter-TypeError and relational RegExp checks retain their narrower evidentiary
+scope. This does not classify every selected gain. The 30 preexisting DataView
+TypeError-only passes are qualified separately because an absent BigInt API
+could previously satisfy their exception assertion. Sparse upstream unsigned
+setter coverage and error-only tests do not establish complete binary semantics;
+local controls additionally assert actual bytes and successful conversions.
+Newly reached failures still expose absent SharedArrayBuffer, Atomics, Proxy,
+WeakMap, newer String methods and guest Function.prototype.toString source
+retention. Cross-realm BigInt probes remain unsupported. Custom Symbol string
+protocol paths and Intl behavior remain outside this implementation.
+
+Two newly reached RegExp.exec failures expose an existing repeated-alternation
+matching error after object coercion succeeds. This checkpoint does not repair
+that matcher behavior.
+
+All 65 prior resource outcomes remain resource, with four newly reached cases
+previously unsupported: two TypedArray.set resizable-buffer matrix variants reach
+the fuel limit, and two exponentiation variants exceed the unchanged parser-work
+budget while admitting long hexadecimal literals. The latter are parser
+admission failures, not runtime exponentiation failures. Existing String.repeat
+stress cases still exhaust fuel while constructing their expected string before
+the final assertion. The complete diagnostic comparison preserves all changed
+messages, locations and resource envelopes, including same-category changes;
+no resource outcome is waived. Ten preexisting resource diagnostics change:
+two RegExp messages report different available-work counters and eight URI
+failures reach different source locations. Eighteen Atomics cases keep the same category and public reason while their
+diagnostic details expose later missing dependencies.
+
+Final review found stale owned-byte accounting when a power continuation
+failed heap admission after publishing a large intermediate. Candidate-03 keeps
+that intermediate in its scratch owner until admission succeeds and adds a
+regression requiring exact cancellation cleanup before GC. The unchanged test
+fails on candidate-02 with a 64-byte accounting residue and passes on the fix.
+Only the kernel and its regression file change between those candidates; both
+source snapshots and all earlier results are retained. Final verification below
+uses candidate-03.
+
+All five serial Apple builds pass: command-line macOS, Xcode macOS Debug/Release
+and generic-device iOS Debug/Release. Both macOS configurations pass **199 fixture
+assertions plus dispatch**. Release HTML5test passes **15/15**, score **23/588**,
+maximum job **319,887 us**. **Debug HTML5test still fails**, reaching **2,000,346 us**
+at `base.js:757:15`; all 13 failed/blocked assertions are retained. The full native
+Test262 UI checks pass **10/10**. Completed Test262, nonpass-filter and HTML5test
+GPU readbacks were inspected. Native acceptance remains four passed modes, one
+failed mode and five blocked physical modes. The iPhone is unavailable; no device
+discovery, installation, launch or simulator was attempted. Offscreen pixels do
+not establish visible-surface presentation or physical touch behavior.
+
+Full-suite active work is **191.152 seconds**, versus 173.673 previously; increased
+execution coverage and uncontrolled host conditions prevent a speedup claim.
+Peak accounted VM heap is **6,186,994 bytes**, versus 6,177,408. Source buffers peak
+at **2,771,357 bytes** and return to zero; retained diagnostic UI uses **8,242,656
+bytes**, separately from VM heap. The raw report is **91,410,451 bytes**.
+
+Logical Release bundles including the corpus are **19.6717 MiB CLI / 22.5794 MiB
+macOS / 22.4003 MiB iOS**, below **64 MiB**. Corpus plus license remain **7,897,161
+bytes**, **33.35% of macOS / 33.62% of iOS**. All eight offscreen targets pass.
+Ten fresh processes on the cached host yield **182.396 ms median first GPU
+submission / 183.218 ms ready**, range **177.705–1,191.988 ms**, retaining the slow
+sample. Blank/demo settled footprint is **36,832,216 / 42,402,752 bytes**; valid
+30-second idle CPU is **0.06640% / 0.05821%** of one core. VM frame calls stay
+**1 / 3**, GPU submissions **2 / 3**, textures **12,443,201 / 13,491,777 bytes** and
+buffers **832 / 66,112 bytes**, excluding swapchain storage. These are offscreen
+Metal 2x observations; saved FPS preferences are unchanged.
+
+Evidence is under `artifacts/test262-es2025/bigint/`: `candidate-03`,
+`development/portable-06`, `apple-final-03`, `native-comparison-candidate-03.json`,
+`native-check-summary-candidate-03.json` and the candidate-03 reports in `review`
+identify final source and outcomes. `candidate-01`, `candidate-02`, `apple-final`,
+`focused-comparison.json` and the original `*-final.json` reports retain earlier
+evidence. Supplemental review helper directory-guard adaptation failures and
+corrections are preserved under `review/candidate03-path-adaptation/`. The
+reproducible source patch based on `90e6efc`, including this status record, is
+under `final/`; existing Xcode-generated edits remain untouched and excluded.
+ES2025 parity, broader browser-runtime, physical-device and worldwide-distribution
+gates remain open.
+
 ## Broad compatibility milestone: Map, Set and synchronous Iterator helpers
 
 Strong `Map`/`Set`, `Map.groupBy`, the seven Set algebra methods, the abstract

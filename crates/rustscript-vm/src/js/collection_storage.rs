@@ -209,11 +209,12 @@ fn rank(value: &JsValue) -> u8 {
         JsValue::Null => 1,
         JsValue::Boolean(_) => 2,
         JsValue::Number(_) => 3,
-        JsValue::String(_) => 4,
-        JsValue::Symbol(_) => 5,
-        JsValue::Object(_) => 6,
-        JsValue::HostObject(_) => 7,
-        JsValue::HostFunction(_) => 8,
+        JsValue::BigInt(_) => 4,
+        JsValue::String(_) => 5,
+        JsValue::Symbol(_) => 6,
+        JsValue::Object(_) => 7,
+        JsValue::HostObject(_) => 8,
+        JsValue::HostFunction(_) => 9,
     }
 }
 fn canonical(value: JsValue) -> JsValue {
@@ -248,6 +249,38 @@ impl JsRuntime {
         let r = rank(key).cmp(&rank(other));
         if r != Ordering::Equal {
             return Ok(r);
+        }
+        if let (JsValue::BigInt(a), JsValue::BigInt(b)) = (key, other) {
+            if a.negative() != b.negative() {
+                return Ok(b.negative().cmp(&a.negative()));
+            }
+            if a.same_allocation(b) {
+                return Ok(Ordering::Equal);
+            }
+            let negative = a.negative();
+            let length = a.limb_len();
+            let order = length.cmp(&b.limb_len());
+            if order != Ordering::Equal {
+                return Ok(if negative { order.reverse() } else { order });
+            }
+            // Same-width magnitudes compare most-significant limbs first.
+            // Bound every native scan and admit its work before reading limbs.
+            let mut remaining = length;
+            while remaining != 0 {
+                let start = remaining.saturating_sub(32);
+                self.charge((remaining - start) as u64)?;
+                let JsValue::BigInt(b) = &self.collection(id)?.entry(index).key else {
+                    unreachable!()
+                };
+                for limb in (start..remaining).rev() {
+                    let order = a.limb(limb).cmp(&b.limb(limb));
+                    if order != Ordering::Equal {
+                        return Ok(if negative { order.reverse() } else { order });
+                    }
+                }
+                remaining = start;
+            }
+            return Ok(Ordering::Equal);
         }
         let scalar = match (key, other) {
             (JsValue::Boolean(a), JsValue::Boolean(b)) => Some(a.cmp(b)),

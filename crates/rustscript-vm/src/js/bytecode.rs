@@ -85,6 +85,20 @@ pub enum JsUnaryOp {
     Not,
     Negate,
     Plus,
+    /// Internal numeric conversion. Unlike unary plus, preserves BigInt.
+    ToNumeric,
+    /// Internal ToBigInt, used by BigInt binary storage; rejects Number.
+    ToBigInt,
+    /// Number constructor conversion, which explicitly permits BigInt.
+    NumberConvert,
+    /// BigInt constructor conversion, which permits integral Number values.
+    BigIntConvert,
+    /// Internal StringToBigInt for equality/relational comparison.
+    ParseBigIntOrUndefined,
+    /// ToIndex validation for BigInt.asIntN/asUintN before value conversion.
+    BigIntIndex,
+    Increment,
+    Decrement,
     BitNot,
     TypeOf,
     /// Internal predicates; never implemented using observable typeof.
@@ -119,6 +133,12 @@ pub enum JsBinaryOp {
 }
 #[derive(Clone, Debug)]
 pub enum JsInstruction {
+    /// An unsigned, normalized decimal payload already parsed by the frontend.
+    /// Materialization uses metered VM arithmetic and may yield.
+    BigIntLiteral {
+        dst: u16,
+        value: Arc<[u16]>,
+    },
     /// Eager FDI ends here; the remaining function body starts on first next().
     GeneratorStart,
     Await {
@@ -652,6 +672,12 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                             fail(&error.to_string())
                         }
                     })?;
+                }
+                JsInstruction::BigIntLiteral { dst, value } => {
+                    if value.is_empty() || value.iter().any(|unit| !(48..=57).contains(unit)) {
+                        return Err(fail("invalid BigInt literal payload"));
+                    }
+                    registers.push(*dst);
                 }
                 JsInstruction::Constant { dst, .. }
                 | JsInstruction::WellKnownSymbol { dst, .. }

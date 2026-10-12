@@ -65,7 +65,10 @@ impl JsRuntime {
             };
             return Ok(InvocationResult::Value(JsValue::Number(value)));
         }
-        if !is_object(&input) && (!integer || !is_object(&radix)) {
+        if !is_object(&input)
+            && !matches!(input, JsValue::BigInt(_))
+            && (!integer || !is_object(&radix))
+        {
             // Primitive conversion cannot call guest code. Keep the common
             // string/number case free of helper frames and mutable lookups.
             let text = self.coerce_units(&input)?;

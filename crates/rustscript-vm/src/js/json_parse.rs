@@ -68,7 +68,10 @@ impl ParseOperation {
         match self.stage {
             0 => {
                 self.stage = 1;
-                Ok(JsonAction::Primitive(self.source.clone(), "string"))
+                Ok(JsonAction::String(std::mem::replace(
+                    &mut self.source,
+                    JsValue::Undefined,
+                )))
             }
             1 => {
                 let text = vm.coerce_units(&input)?;

@@ -33,6 +33,13 @@ mod async_generator_intrinsics;
 mod async_generators;
 #[path = "async_iterators.rs"]
 mod async_iterators;
+#[path = "bigint_builtins.rs"]
+mod bigint_builtins;
+#[path = "bigint_operations.rs"]
+mod bigint_operations;
+#[path = "bigint_string_coercion.rs"]
+mod bigint_string_coercion;
+use bigint_operations::BigIntRequest;
 #[path = "binary_data.rs"]
 mod binary_data;
 #[path = "builtin_metadata.rs"]
@@ -428,6 +435,7 @@ enum ObjectKind {
     ArrayBuffer(Box<binary_data::Buffer>),
     DataView(binary_data::View),
     TypedArray(typed_arrays::TypedView),
+    BigIntOperation(Box<bigint_operations::BigIntOperation>),
     TypedMethodScratch(Box<typed_array_methods::TypedMethodScratch>),
     ArrayCopyScratch(Box<array_copying::ArrayCopyScratch>),
 }
@@ -561,6 +569,7 @@ struct Frame {
     binary_scratch: Option<u64>,
     /// Constructor-owned iterator List, released even when fatal cleanup skips finally.
     typed_list: Option<u64>,
+    bigint_scratch: Option<u64>,
     typed_method_scratch: Option<u64>,
     array_copy_scratch: Option<u64>,
     promise_combinator_finish: Option<u64>,
@@ -658,6 +667,8 @@ pub struct JsRuntime {
     object_utility_intrinsics: [u64; 4],
     string_prototype: u64,
     number_prototype: u64,
+    bigint_prototype: u64,
+    bigint_intrinsic: u64,
     boolean_prototype: u64,
     symbol_prototype: u64,
     symbol_agent: symbols::SymbolAgent,
@@ -673,7 +684,7 @@ pub struct JsRuntime {
     array_constructor: u64,
     buffer_prototype: u64,
     view_prototype: u64,
-    typed_intrinsics: [u64; 25],
+    typed_intrinsics: [u64; typed_arrays::TYPED_INTRINSIC_COUNT],
     buffer_constructor: u64,
     view_constructor: u64,
     binary_intrinsic: u64,
@@ -768,6 +779,8 @@ impl JsRuntime {
             object_utility_intrinsics: [0; 4],
             string_prototype: 0,
             number_prototype: 0,
+            bigint_prototype: 0,
+            bigint_intrinsic: 0,
             boolean_prototype: 0,
             symbol_prototype: 0,
             symbol_agent: symbols::SymbolAgent::default(),
@@ -783,7 +796,7 @@ impl JsRuntime {
             array_constructor: 0,
             buffer_prototype: 0,
             view_prototype: 0,
-            typed_intrinsics: [0; 25],
+            typed_intrinsics: [0; typed_arrays::TYPED_INTRINSIC_COUNT],
             buffer_constructor: 0,
             view_constructor: 0,
             binary_intrinsic: 0,
@@ -957,11 +970,19 @@ impl JsRuntime {
         Ok(id)
     }
     fn add_program(&mut self, program: JsProgram) -> Result<u32, JsError> {
+        // Reject impossible payloads before verification scans literal contents.
+        // This also bounds direct trusted-embedding installs, which do not pass
+        // through the JavaScript frontend's parser/source budgets.
+        let bytes = program_bytes(&program);
+        if bytes > self.limits.heap_bytes {
+            return Err(JsError::Resource(
+                "program storage exceeds accounted heap".into(),
+            ));
+        }
         verify_js(&program)?;
         if self.programs.len() >= MAX_PROGRAMS {
             return Err(JsError::Resource("program count exceeded".into()));
         }
-        let bytes = program_bytes(&program);
         self.charge_bytes(bytes)?;
         let id = self.programs.len() as u32;
         self.programs.push(program);
@@ -1945,7 +1966,7 @@ impl JsRuntime {
         self.charge_bytes(
             registers * std::mem::size_of::<JsValue>()
                 + std::mem::size_of::<Option<(String, JsLocation)>>()
-                + 9 * std::mem::size_of::<Option<u64>>()
+                + 10 * std::mem::size_of::<Option<u64>>()
                 + std::mem::size_of::<Option<Box<parameters::ParameterState>>>()
                 + std::mem::size_of::<Option<Vec<JsValue>>>()
                 + std::mem::size_of::<Option<(u64, u64)>>(),
@@ -1992,6 +2013,7 @@ impl JsRuntime {
             spread_state: None,
             binary_scratch: None,
             typed_list: None,
+            bigint_scratch: None,
             typed_method_scratch: None,
             array_copy_scratch: None,
             promise_combinator_finish: None,
@@ -2034,6 +2056,19 @@ impl JsRuntime {
                 self.generator_return(self.reg(value))?;
             }
             JsInstruction::Constant { dst, value } => self.put(dst, value.into())?,
+            JsInstruction::BigIntLiteral { dst, value } => {
+                match self.bigint_operation(
+                    BigIntRequest::Parse {
+                        source: value,
+                        invalid_is_undefined: false,
+                    },
+                    Some(dst),
+                    host,
+                )? {
+                    InvocationResult::Value(value) => self.put(dst, value)?,
+                    InvocationResult::Frame => {}
+                }
+            }
             JsInstruction::RegExp { dst, source, flags } => {
                 let value = self.new_regex(source, flags)?;
                 self.put(dst, value)?;
@@ -2065,8 +2100,18 @@ impl JsRuntime {
                         InvocationResult::Frame => {}
                     }
                 } else {
-                    let text = self.coerce_units(&operand)?;
-                    self.put(dst, JsValue::String(text))?;
+                    if let JsValue::BigInt(value) = operand {
+                        if let InvocationResult::Value(value) = self.bigint_operation(
+                            BigIntRequest::Format { value, radix: 10 },
+                            Some(dst),
+                            host,
+                        )? {
+                            self.put(dst, value)?;
+                        }
+                    } else {
+                        let text = self.coerce_units(&operand)?;
+                        self.put(dst, JsValue::String(text))?;
+                    }
                 }
             }
             JsInstruction::RequireObjectCoercible { value } => {
@@ -2097,8 +2142,18 @@ impl JsRuntime {
                         InvocationResult::Frame => {}
                     }
                 } else {
-                    let value = self.coerce_property_key(&operand)?.to_value();
-                    self.put(dst, value)?;
+                    if let JsValue::BigInt(value) = operand {
+                        if let InvocationResult::Value(value) = self.bigint_operation(
+                            BigIntRequest::Format { value, radix: 10 },
+                            Some(dst),
+                            host,
+                        )? {
+                            self.put(dst, value)?;
+                        }
+                    } else {
+                        let value = self.coerce_property_key(&operand)?.to_value();
+                        self.put(dst, value)?;
+                    }
                 }
             }
             JsInstruction::PrimitiveToPropertyKey { dst, value } => {
@@ -2109,8 +2164,18 @@ impl JsRuntime {
                     )
                     .into());
                 }
-                let value = self.coerce_property_key(&input)?.to_value();
-                self.put(dst, value)?;
+                if let JsValue::BigInt(value) = input {
+                    if let InvocationResult::Value(value) = self.bigint_operation(
+                        BigIntRequest::Format { value, radix: 10 },
+                        Some(dst),
+                        host,
+                    )? {
+                        self.put(dst, value)?;
+                    }
+                } else {
+                    let value = self.coerce_property_key(&input)?.to_value();
+                    self.put(dst, value)?;
+                }
             }
             JsInstruction::ThrowReferenceError { message } => {
                 return Err(JsException::new("ReferenceError", message).into());
@@ -2123,8 +2188,18 @@ impl JsRuntime {
                     )
                     .into());
                 }
-                let text = self.coerce_string_key(&input)?;
-                self.put(dst, JsValue::utf16(text))?;
+                if let JsValue::BigInt(value) = input {
+                    if let InvocationResult::Value(value) = self.bigint_operation(
+                        BigIntRequest::Format { value, radix: 10 },
+                        Some(dst),
+                        host,
+                    )? {
+                        self.put(dst, value)?;
+                    }
+                } else {
+                    let text = self.coerce_string_key(&input)?;
+                    self.put(dst, JsValue::utf16(text))?;
+                }
             }
             JsInstruction::PrimitiveHint {
                 dst,
@@ -2559,7 +2634,18 @@ impl JsRuntime {
             JsInstruction::Unary { dst, op, value } => {
                 let value = self.reg(value);
                 if is_object(&value)
-                    && matches!(op, JsUnaryOp::Plus | JsUnaryOp::Negate | JsUnaryOp::BitNot)
+                    && matches!(
+                        op,
+                        JsUnaryOp::Plus
+                            | JsUnaryOp::Negate
+                            | JsUnaryOp::BitNot
+                            | JsUnaryOp::ToNumeric
+                            | JsUnaryOp::ToBigInt
+                            | JsUnaryOp::BigIntConvert
+                            | JsUnaryOp::NumberConvert
+                            | JsUnaryOp::Increment
+                            | JsUnaryOp::Decrement
+                    )
                 {
                     let converter = self.primitive_function()?;
                     let function = self.coercion_function(None, Some(op), false, false)?;
@@ -2578,7 +2664,83 @@ impl JsRuntime {
                     )?;
                     return Ok(());
                 }
+                if matches!(op, JsUnaryOp::ToBigInt | JsUnaryOp::BigIntConvert) {
+                    if let InvocationResult::Value(value) = self.bigint_convert(
+                        value,
+                        matches!(op, JsUnaryOp::BigIntConvert),
+                        Some(dst),
+                        host,
+                    )? {
+                        self.put(dst, value)?;
+                    }
+                    return Ok(());
+                }
+                if matches!(op, JsUnaryOp::ParseBigIntOrUndefined) {
+                    let JsValue::String(source) = value else {
+                        return Err(JsError::Verification(
+                            "StringToBigInt requires a string".into(),
+                        )
+                        .into());
+                    };
+                    if let InvocationResult::Value(value) = self.bigint_operation(
+                        BigIntRequest::Parse {
+                            source,
+                            invalid_is_undefined: true,
+                        },
+                        Some(dst),
+                        host,
+                    )? {
+                        self.put(dst, value)?;
+                    }
+                    return Ok(());
+                }
+                if let JsValue::BigInt(integer) = &value {
+                    let result = match op {
+                        JsUnaryOp::ToNumeric => Some(value.clone()),
+                        JsUnaryOp::NumberConvert => {
+                            Some(JsValue::Number(self.bigint_to_number(integer)?))
+                        }
+                        JsUnaryOp::Negate
+                        | JsUnaryOp::BitNot
+                        | JsUnaryOp::Increment
+                        | JsUnaryOp::Decrement => {
+                            if let InvocationResult::Value(value) = self.bigint_operation(
+                                BigIntRequest::Unary {
+                                    op,
+                                    value: integer.clone(),
+                                },
+                                Some(dst),
+                                host,
+                            )? {
+                                self.put(dst, value)?;
+                            }
+                            return Ok(());
+                        }
+                        _ => None,
+                    };
+                    if let Some(value) = result {
+                        self.put(dst, value)?;
+                        return Ok(());
+                    }
+                }
                 let result = match op {
+                    JsUnaryOp::BigIntIndex => {
+                        let n = number_builtins::to_integer_or_infinity(self.number_value(&value)?);
+                        if !(0.0..=number_builtins::MAX_SAFE_INTEGER).contains(&n) {
+                            return Err(
+                                JsException::new("RangeError", "invalid BigInt bit count").into()
+                            );
+                        }
+                        JsValue::Number(n)
+                    }
+                    JsUnaryOp::ToNumeric | JsUnaryOp::NumberConvert => {
+                        JsValue::Number(self.number_value(&value)?)
+                    }
+                    JsUnaryOp::Increment => JsValue::Number(self.number_value(&value)? + 1.0),
+                    JsUnaryOp::Decrement => JsValue::Number(self.number_value(&value)? - 1.0),
+                    JsUnaryOp::ToBigInt
+                    | JsUnaryOp::BigIntConvert
+                    | JsUnaryOp::ParseBigIntOrUndefined => unreachable!(),
                     JsUnaryOp::Not => JsValue::Boolean(!value.is_truthy()),
                     JsUnaryOp::Negate => JsValue::Number(-self.number_value(&value)?),
                     JsUnaryOp::Plus => JsValue::Number(self.number_value(&value)?),
@@ -2600,7 +2762,9 @@ impl JsRuntime {
             } => {
                 let left = self.reg(left);
                 let right = self.reg(right);
-                if matches!(op, JsBinaryOp::In) && is_object(&left) {
+                if matches!(op, JsBinaryOp::In)
+                    && (is_object(&left) || matches!(left, JsValue::BigInt(_)))
+                {
                     match self.in_property_conversion(left, right, dst, host)? {
                         InvocationResult::Value(value) => self.put(dst, value)?,
                         InvocationResult::Frame => {}
@@ -2638,6 +2802,14 @@ impl JsRuntime {
                         false,
                         host,
                     )?;
+                } else if !matches!(op, JsBinaryOp::In | JsBinaryOp::InstanceOf)
+                    && (matches!(left, JsValue::BigInt(_)) || matches!(right, JsValue::BigInt(_)))
+                {
+                    if let InvocationResult::Value(value) =
+                        self.bigint_binary(op, left, right, Some(dst), host)?
+                    {
+                        self.put(dst, value)?;
+                    }
                 } else {
                     let value = self.binary(op, left, right, host)?;
                     self.put(dst, value)?;
@@ -3673,6 +3845,9 @@ impl JsRuntime {
                     0.0
                 }
             }
+            JsValue::BigInt(_) => {
+                return Err(JsException::type_error("cannot convert a BigInt to a number").into());
+            }
             JsValue::Number(v) => v,
             JsValue::Symbol(_) => {
                 return Err(JsException::type_error("cannot convert a Symbol to a number").into());
@@ -3687,6 +3862,7 @@ impl JsRuntime {
             JsValue::Null => key("null").into(),
             JsValue::Boolean(v) => key(if v { "true" } else { "false" }).into(),
             JsValue::Number(v) => key(&number_string(v)).into(),
+            JsValue::BigInt(v) => self.bigint_small_units(&v)?,
             JsValue::String(v) => v,
             JsValue::Symbol(_) => {
                 return Err(JsException::type_error("cannot convert a Symbol to a string").into());
@@ -3708,6 +3884,7 @@ impl JsRuntime {
         let prototype = match &value {
             JsValue::String(_) => self.string_prototype,
             JsValue::Number(_) => self.number_prototype,
+            JsValue::BigInt(_) => self.bigint_prototype,
             JsValue::Boolean(_) => self.boolean_prototype,
             JsValue::Symbol(_) => self.symbol_prototype,
             _ => return Ok(value),
@@ -3896,6 +4073,7 @@ impl JsRuntime {
             JsValue::Object(id) => Some(*id),
             JsValue::String(_) => Some(self.string_prototype),
             JsValue::Number(_) => Some(self.number_prototype),
+            JsValue::BigInt(_) => Some(self.bigint_prototype),
             JsValue::Boolean(_) => Some(self.boolean_prototype),
             JsValue::Symbol(_) => Some(self.symbol_prototype),
             JsValue::HostFunction(_) => Some(self.function_prototype),
@@ -4031,6 +4209,7 @@ impl JsRuntime {
                 self.get(&JsValue::Object(self.string_prototype), name, host)
             }
             JsValue::Number(_) => self.get(&JsValue::Object(self.number_prototype), name, host),
+            JsValue::BigInt(_) => self.get(&JsValue::Object(self.bigint_prototype), name, host),
             JsValue::Boolean(_) => self.get(&JsValue::Object(self.boolean_prototype), name, host),
             JsValue::Symbol(_) => self.get(&JsValue::Object(self.symbol_prototype), name, host),
         }
@@ -4092,8 +4271,23 @@ impl JsRuntime {
         match value {
             JsValue::Object(id) => {
                 if let Some((id, index)) = self.typed_numeric(value, &name)? {
-                    let number = self.number_value(&new_value)?;
-                    self.typed_write_number(id, index, number)?;
+                    let normalized = if self
+                        .typed_view(id)?
+                        .is_some_and(|view| view.element.is_bigint())
+                    {
+                        match new_value {
+                            JsValue::BigInt(_) => new_value,
+                            _ => {
+                                return Err(JsException::unsupported(
+                                    "synchronous typed-array write requires converted BigInt",
+                                )
+                                .into());
+                            }
+                        }
+                    } else {
+                        JsValue::Number(self.number_value(&new_value)?)
+                    };
+                    self.typed_write_value(id, index, &normalized)?;
                     return Ok(());
                 }
                 if self.typed_set_ignored(*id, &name)? {
@@ -4328,6 +4522,8 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.buffer_prototype))?;
         self.charge_bytes(std::mem::size_of_val(&self.view_prototype))?;
         self.charge_bytes(std::mem::size_of_val(&self.typed_intrinsics))?;
+        self.charge_bytes(std::mem::size_of_val(&self.bigint_intrinsic))?;
+        self.charge_bytes(std::mem::size_of_val(&self.bigint_prototype))?;
         self.charge_bytes(std::mem::size_of_val(&self.buffer_constructor))?;
         self.charge_bytes(std::mem::size_of_val(&self.view_constructor))?;
         self.charge_bytes(std::mem::size_of_val(&self.binary_intrinsic))?;
@@ -4424,6 +4620,7 @@ impl JsRuntime {
             self.hidden(prototype, "constructor", constructor.clone())?;
             self.define_global(name, constructor);
         }
+        self.initialize_bigint()?;
         for name in [
             "Error",
             "TypeError",
@@ -4833,6 +5030,9 @@ impl JsRuntime {
         ) {
             return self.call_promise_builtin(name, this, args, destination, host);
         }
+        if self.needs_bigint_string_coercion(name, &this, &args)? {
+            return self.call_bigint_string_coercion(name, this, args, destination, host);
+        }
         self.guard_symbol_builtin(name, &this, &args, host)?;
         if matches!(name, "Reflect.get" | "Reflect.set" | "[[Reflect.property]]") {
             return self.call_reflect_property(name, args, destination, host);
@@ -4883,6 +5083,12 @@ impl JsRuntime {
         }
         if Self::is_iterator_builtin(name) {
             return self.call_iterator_builtin(name, this, args, destination, host);
+        }
+        if name == "[[bigint]]" {
+            return self.call_bigint_operation_builtin(name, this, args, destination, host);
+        }
+        if Self::is_bigint_builtin(name) {
+            return self.call_bigint_builtin(name, this, args, destination, construct, host);
         }
         if name == "[[typedAlgorithms]]" {
             return self.call_typed_algorithm_intrinsic(args, host);
@@ -4940,7 +5146,9 @@ impl JsRuntime {
         if matches!(
             name,
             "Object.prototype.hasOwnProperty" | "Object.prototype.propertyIsEnumerable"
-        ) && args.first().is_some_and(is_object)
+        ) && args
+            .first()
+            .is_some_and(|value| is_object(value) || matches!(value, JsValue::BigInt(_)))
         {
             return self.property_builtin_conversion(name, this, args, destination, host);
         }
@@ -4974,8 +5182,12 @@ impl JsRuntime {
         let arg = |index: usize| args.get(index).cloned().unwrap_or(JsValue::Undefined);
         if (name == "String" || (!construct && name == "Number")) && is_object(&arg(0)) {
             let converter = self.primitive_function()?;
-            let function =
-                self.coercion_function(None, Some(JsUnaryOp::Plus), name == "String", construct)?;
+            let function = self.coercion_function(
+                None,
+                Some(JsUnaryOp::NumberConvert),
+                name == "String",
+                construct,
+            )?;
             // Capture an intrinsic boxer rather than reading the mutable Object
             // global after guest conversion code has run.
             let boxer = if construct {
@@ -4998,9 +5210,19 @@ impl JsRuntime {
                 host,
             );
         }
+        if name == "String"
+            && let JsValue::BigInt(value) = arg(0)
+        {
+            return self.bigint_operation(
+                BigIntRequest::Format { value, radix: 10 },
+                destination,
+                host,
+            );
+        }
         let value = match name {
             "Int8Array" | "Uint8Array" | "Uint8ClampedArray" | "Int16Array" | "Uint16Array"
-            | "Int32Array" | "Uint32Array" | "Float16Array" | "Float32Array" | "Float64Array" => {
+            | "Int32Array" | "Uint32Array" | "Float16Array" | "Float32Array" | "Float64Array"
+            | "BigInt64Array" | "BigUint64Array" => {
                 return Err(JsException::type_error("typed-array constructor requires new").into());
             }
             "TypedArray"
@@ -5032,6 +5254,10 @@ impl JsRuntime {
             | "DataView.prototype.getUint8"
             | "DataView.prototype.getInt16"
             | "DataView.prototype.getUint16"
+            | "DataView.prototype.getBigInt64"
+            | "DataView.prototype.getBigUint64"
+            | "DataView.prototype.setBigInt64"
+            | "DataView.prototype.setBigUint64"
             | "DataView.prototype.getInt32"
             | "DataView.prototype.getUint32"
             | "DataView.prototype.getFloat16"
@@ -5139,6 +5365,8 @@ impl JsRuntime {
             "Number" => {
                 let value = JsValue::Number(if args.is_empty() {
                     0.0
+                } else if let JsValue::BigInt(value) = arg(0) {
+                    self.bigint_to_number(&value)?
                 } else {
                     self.number_value(&arg(0))?
                 });
@@ -5736,6 +5964,9 @@ impl JsRuntime {
                 || if old.accessor {
                     property.getter != old.getter || property.setter != old.setter
                 } else {
+                    if !old.writable && !property.writable {
+                        self.charge_same_value(&property.value, &old.value)?;
+                    }
                     !old.writable && (property.writable || !same_value(&property.value, &old.value))
                 };
             if incompatible {
@@ -6181,7 +6412,12 @@ impl JsRuntime {
                         0
                     }
                 } else {
-                    clamped_index(self.number_value(&arg(1))?, length)
+                    let numeric_position = self.number_value(&arg(1))?;
+                    if name.ends_with("lastIndexOf") && numeric_position.is_nan() {
+                        length
+                    } else {
+                        clamped_index(numeric_position, length)
+                    }
                 };
                 let found = if name.ends_with("startsWith") || name.ends_with("endsWith") {
                     self.charge_category(pattern.len() as u64, ChargeKind::String)?;
@@ -6405,6 +6641,8 @@ impl JsRuntime {
             self.array_values_function,
             self.string_prototype,
             self.number_prototype,
+            self.bigint_prototype,
+            self.bigint_intrinsic,
             self.boolean_prototype,
             self.symbol_prototype,
             self.date_prototype,
@@ -6549,6 +6787,8 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.buffer_prototype)
             + std::mem::size_of_val(&self.view_prototype)
             + std::mem::size_of_val(&self.typed_intrinsics)
+            + std::mem::size_of_val(&self.bigint_intrinsic)
+            + std::mem::size_of_val(&self.bigint_prototype)
             + std::mem::size_of_val(&self.buffer_constructor)
             + std::mem::size_of_val(&self.view_constructor)
             + std::mem::size_of_val(&self.binary_intrinsic)
@@ -6678,6 +6918,7 @@ impl JsRuntime {
                             }
                         }
                         ObjectKind::Boxed(JsValue::Object(id)) => pending.push(*id),
+                        ObjectKind::BigIntOperation(state) => state.trace(&mut pending),
                         ObjectKind::Json(state) => state.trace(&mut pending),
                         ObjectKind::DynamicFunction(state) => state.trace(&mut pending),
                         ObjectKind::Generator(state) => state.trace(&mut pending),
@@ -6782,6 +7023,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                     value: JsConstant::String(text),
                     ..
                 } => constant_string_bytes(text.len()),
+                JsInstruction::BigIntLiteral { value, .. } => constant_string_bytes(value.len()),
                 JsInstruction::RegExp { source, flags, .. } => {
                     (source.capacity() + flags.capacity()) * 2
                 }
@@ -6916,6 +7158,7 @@ fn value_bytes(value: &JsValue) -> usize {
             JsValue::String(text) => text.len() * 2 + 2 * std::mem::size_of::<usize>(),
             JsValue::HostFunction(name) => name.capacity(),
             JsValue::Symbol(symbol) => symbol.owned_bytes(),
+            JsValue::BigInt(value) => value.owned_bytes(),
             _ => 0,
         }
 }
@@ -6988,6 +7231,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                                             * (96 + std::mem::size_of::<JsValue>()),
                                     )
                         }
+                        ObjectKind::BigIntOperation(state) => state.heap_bytes(),
                         ObjectKind::TypedMethodScratch(state) => state.heap_bytes(),
                         ObjectKind::ArrayCopyScratch(state) => state.heap_bytes(),
                         ObjectKind::TypedArray(_) => {
@@ -7681,12 +7925,43 @@ impl JsRuntime {
             },
         ];
         if let Some(op) = binary {
+            let numeric = matches!(
+                op,
+                JsBinaryOp::Subtract
+                    | JsBinaryOp::Multiply
+                    | JsBinaryOp::Divide
+                    | JsBinaryOp::Remainder
+                    | JsBinaryOp::Exponent
+                    | JsBinaryOp::BitAnd
+                    | JsBinaryOp::BitOr
+                    | JsBinaryOp::BitXor
+                    | JsBinaryOp::LeftShift
+                    | JsBinaryOp::RightShift
+                    | JsBinaryOp::UnsignedRightShift
+            );
+            // Numeric operators complete the left ToNumeric before beginning
+            // the right conversion. Add/comparison instead obtain both
+            // primitives first, as required by their distinct algorithms.
+            if numeric {
+                code.push(I::Unary {
+                    dst: 0,
+                    op: JsUnaryOp::ToNumeric,
+                    value: 0,
+                });
+            }
             code.push(I::Call {
                 dst: 1,
                 callee: 2,
                 this: 4,
                 args: vec![1, 3],
             });
+            if numeric {
+                code.push(I::Unary {
+                    dst: 1,
+                    op: JsUnaryOp::ToNumeric,
+                    value: 1,
+                });
+            }
             code.push(I::Binary {
                 dst: 0,
                 op,

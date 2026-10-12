@@ -215,6 +215,7 @@ impl JsRuntime {
             JsValue::Object(id) => Some(*id),
             JsValue::String(_) => Some(self.string_prototype),
             JsValue::Number(_) => Some(self.number_prototype),
+            JsValue::BigInt(_) => Some(self.bigint_prototype),
             JsValue::Boolean(_) => Some(self.boolean_prototype),
             JsValue::Symbol(_) => Some(self.symbol_prototype),
             JsValue::HostFunction(_) => Some(self.function_prototype),

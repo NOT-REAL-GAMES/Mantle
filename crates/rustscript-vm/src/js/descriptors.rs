@@ -207,17 +207,23 @@ impl JsRuntime {
                 let allowed = self.define_descriptor_result(arg(0), property, arg(2), host)?;
                 Self::descriptor_completion(arg(0), allowed, arg(5).is_truthy())?
             }
+            "[[descriptor.typedConvert]]" => {
+                let JsValue::Object(id) = arg(0) else {
+                    return Err(
+                        JsError::Verification("invalid typed descriptor target".into()).into(),
+                    );
+                };
+                return self.typed_convert_call(id, arg(1), destination, host);
+            }
             "[[descriptor.typedFinish]]" => {
-                let (JsValue::Object(id), JsValue::Number(index), JsValue::Number(number)) =
-                    (arg(0), arg(1), arg(2))
-                else {
+                let (JsValue::Object(id), JsValue::Number(index)) = (arg(0), arg(1)) else {
                     return Err(
                         JsError::Verification("invalid typed descriptor value".into()).into(),
                     );
                 };
                 // IntegerIndexedElementSet silently does nothing if conversion
                 // detached/resized the backing store after initial admission.
-                self.typed_write_number(id, index, number)?;
+                self.typed_write_value(id, index, &arg(2))?;
                 JsValue::Boolean(true)
             }
             _ => return Err(JsError::Internal("unknown descriptor builtin".into()).into()),
@@ -251,6 +257,34 @@ impl JsRuntime {
             JsValue::Symbol(symbol) => Ok(Key::Symbol(symbol)),
             _ => Err(JsError::Verification("descriptor key was not converted".into()).into()),
         }
+    }
+
+    /// Admission for the pure SameValue predicate used by descriptor checks.
+    /// Value identity/type/width fast paths inspect no source-sized payload.
+    pub(super) fn charge_same_value(
+        &mut self,
+        left: &JsValue,
+        right: &JsValue,
+    ) -> Result<(), JsError> {
+        let work = match (left, right) {
+            (JsValue::BigInt(a), JsValue::BigInt(b))
+                if a.negative() == b.negative()
+                    && a.limb_len() == b.limb_len()
+                    && !a.same_allocation(b) =>
+            {
+                a.limb_len() as u64
+            }
+            (JsValue::String(a), JsValue::String(b))
+                if a.len() == b.len() && !Arc::ptr_eq(a, b) =>
+            {
+                a.len() as u64
+            }
+            (JsValue::HostFunction(a), JsValue::HostFunction(b)) if a.len() == b.len() => {
+                a.len() as u64
+            }
+            _ => 0,
+        };
+        self.charge(work)
     }
 
     pub(super) fn descriptor_definition_charge(
@@ -312,7 +346,7 @@ impl JsRuntime {
                 .ok_or_else(|| JsError::Verification("typed descriptor lost its index".into()))?;
             let value = self.get(&descriptor, &pkey("value"), host)?;
             let helper = self.descriptor_numeric_helper(false)?;
-            let primitive = self.primitive_function()?;
+            let primitive = self.builtin("[[descriptor.typedConvert]]")?;
             let finish = self.builtin("[[descriptor.typedFinish]]")?;
             return self.invoke(
                 helper,
@@ -401,12 +435,7 @@ impl JsRuntime {
             });
             code.call(12, 7, 8, &[0, 1, 2, 10, 11, 4]);
         } else {
-            code.call(10, 3, 8, &[2, 9]);
-            code.emit(I::Unary {
-                dst: 10,
-                op: JsUnaryOp::Plus,
-                value: 10,
-            });
+            code.call(10, 3, 8, &[0, 2]);
             code.call(12, 4, 8, &[0, 1, 10]);
         }
         code.emit(I::Return { value: 12 });

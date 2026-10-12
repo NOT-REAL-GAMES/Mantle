@@ -91,22 +91,26 @@ impl JsRuntime {
         Ok((*id, view, length))
     }
     pub(super) fn typed_algorithm_intrinsic(&mut self) -> Result<JsValue, JsError> {
-        if self.typed_intrinsics[23] == 0 {
+        if self.typed_intrinsics[typed_arrays::TYPED_ALGORITHM_SLOT] == 0 {
             let JsValue::Object(id) = self.builtin("[[typedAlgorithms]]")? else {
                 unreachable!()
             };
-            self.typed_intrinsics[23] = id;
+            self.typed_intrinsics[typed_arrays::TYPED_ALGORITHM_SLOT] = id;
         }
-        Ok(JsValue::Object(self.typed_intrinsics[23]))
+        Ok(JsValue::Object(
+            self.typed_intrinsics[typed_arrays::TYPED_ALGORITHM_SLOT],
+        ))
     }
     pub(super) fn typed_methods_intrinsic(&mut self) -> Result<JsValue, JsError> {
-        if self.typed_intrinsics[24] == 0 {
+        if self.typed_intrinsics[typed_arrays::TYPED_METHOD_SLOT] == 0 {
             let JsValue::Object(id) = self.builtin("[[typedMethods]]")? else {
                 unreachable!()
             };
-            self.typed_intrinsics[24] = id;
+            self.typed_intrinsics[typed_arrays::TYPED_METHOD_SLOT] = id;
         }
-        Ok(JsValue::Object(self.typed_intrinsics[24]))
+        Ok(JsValue::Object(
+            self.typed_intrinsics[typed_arrays::TYPED_METHOD_SLOT],
+        ))
     }
     pub(super) fn initialize_typed_algorithms(&mut self) -> Result<(), JsError> {
         let constructor = self.typed_intrinsics[0];
@@ -334,6 +338,17 @@ impl JsRuntime {
             },
             "object" => self.box_value(arg(1))?,
             "length" => JsValue::Number(array_like::to_length(self.number_value(&arg(1))?) as f64),
+            "sameContent" => {
+                let JsValue::Object(exemplar) = arg(1) else {
+                    return Err(JsException::type_error("typed-array exemplar required").into());
+                };
+                let view = self
+                    .typed_view(exemplar)?
+                    .ok_or_else(|| JsException::type_error("typed-array exemplar required"))?;
+                let (_, result, _) = self.typed_validate(&arg(2))?;
+                self.typed_same_content(view, result)?;
+                arg(2)
+            }
             "result" => {
                 let result = arg(1);
                 let (_, _, length) = self.typed_validate(&result)?;
@@ -443,6 +458,11 @@ impl JsRuntime {
                 c.patch(jump, c.at());
             }
             c.native(12, "result", &[12, 4, 1]);
+            if operation == "species" {
+                // Species content validation is after Construct + result bounds,
+                // even for zero length; the exemplar itself may now be detached.
+                c.native(12, "sameContent", &[0, 12]);
+            }
             c.ret(12);
         } else if operation == "of" {
             c.construct_length(0, 2, 12);

@@ -1922,6 +1922,18 @@ impl Compiler<'_> {
             Expression::BooleanLiteral(v) => self.constant(f, C::Boolean(v.value), span),
             Expression::NullLiteral(_) => self.constant(f, C::Null, span),
             Expression::NumericLiteral(v) => self.constant(f, C::Number(v.value), span),
+            Expression::BigIntLiteral(v) => {
+                let dst = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::BigIntLiteral {
+                        dst,
+                        value: v.value.as_str().encode_utf16().collect::<Vec<_>>().into(),
+                    },
+                    span,
+                )?;
+                Ok(dst)
+            }
             Expression::StringLiteral(v) => self.constant(
                 f,
                 C::String(string_units(v.value.as_str(), v.lone_surrogates).into()),
@@ -2438,25 +2450,23 @@ impl Compiler<'_> {
                     f,
                     I::Unary {
                         dst: numeric,
-                        op: U::Plus,
+                        op: U::ToNumeric,
                         value,
                     },
                     span,
                 )?;
-                let one = self.constant(f, C::Number(1.0), span)?;
                 let dst = self.reg(f, span)?;
                 let op = if v.operator.as_str() == "++" {
-                    B::Add
+                    U::Increment
                 } else {
-                    B::Subtract
+                    U::Decrement
                 };
                 self.emit(
                     f,
-                    I::Binary {
+                    I::Unary {
                         dst,
                         op,
-                        left: numeric,
-                        right: one,
+                        value: numeric,
                     },
                     span,
                 )?;

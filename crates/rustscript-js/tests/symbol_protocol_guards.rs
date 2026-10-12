@@ -161,42 +161,58 @@ fn synchronous_ordinary_conversion_reads_data_tags_without_invoking_guest_code()
 }
 
 #[test]
-fn synchronous_ordinary_conversion_still_rejects_observable_tag_getters() {
+fn yielding_string_conversion_calls_tag_getters_while_is_nan_retains_its_guard() {
     let vm = run(r#"
         var parent={},own={},inherited=Object.create(parent),calls=0,rejected=0;
-        function tag(){calls++;throw 'getter';}
+        var receivers=[],marker={},throwTag=false;
+        function tag(){calls++;receivers.push(this);if(throwTag)throw marker;return 'Tagged';}
         Object.defineProperty(own,Symbol.toStringTag,{get:tag});
         Object.defineProperty(parent,Symbol.toStringTag,{get:tag});
-        var inputs=[own,inherited];
+        var inputs=[own,inherited],result=true,thrown=0;
+        for(var i=0;i<inputs.length;i++){
+            result=result && String.prototype.trim.call(inputs[i])==='[object Tagged]';
+        }
+        throwTag=true;
         for(var i=0;i<inputs.length;i++){
             try{String.prototype.trim.call(inputs[i]);}
+            catch(e){if(e===marker)thrown++;}
+        }
+        for(var i=0;i<inputs.length;i++){
+            try{isNaN(inputs[i]);}
             catch(e){if(e.name==='UnsupportedError')rejected++;}
         }
-        var result=rejected===2 && calls===0;
+        result=result && thrown===2 && rejected===2 && calls===4 &&
+            receivers[0]===own && receivers[1]===inherited &&
+            receivers[2]===own && receivers[3]===inherited;
     "#);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
     assert_eq!(vm.unsupported_operations(), 2);
 }
 
 #[test]
-fn synchronous_native_function_conversion_preserves_intrinsics_and_guards_overrides() {
+fn yielding_function_strings_preserve_intrinsics_and_synchronous_is_nan_guards() {
     let vm = run(r#"
-        var bound=(function guest(){}).bind(null),calls=0,rejected=0;
+        var bound=(function guest(){}).bind(null),calls=0,rejected=0,receiver=false;
+        var sourceBoundary=false,marker={},hookThrown=false;
         var result=isNaN(parseInt) && isNaN(isNaN) && isNaN(bound) &&
             String.prototype.trim.call(parseInt)===Function.prototype.toString.call(parseInt) &&
             String.prototype.trim.call(bound)===Function.prototype.toString.call(bound);
         try{String.prototype.trim.call(function guest(){});}
-        catch(e){if(e.name==='UnsupportedError')rejected++;}
-        bound.toString=function(){calls++;return '42';};
+        catch(e){sourceBoundary=e instanceof TypeError &&
+            e.message==='original guest function source is not yet retained for Function.prototype.toString';}
+        bound.toString=function(){calls++;receiver=this===bound;return ' 42 ';};
+        result=result && String.prototype.trim.call(bound)==='42' && receiver && calls===1;
         try{isNaN(bound);}catch(e){if(e.name==='UnsupportedError')rejected++;}
         Object.defineProperty(parseInt,Symbol.toPrimitive,{
-            get:function(){calls++;throw 'hook';},configurable:true
+            get:function(){calls++;throw marker;},configurable:true
         });
         try{isNaN(parseInt);}catch(e){if(e.name==='UnsupportedError')rejected++;}
-        result=result && rejected===3 && calls===0;
+        result=result && calls===1;
+        try{String.prototype.trim.call(parseInt);}catch(e){hookThrown=e===marker;}
+        result=result && sourceBoundary && hookThrown && rejected===2 && calls===2;
     "#);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
-    assert_eq!(vm.unsupported_operations(), 3);
+    assert_eq!(vm.unsupported_operations(), 2);
 }
 
 #[test]
@@ -229,11 +245,19 @@ fn nested_array_yielding_conversion_invokes_symbol_hook_once() {
 }
 
 #[test]
-fn nested_array_sync_conversion_does_not_ignore_symbol_hooks() {
-    let vm = run(r#"var inner=[1],called=false,result=false;
-        inner[Symbol.toPrimitive]=function(){called=true;return '42';};
-        try{String.prototype.trim.call([inner]);}
-        catch(e){result=e.name==='UnsupportedError' && !called;}"#);
+fn nested_array_trim_runs_hooks_and_is_nan_keeps_synchronous_guard() {
+    let vm = run(
+        r#"var inner=[1],calls=0,hint='',receiver=false,marker={},throwValue=false;
+        inner[Symbol.toPrimitive]=function(value){
+            calls++;hint=value;receiver=this===inner;if(throwValue)throw marker;return ' 42 ';
+        };
+        var result=String.prototype.trim.call([inner])==='42' && calls===1 && hint==='string' && receiver;
+        throwValue=true;
+        var thrown=false,rejected=false;
+        try{String.prototype.trim.call([inner]);}catch(e){thrown=e===marker;}
+        try{isNaN([inner]);}catch(e){rejected=e.name==='UnsupportedError';}
+        result=result && thrown && rejected && calls===2 && hint==='string' && receiver;"#,
+    );
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
     assert_eq!(vm.unsupported_operations(), 1);
 }

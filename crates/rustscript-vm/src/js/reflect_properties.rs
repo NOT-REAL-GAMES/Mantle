@@ -78,15 +78,22 @@ impl JsRuntime {
                 }
                 JsValue::Undefined
             }
+            // "typedConvert": preserve the receiver's Number/BigInt content type.
+            [116, 121, 112, 101, 100, 67, 111, 110, 118, 101, 114, 116] => {
+                let JsValue::Object(id) = arg(1) else {
+                    return Err(
+                        JsError::Verification("invalid typed receiver conversion".into()).into(),
+                    );
+                };
+                return self.typed_convert_call(id, arg(2), destination, host);
+            }
             [116, 121, 112, 101, 100] => {
-                let (JsValue::Object(id), JsValue::Number(index), JsValue::Number(value)) =
-                    (arg(1), arg(2), arg(3))
-                else {
+                let (JsValue::Object(id), JsValue::Number(index)) = (arg(1), arg(2)) else {
                     return Err(
                         JsError::Verification("invalid typed receiver assignment".into()).into(),
                     );
                 };
-                self.typed_write_number(id, index, value)?;
+                self.typed_write_value(id, index, &arg(3))?;
                 JsValue::Boolean(true)
             }
             [108, 101, 110, 103, 116, 104, 70, 105, 114, 115, 116] => {
@@ -440,14 +447,19 @@ impl JsRuntime {
         let params = ["target", "index", "value", "intrinsic"];
         let mut code = names(&params);
         code.extend([
-            I::Unary {
-                dst: 2,
-                op: JsUnaryOp::Plus,
-                value: 2,
-            },
             I::Constant {
                 dst: 4,
                 value: C::Undefined,
+            },
+            I::Constant {
+                dst: 5,
+                value: C::String(key("typedConvert").into()),
+            },
+            I::Call {
+                dst: 2,
+                callee: 3,
+                this: 4,
+                args: vec![5, 0, 2],
             },
             I::Constant {
                 dst: 5,

@@ -1,6 +1,8 @@
-//! Allocation-free Number codecs for ECMA-262 edition 16, 25.1.3.15–16.
+//! Allocation-free Number and 64-bit BigInt codecs for ECMA-262 edition 16, 25.1.3.15–16.
 //! The caller supplies already range-checked bytes; no host alignment or byte
 //! order is observable. Float16 is rounded directly from binary64.
+
+use crate::js::{JsBigInt, JsValue};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -14,10 +16,12 @@ pub(crate) enum ViewElement {
     Float16,
     Float32,
     Float64,
+    BigInt64,
+    BigUint64,
 }
 
 impl ViewElement {
-    pub(crate) const ALL: [Self; 9] = [
+    pub(crate) const ALL: [Self; 11] = [
         Self::Int8,
         Self::Uint8,
         Self::Int16,
@@ -27,6 +31,8 @@ impl ViewElement {
         Self::Float16,
         Self::Float32,
         Self::Float64,
+        Self::BigInt64,
+        Self::BigUint64,
     ];
 
     pub(crate) const fn width(self) -> usize {
@@ -34,11 +40,15 @@ impl ViewElement {
             Self::Int8 | Self::Uint8 => 1,
             Self::Int16 | Self::Uint16 | Self::Float16 => 2,
             Self::Int32 | Self::Uint32 | Self::Float32 => 4,
-            Self::Float64 => 8,
+            Self::Float64 | Self::BigInt64 | Self::BigUint64 => 8,
         }
     }
 
-    pub(crate) fn read(self, bytes: &[u8], little_endian: bool) -> f64 {
+    pub(crate) const fn is_bigint(self) -> bool {
+        matches!(self, Self::BigInt64 | Self::BigUint64)
+    }
+
+    fn read_bits(self, bytes: &[u8], little_endian: bool) -> u64 {
         let mut bits = 0u64;
         let bytes = &bytes[..self.width()];
         if little_endian {
@@ -50,6 +60,24 @@ impl ViewElement {
                 bits = (bits << 8) | u64::from(*byte);
             }
         }
+        bits
+    }
+
+    /// All decoded BigInts fit the allocation-free small representation.
+    pub(crate) fn read_value(self, bytes: &[u8], little_endian: bool) -> JsValue {
+        match self {
+            Self::BigInt64 => JsValue::BigInt(JsBigInt::from_i64(
+                self.read_bits(bytes, little_endian) as i64,
+            )),
+            Self::BigUint64 => {
+                JsValue::BigInt(JsBigInt::from_u64(self.read_bits(bytes, little_endian)))
+            }
+            _ => JsValue::Number(self.read(bytes, little_endian)),
+        }
+    }
+
+    pub(crate) fn read(self, bytes: &[u8], little_endian: bool) -> f64 {
+        let bits = self.read_bits(bytes, little_endian);
         match self {
             Self::Int8 => f64::from(bits as i8),
             Self::Uint8 => f64::from(bits as u8),
@@ -60,6 +88,23 @@ impl ViewElement {
             Self::Float16 => half_to_f64(bits as u16),
             Self::Float32 => f64::from(f32::from_bits(bits as u32)),
             Self::Float64 => f64::from_bits(bits),
+            Self::BigInt64 | Self::BigUint64 => unreachable!("BigInt codec requires read_value"),
+        }
+    }
+
+    /// Only normalized values of the element content type are accepted. In
+    /// particular, no Number-to-BigInt conversion or floating-point roundtrip.
+    pub(crate) fn write_value(
+        self,
+        value: &JsValue,
+        little_endian: bool,
+    ) -> Option<([u8; 8], usize)> {
+        match value {
+            JsValue::BigInt(value) if self.is_bigint() => {
+                Some(self.write_bits(value.low_u64(), little_endian))
+            }
+            JsValue::Number(value) if !self.is_bigint() => Some(self.write(*value, little_endian)),
+            _ => None,
         }
     }
 
@@ -71,7 +116,12 @@ impl ViewElement {
             Self::Float16 => u64::from(f64_to_half(value)),
             Self::Float32 => u64::from((value as f32).to_bits()),
             Self::Float64 => value.to_bits(),
+            Self::BigInt64 | Self::BigUint64 => unreachable!("BigInt codec requires write_value"),
         };
+        self.write_bits(bits, little_endian)
+    }
+
+    fn write_bits(self, bits: u64, little_endian: bool) -> ([u8; 8], usize) {
         let width = self.width();
         let mut bytes = [0; 8];
         for (i, byte) in bytes[..width].iter_mut().enumerate() {

@@ -1218,16 +1218,35 @@ mod tests {
 
     #[test]
     fn test_and_earlier_harness_cannot_repair_missing_prerequisite_after_preflight() {
-        let mut request = with_include(
-            input("globalThis.BigInt64Array=function(){};", "sloppy"),
-            "testBigIntTypedArray.js",
-            "function probe(){try{new BigInt64Array(1);}catch(e){return false;}return true;}",
-        );
-        request["harness"][0]["source"] = json!("globalThis.BigInt64Array=function(){};");
-        let report = case(request);
-        category(&report, "unsupported");
-        assert_eq!(report["harnessScriptsCompleted"], 0);
-        assert_eq!(report["missingCapability"], "BigInt64Array");
+        for (name, missing, repair) in [
+            (
+                "wellKnownIntrinsicObjects.js",
+                "Atomics",
+                "globalThis.Atomics={};",
+            ),
+            (
+                "testAtomics.js",
+                "SharedArrayBuffer",
+                "globalThis.SharedArrayBuffer=function(){};globalThis.Atomics={};",
+            ),
+        ] {
+            let mut request = with_include(
+                input(&format!("{repair}print('test ran');"), "sloppy"),
+                name,
+                "throw new Error('must not run');",
+            );
+            request["harness"][0]["source"] = json!(format!(
+                "var order='a';{repair}print('earlier harness ran');"
+            ));
+            let report = case(request);
+            category(&report, "unsupported");
+            assert_eq!(report["phase"], "host_setup");
+            assert_eq!(report["harnessInclude"], name);
+            assert_eq!(report["harnessScriptsCompleted"], 0);
+            assert_eq!(report["missingCapability"], missing);
+            assert_eq!(report["printOutput"], json!([]));
+            assert_eq!(report["hostOutputUnits"], 0);
+        }
     }
 
     #[test]
@@ -1259,11 +1278,44 @@ mod tests {
 
     #[test]
     fn helper_admission_covers_optional_family_branches_without_silent_omission() {
+        for (name, source) in [
+            (
+                "resizableArrayBufferUtils.js",
+                "var buffer=new ArrayBuffer(16,{maxByteLength:32});var signed=new BigInt64Array(buffer),unsigned=new BigUint64Array(buffer);signed[0]=-1n;buffer.resize(32);if(signed.length!==4||unsigned.length!==4||unsigned[0]!==18446744073709551615n)throw new Error('BigInt resizable views');order+='x';",
+            ),
+            (
+                "testBigIntTypedArray.js",
+                "var signed=new BigInt64Array([1n,-1n]),unsigned=new BigUint64Array(signed);if(signed[0]!==1n||signed[1]!==-1n||unsigned[1]!==18446744073709551615n)throw new Error('BigInt typed families');order+='x';",
+            ),
+            (
+                "typeCoercion.js",
+                "if(BigInt({valueOf:function(){return '42';}})!==42n||typeof Symbol.toPrimitive!=='symbol'||!Number.isInteger(42))throw new Error('BigInt coercion');order+='x';",
+            ),
+        ] {
+            let report = case(with_include(
+                input("if(order!=='asx')throw new Error('order');", "sloppy"),
+                name,
+                source,
+            ));
+            category(&report, "pass");
+            assert_eq!(report["harnessScriptsCompleted"], 3);
+            assert_eq!(report["harnessCapabilityPolicy"], HARNESS_CAPABILITY_POLICY);
+
+            let report = case(with_include(
+                input("", "sloppy"),
+                name,
+                "throw new Error('must not run');",
+            ));
+            category(&report, "harness");
+            assert_eq!(report["phase"], "harness_runtime");
+            assert_eq!(report["harnessScriptsCompleted"], 2);
+            assert_eq!(report["errorType"], "Error");
+            assert_eq!(report["message"], "must not run");
+            assert_eq!(report["sourceURL"], format!("test262:harness/{name}"));
+        }
         for (name, missing) in [
-            ("resizableArrayBufferUtils.js", "BigInt64Array"),
-            ("testBigIntTypedArray.js", "BigInt64Array"),
-            ("typeCoercion.js", "BigInt"),
             ("wellKnownIntrinsicObjects.js", "Atomics"),
+            ("testAtomics.js", "SharedArrayBuffer"),
         ] {
             let report = case(with_include(
                 input("", "sloppy"),
@@ -1275,6 +1327,10 @@ mod tests {
             assert_eq!(report["harnessScriptsCompleted"], 0);
         }
         assert!(harness_prerequisites("testTypedArray.js").contains(&("Float16Array", true)));
+        for name in ["resizableArrayBufferUtils.js", "testBigIntTypedArray.js"] {
+            assert!(harness_prerequisites(name).contains(&("BigInt64Array", true)));
+            assert!(harness_prerequisites(name).contains(&("BigUint64Array", true)));
+        }
         assert!(harness_prerequisites("typeCoercion.js").contains(&("BigInt", true)));
         assert!(
             !harness_prerequisites("wellKnownIntrinsicObjects.js")

@@ -1,9 +1,12 @@
-//! Number typed-array algorithms. Observable operations run in verified helper
+//! Number and BigInt typed-array algorithms. Observable operations run in verified helper
 //! frames. Private dense scratch has one frame owner and is released on every
 //! return/unwind/cancellation path; byte loops perform bounded work per call.
 use super::*;
 use number_builtins::to_integer_or_infinity as integer;
 use typed_arrays::TypedView;
+#[cfg(test)]
+#[path = "bigint_binary_tests.rs"]
+mod bigint_tests;
 #[path = "typed_array_method_code.rs"]
 mod code;
 #[cfg(test)]
@@ -333,6 +336,11 @@ impl JsRuntime {
                 }
                 JsValue::Undefined
             }
+            "convert" => return self.typed_convert_call(oid(&arg(1))?, arg(2), destination, host),
+            "sameContent" => {
+                self.typed_same_content(self.method_view(&arg(1))?, self.method_view(&arg(2))?)?;
+                JsValue::Undefined
+            }
             "validate" => JsValue::Number(self.typed_validate(&arg(1))?.2 as f64),
             "integer" => JsValue::Number(integer(number(&arg(1))?)),
             "length" => JsValue::Number(array_like::to_length(number(&arg(1))?) as f64),
@@ -429,8 +437,30 @@ impl JsRuntime {
                 )
             }
             "sortGreater" => {
-                let a = number(&arg(1))?;
-                let b = number(&arg(2))?;
+                let left = arg(1);
+                let right = arg(2);
+                if let (JsValue::BigInt(a), JsValue::BigInt(b)) = (&left, &right) {
+                    self.charge(a.limb_len().max(b.limb_len()) as u64 + 1)?;
+                    let greater = if a.negative() != b.negative() {
+                        !a.negative()
+                    } else {
+                        let magnitude = a.limb_len().cmp(&b.limb_len()).then_with(|| {
+                            (0..a.limb_len())
+                                .rev()
+                                .map(|i| a.limb(i).cmp(&b.limb(i)))
+                                .find(|order| !order.is_eq())
+                                .unwrap_or(std::cmp::Ordering::Equal)
+                        });
+                        if a.negative() {
+                            magnitude.is_lt()
+                        } else {
+                            magnitude.is_gt()
+                        }
+                    };
+                    return Ok(InvocationResult::Value(JsValue::Boolean(greater)));
+                }
+                let a = number(&left)?;
+                let b = number(&right)?;
                 JsValue::Boolean(if a.is_nan() {
                     !b.is_nan()
                 } else if b.is_nan() {
@@ -648,7 +678,7 @@ impl JsRuntime {
                 }
             } else {
                 let value = if matches!(scratch, JsValue::Undefined) {
-                    self.typed_read(s, i as u64)?
+                    self.typed_read_value(s, i as u64)?
                 } else {
                     let bytes = self
                         .method_scratch(scratch)?
@@ -657,7 +687,7 @@ impl JsRuntime {
                         .ok_or_else(invalid)?;
                     s.element.read(bytes)
                 };
-                self.typed_write_number(oid(target)?, (offset + i) as f64, value)?;
+                self.typed_write_value(oid(target)?, (offset + i) as f64, &value)?;
             }
         }
         Ok(end)

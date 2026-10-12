@@ -48,6 +48,7 @@ pub(super) enum JsonAction {
     Get(JsValue, JsValue),
     Call(JsValue, JsValue, Vec<JsValue>),
     Primitive(JsValue, &'static str),
+    String(JsValue),
 }
 
 impl JsonAction {
@@ -58,11 +59,12 @@ impl JsonAction {
             Self::Get(..) => 2,
             Self::Call(_, _, args) => 3 + args.len() as u8,
             Self::Primitive(..) => 6,
+            Self::String(..) => 7,
         }
     }
     fn field(&self, index: usize) -> JsValue {
         match self {
-            Self::Done(value) if index == 0 => value.clone(),
+            Self::Done(value) | Self::String(value) if index == 0 => value.clone(),
             Self::Get(object, _) | Self::Primitive(object, _) if index == 0 => object.clone(),
             Self::Get(_, name) if index == 1 => name.clone(),
             Self::Primitive(_, hint) if index == 1 => JsValue::string(hint),
@@ -76,7 +78,7 @@ impl JsonAction {
     }
     fn values(&self, visit: &mut impl FnMut(&JsValue)) {
         match self {
-            Self::Done(value) | Self::Primitive(value, _) => visit(value),
+            Self::Done(value) | Self::Primitive(value, _) | Self::String(value) => visit(value),
             Self::Get(object, name) => {
                 visit(object);
                 visit(name);
@@ -286,7 +288,7 @@ impl JsRuntime {
             this: 4,
             args: vec![0, 5],
         });
-        for tag in 0..=6 {
+        for tag in 0..=7 {
             code.push(I::Constant {
                 dst: 7,
                 value: JsConstant::Number(f64::from(tag)),
@@ -303,7 +305,7 @@ impl JsRuntime {
                 target: 0,
             });
             let fields = match tag {
-                0 => 1,
+                0 | 7 => 1,
                 1 => 0,
                 2 | 3 | 6 => 2,
                 4 => 3,
@@ -341,6 +343,7 @@ impl JsRuntime {
                     this: 4,
                     args: vec![8, 9],
                 }),
+                7 => code.push(I::ToString { dst: 5, value: 8 }),
                 _ => unreachable!(),
             }
             code.push(I::Jump { target: start });
@@ -391,3 +394,7 @@ impl JsRuntime {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "json_bigint_tests.rs"]
+mod bigint_tests;

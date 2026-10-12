@@ -57,6 +57,7 @@ pub(super) fn frame_heap_bytes(frame: &Frame) -> usize {
     let mut bytes = std::mem::size_of_val(&frame.spread_state)
         + std::mem::size_of_val(&frame.binary_scratch)
         + std::mem::size_of_val(&frame.typed_list)
+        + std::mem::size_of_val(&frame.bigint_scratch)
         + std::mem::size_of_val(&frame.typed_method_scratch)
         + std::mem::size_of_val(&frame.array_copy_scratch)
         + std::mem::size_of_val(&frame.generator)
@@ -100,6 +101,7 @@ pub(super) fn trace_frame(frame: &Frame, pending: &mut Vec<u64>) {
     pending.extend(frame.spread_state);
     pending.extend(frame.binary_scratch);
     pending.extend(frame.typed_list);
+    pending.extend(frame.bigint_scratch);
     pending.extend(frame.typed_method_scratch);
     pending.extend(frame.array_copy_scratch);
     pending.extend(frame.generator);
@@ -433,6 +435,9 @@ impl JsRuntime {
         }
         if let Some(state) = frame.typed_list.take() {
             self.release_typed_list(state);
+        }
+        if let Some(state) = frame.bigint_scratch.take() {
+            self.release_bigint_scratch(state);
         }
         if let Some(state) = frame.typed_method_scratch.take() {
             self.release_typed_method_scratch(state);

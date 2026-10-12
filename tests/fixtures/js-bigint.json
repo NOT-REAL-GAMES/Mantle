@@ -1,0 +1,474 @@
+{
+  "specification": "ECMA-262, 16th edition (2025)",
+  "cases": [
+    {
+      "group": "parse",
+      "name": "Decimal and radix literals retain exact integers",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return 9007199254740993n===BigInt('9007199254740993') && 0xffffffffffffffffffffn===1208925819614629174706175n && 0b101010n===42n && 0o777n===511n && 1_000_000n===1000000n;})();"
+    },
+    {
+      "group": "parse",
+      "name": "Whitespace, signed decimal and canonical zero",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return BigInt('')===0n && BigInt(' \\t\\n')===0n && BigInt('\\uFEFF-00123\\u3000')===-123n && BigInt('+123')===123n && BigInt('-0')===0n && !0n && !!1n;})();"
+    },
+    {
+      "group": "parse",
+      "name": "String radices are unsigned and case insensitive",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return BigInt('0xFf')===255n && BigInt('0O77')===63n && BigInt('0B1001')===9n;})();"
+    },
+    {
+      "group": "parse",
+      "name": "Invalid string grammar throws SyntaxError",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var inputs=['1.0','1e3','Infinity','NaN','1_000','+0x1','-0b1','0x','1n','\\ud800']; for(var i=0;i<inputs.length;i++){try{BigInt(inputs[i]);return false;}catch(e){if(!(e instanceof SyntaxError))return false;}}return true;})();"
+    },
+    {
+      "group": "parse",
+      "name": "Very large decimal round trip",
+      "guards": [
+        "BigInt",
+        "BigInt.prototype.toString"
+      ],
+      "source": "var result=(function(){var s='1234567890'.repeat(50);return BigInt(s).toString()===s;})();"
+    },
+    {
+      "group": "parse",
+      "name": "Large radix round trips",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var n=(1n<<521n)-1n;return BigInt('0x'+n.toString(16))===n && BigInt('0b'+n.toString(2))===n && BigInt('0o'+n.toString(8))===n;})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Addition and carry across limbs",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return 18446744073709551615n+1n===18446744073709551616n && 4294967295n+1n===4294967296n && -3n+7n===4n && 3n+-7n===-4n;})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Subtraction borrow and sign",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return (1n<<128n)-1n===340282366920938463463374607431768211455n && 3n-7n===-4n && -3n- -7n===4n;})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Large multiplication identity",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var a=123456789012345678901234567890n,b=987654321098765432109876543210n;return a*b===121932631137021795226185032733622923332237463801111263526900n && (-a)*b===-(a*b);})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Division truncates toward zero and remainder follows dividend",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return 17n/5n===3n && -17n/5n===-3n && 17n/ -5n===-3n && -17n%5n===-2n && 17n% -5n===2n;})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Long division reconstructs dividend",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var a=(1n<<512n)+123456789012345678901234567890n,b=(1n<<137n)+73n;return (a/b)*b+a%b===a && a%b>=0n && a%b<b;})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Power signs and zero exponent",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return 0n**0n===1n && (-3n)**7n===-2187n && (-3n)**8n===6561n && 2n**100n===1267650600228229401496703205376n;})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Arithmetic RangeErrors are catchable",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var n=0;try{1n/0n;}catch(e){if(e instanceof RangeError)n++;}try{1n%0n;}catch(e){if(e instanceof RangeError)n++;}try{2n**-1n;}catch(e){if(e instanceof RangeError)n++;}return n===3;})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Bitwise operations use infinite two complement",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var a=(1n<<100n)+5n;return ~a===-a-1n && (a&-1n)===a && (a|0n)===a && (a^a)===0n && (-9n&3n)===3n && (-9n|3n)===-9n;})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Arithmetic shifts and negative counts",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return -9n>>2n===-3n && 9n<<-2n===2n && -9n>>-2n===-36n && 1n<<100n===1267650600228229401496703205376n && -1n>>999999999999999999999999999n===-1n;})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Unsigned shifts and mixed arithmetic reject",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var f=[function(){return 1n+1;},function(){return 1+1n;},function(){return 2n*2;},function(){return 1n>>>0n;},function(){return +1n;}];for(var i=0;i<f.length;i++){try{f[i]();return false;}catch(e){if(!(e instanceof TypeError))return false;}}return true;})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Updates preserve type and postfix value",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var a=9007199254740993n,b=a++,c=--a;return b===9007199254740993n && c===b && a===b && typeof a==='bigint';})();"
+    },
+    {
+      "group": "arithmetic",
+      "name": "Update references are evaluated once",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var gets=0,sets=0,value=4n,o={get x(){gets++;return value;},set x(v){sets++;value=v;}};var old=o.x++;return old===4n && value===5n && gets===1 && sets===1;})();"
+    },
+    {
+      "group": "compare",
+      "name": "Strict and loose cross-type equality",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return 1n!==1 && 1n==1 && 1n==true && 0n==false && 1n=='1' && 1n=='0x1' && !(1n=='1.0') && !(0n==null) && !(0n==undefined);})();"
+    },
+    {
+      "group": "compare",
+      "name": "Mixed comparisons around binary64 exactness",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return 9007199254740993n>9007199254740992 && 9007199254740993n<9007199254740994 && 9007199254740993n!=9007199254740992 && -9007199254740993n< -9007199254740992;})();"
+    },
+    {
+      "group": "compare",
+      "name": "Fractions and signed zero compare exactly",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return 1n<1.5 && 1.5>1n && -1n> -1.5 && -1.5< -1n && 0n===-0n && 0n==-0 && 0n> -0.1 && 0n<0.1;})();"
+    },
+    {
+      "group": "compare",
+      "name": "NaN infinity and enormous integer comparisons",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var n=1n<<2000n;return n<Infinity && -n> -Infinity && n>Number.MAX_VALUE && !(n<NaN) && !(n>=NaN) && !(n==NaN);})();"
+    },
+    {
+      "group": "compare",
+      "name": "Invalid BigInt string comparison does not throw",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return !(1n<'1.5') && !(1n>='1.5') && !(1n=='no') && 1n!='no' && !(1n<undefined);})();"
+    },
+    {
+      "group": "compare",
+      "name": "Coercion order and default hint in equality",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var seen='',o={[Symbol.toPrimitive]:function(h){seen+=h;return 5n;}};return o==5n && seen==='default';})();"
+    },
+    {
+      "group": "conversion",
+      "name": "Number and Boolean construction",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return BigInt(true)===1n && BigInt(false)===0n && BigInt(9007199254740992)===9007199254740992n && Number(9007199254740993n)===9007199254740992 && Number(-18446744073709551616n)===-18446744073709551616;})();"
+    },
+    {
+      "group": "conversion",
+      "name": "Number conversion rounds ties to even",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return Number(9007199254740995n)===9007199254740996 && Number(9007199254740993n)===9007199254740992 && Number((1n<<1024n)-1n)===Infinity;})();"
+    },
+    {
+      "group": "conversion",
+      "name": "Maximum finite Number is exact when promoted",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var n=BigInt(Number.MAX_VALUE);return Number(n)===Number.MAX_VALUE && n==Number.MAX_VALUE && n+1n>Number.MAX_VALUE;})();"
+    },
+    {
+      "group": "conversion",
+      "name": "Constructor rejects nonintegral Numbers and invalid types",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var n=0;for(var v of [NaN,Infinity,-Infinity,1.1]){try{BigInt(v);}catch(e){if(e instanceof RangeError)n++;}}for(var v of [undefined,null,Symbol()]){try{BigInt(v);}catch(e){if(e instanceof TypeError)n++;}}return n===7;})();"
+    },
+    {
+      "group": "conversion",
+      "name": "Boxed integers retain brand and explicit Number conversion",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var o=Object(123n);return typeof o==='object' && o.valueOf()===123n && Object.getPrototypeOf(o)===BigInt.prototype && Number(o)===123 && new Number(o).valueOf()===123;})();"
+    },
+    {
+      "group": "conversion",
+      "name": "Observable object conversion uses number hint",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var seen='',o={[Symbol.toPrimitive]:function(h){seen+=h;return '123';}};return BigInt(o)===123n && seen==='number';})();"
+    },
+    {
+      "group": "conversion",
+      "name": "String concatenation and template substitution",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var n=123456789012345678901234567890n;return String(n)==='123456789012345678901234567890' && ''+n===String(n) && n+'!'===String(n)+'!' && `${n}`===String(n);})();"
+    },
+    {
+      "group": "conversion",
+      "name": "Large integer property keys",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var n=(1n<<100n)+1n,o={[n]:7};return o[n]===7 && Object.keys(o)[0]===String(n) && delete o[n] && !(n in o);})();"
+    },
+    {
+      "group": "conversion",
+      "name": "All formatting radices and negative values",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var chars='0123456789abcdefghijklmnopqrstuvwxyz';for(var r=2;r<=36;r++){if((BigInt(r)-1n).toString(r)!==chars[r-1])return false;}return (-255n).toString(16)==='-ff';})();"
+    },
+    {
+      "group": "conversion",
+      "name": "Formatting rejects invalid radix and wrong brand",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var n=0;for(var r of [1,37,NaN,Infinity,1n]){try{(123n).toString(r);}catch(e){n++;}}try{BigInt.prototype.valueOf.call(1);}catch(e){n++;}try{BigInt.prototype.toString.call(BigInt.prototype);}catch(e){n++;}return n===7;})();"
+    },
+    {
+      "group": "truncate",
+      "name": "Signed and unsigned truncation",
+      "guards": [
+        "BigInt",
+        "BigInt.asIntN",
+        "BigInt.asUintN"
+      ],
+      "source": "var result=(function(){return BigInt.asIntN(8,255n)===-1n && BigInt.asUintN(8,-1n)===255n && BigInt.asIntN(64,9223372036854775808n)===-9223372036854775808n && BigInt.asUintN(64,-1n)===18446744073709551615n;})();"
+    },
+    {
+      "group": "truncate",
+      "name": "Truncation uses signed boundary and huge no-op widths",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return BigInt.asIntN(65,-18446744073709551616n)===-18446744073709551616n && BigInt.asIntN(64,-18446744073709551616n)===0n && BigInt.asIntN(9007199254740991,7n)===7n && BigInt.asUintN(0,-99n)===0n;})();"
+    },
+    {
+      "group": "truncate",
+      "name": "Width is converted and validated before value",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var seen='',v={valueOf:function(){seen+='v';return 7n;}};try{BigInt.asIntN(-1,v);return false;}catch(e){if(!(e instanceof RangeError)||seen!=='')return false;}var r=BigInt.asIntN({valueOf:function(){seen+='w';return 2.9;}},v);return r===-1n && seen==='wv';})();"
+    },
+    {
+      "group": "truncate",
+      "name": "Binary conversion rejects Number but accepts Boolean and strings",
+      "guards": [
+        "BigInt",
+        "BigInt64Array"
+      ],
+      "source": "var result=(function(){var a=new BigInt64Array(2);a[0]=true;a[1]='-2';try{a[0]=1;return false;}catch(e){return e instanceof TypeError && a[0]===1n && a[1]===-2n;}})();"
+    },
+    {
+      "group": "binary",
+      "name": "Signed and unsigned arrays share exact bits",
+      "guards": [
+        "BigInt64Array",
+        "BigUint64Array"
+      ],
+      "source": "var result=(function(){var a=new BigInt64Array([-1n,-9223372036854775808n]),b=new BigUint64Array(a.buffer);return b[0]===18446744073709551615n && b[1]===9223372036854775808n;})();"
+    },
+    {
+      "group": "binary",
+      "name": "DataView reads and writes both endian forms",
+      "guards": [
+        "DataView.prototype.setBigInt64",
+        "DataView.prototype.getBigInt64",
+        "DataView.prototype.getBigUint64"
+      ],
+      "source": "var result=(function(){var b=new ArrayBuffer(16),d=new DataView(b);d.setBigInt64(0,-1234567890123456789n,true);d.setBigUint64(8,18446744073709551615n,false);return d.getBigInt64(0,true)===-1234567890123456789n && d.getBigUint64(8,false)===18446744073709551615n;})();"
+    },
+    {
+      "group": "binary",
+      "name": "Typed array sorting and callback conversion",
+      "guards": [
+        "BigInt64Array",
+        "BigInt64Array.prototype.sort"
+      ],
+      "source": "var result=(function(){var a=new BigInt64Array([9007199254740993n,-2n,9007199254740992n,0n]);a.sort();return a[0]===-2n && a[1]===0n && a[2]===9007199254740992n && a[3]===9007199254740993n;})();"
+    },
+    {
+      "group": "binary",
+      "name": "Typed array functional methods preserve BigInt content",
+      "guards": [
+        "BigInt64Array",
+        "BigInt64Array.from"
+      ],
+      "source": "var result=(function(){var a=BigInt64Array.from([1n,2n,3n],function(v){return v*2n;});return a.map(function(v){return v+1n;}).join(',')==='3,5,7' && a.filter(function(v){return v>2n;}).join(',')==='4,6' && a.reduce(function(a,b){return a+b;},0n)===12n;})();"
+    },
+    {
+      "group": "binary",
+      "name": "Empty cross-content operations still reject",
+      "guards": [
+        "BigInt64Array",
+        "Uint8Array"
+      ],
+      "source": "var result=(function(){var n=0;try{new BigInt64Array(new Uint8Array(0));}catch(e){if(e instanceof TypeError)n++;}try{new BigInt64Array(0).set(new Uint8Array(0));}catch(e){if(e instanceof TypeError)n++;}return n===2;})();"
+    },
+    {
+      "group": "binary",
+      "name": "Indexed descriptors and Reflect convert values",
+      "guards": [
+        "BigInt64Array",
+        "Reflect.set"
+      ],
+      "source": "var result=(function(){var a=new BigInt64Array(1);Object.defineProperty(a,'0',{value:'42'});var v=Object.getOwnPropertyDescriptor(a,'0').value;return v===42n && Reflect.set(a,'0',true) && a[0]===1n;})();"
+    },
+    {
+      "group": "integration",
+      "name": "Map and Set distinguish exact integer keys from Number",
+      "guards": [
+        "BigInt",
+        "Map",
+        "Set"
+      ],
+      "source": "var result=(function(){var a=BigInt('123456789012345678901234567890'),b=BigInt('123456789012345678901234567890'),m=new Map([[a,'a'],[1,'number'],[1n,'integer']]),s=new Set([a,b,1,1n]);return m.get(b)==='a' && m.get(1)==='number' && m.get(1n)==='integer' && m.size===3 && s.size===3;})();"
+    },
+    {
+      "group": "integration",
+      "name": "JSON rejects an unhandled primitive or boxed BigInt",
+      "guards": [
+        "BigInt",
+        "JSON.stringify"
+      ],
+      "source": "var result=(function(){var n=0;for(var v of [1n,Object(1n),{x:1n},[1n]]){try{JSON.stringify(v);}catch(e){if(e instanceof TypeError)n++;}}return n===4;})();"
+    },
+    {
+      "group": "integration",
+      "name": "JSON replacer can replace BigInt",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return JSON.stringify({x:123n},function(k,v){return typeof v==='bigint'?String(v):v;})==='{\"x\":\"123\"}';})();"
+    },
+    {
+      "group": "integration",
+      "name": "Primitive BigInt toJSON precedes replacer",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var seen='';BigInt.prototype.toJSON=function(k){seen+='j'+k;return String(this);};var s=JSON.stringify({x:123n},function(k,v){if(k==='x')seen+='r';return v;});delete BigInt.prototype.toJSON;return s==='{\"x\":\"123\"}' && seen==='jxr';})();"
+    },
+    {
+      "group": "metadata",
+      "name": "Constructor and prototype descriptors",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var p=Object.getOwnPropertyDescriptor(BigInt,'prototype');return BigInt.length===1 && BigInt.name==='BigInt' && !p.writable && !p.enumerable && !p.configurable && BigInt.prototype.constructor===BigInt && BigInt.asIntN.length===2 && BigInt.prototype.valueOf.length===0;})();"
+    },
+    {
+      "group": "metadata",
+      "name": "Primitive typeof and tag",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){return typeof 1n==='bigint' && Object.prototype.toString.call(1n)==='[object BigInt]' && Object.prototype.toString.call(Object(1n))==='[object BigInt]';})();"
+    },
+    {
+      "group": "metadata",
+      "name": "BigInt call succeeds and direct new throws",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){try{new BigInt(1);return false;}catch(e){return e instanceof TypeError && BigInt(1)===1n;}})();"
+    },
+    {
+      "group": "metadata",
+      "name": "BigInt class heritage permits definition but rejects construction before coercion",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var calls=0;class C extends BigInt{};var ok=Object.getPrototypeOf(C)===BigInt&&Object.getPrototypeOf(C.prototype)===BigInt.prototype;try{new C({valueOf(){calls++;return 1}})}catch(e){ok=ok&&e instanceof TypeError}var result=ok&&calls===0;"
+    },
+    {
+      "group": "conversion",
+      "name": "Large BigInt keys use yielding Object prototype inspection",
+      "guards": [
+        "BigInt",
+        "Object.prototype.hasOwnProperty",
+        "Object.prototype.propertyIsEnumerable"
+      ],
+      "source": "var k=1n<<100n,o={};o[k]=1;var result=Object.prototype.hasOwnProperty.call(o,k)&&Object.prototype.propertyIsEnumerable.call(o,k);"
+    },
+    {
+      "group": "conversion",
+      "name": "Numeric left conversion completes before right conversion",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var seen='';var left={valueOf(){seen+='l';return Symbol();}},right={valueOf(){seen+='r';return 1n;}};try{left*right;return false;}catch(e){return e instanceof TypeError&&seen==='l';}})();"
+    },
+    {
+      "group": "conversion",
+      "name": "Addition obtains both primitives before numeric type rejection",
+      "guards": [
+        "BigInt"
+      ],
+      "source": "var result=(function(){var seen='';var left={valueOf(){seen+='l';return Symbol();}},right={valueOf(){seen+='r';return 1n;}};try{left+right;return false;}catch(e){return e instanceof TypeError&&seen==='lr';}})();"
+    },
+    {
+      "group": "metadata",
+      "name": "BigInt callable lengths exclude optional radix and retain descriptor attributes",
+      "guards": [
+        "BigInt",
+        "BigInt.asIntN",
+        "BigInt.asUintN",
+        "BigInt.prototype.toString",
+        "BigInt.prototype.valueOf",
+        "BigInt.prototype.toLocaleString"
+      ],
+      "source": "var result=(function(){var functions=[BigInt,BigInt.asIntN,BigInt.asUintN,BigInt.prototype.toString,BigInt.prototype.valueOf,BigInt.prototype.toLocaleString],lengths=[1,2,2,0,0,0];for(var i=0;i<functions.length;i++){if(typeof functions[i]!=='function')return false;var d=Object.getOwnPropertyDescriptor(functions[i],'length');if(!d||d.value!==lengths[i]||d.writable!==false||d.enumerable!==false||d.configurable!==true)return false;}return (255n).toString(16)==='ff'&&(255n).toString()==='255';})();"
+    }
+  ]
+}

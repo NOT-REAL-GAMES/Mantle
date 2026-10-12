@@ -29,8 +29,18 @@ pub(super) struct View {
     pub length: Option<u64>,
 }
 const MAX_INDEX: f64 = 9_007_199_254_740_991.0;
-const TYPES: [&str; 9] = [
-    "Int8", "Uint8", "Int16", "Uint16", "Int32", "Uint32", "Float16", "Float32", "Float64",
+const TYPES: [&str; 11] = [
+    "Int8",
+    "Uint8",
+    "Int16",
+    "Uint16",
+    "Int32",
+    "Uint32",
+    "Float16",
+    "Float32",
+    "Float64",
+    "BigInt64",
+    "BigUint64",
 ];
 fn invalid() -> JsError {
     JsError::Verification("invalid binary data intrinsic arguments".into())
@@ -670,10 +680,10 @@ impl JsRuntime {
                         .data
                         .as_ref()
                         .ok_or_else(invalid)?;
-                    JsValue::Number(element.read(&bytes[position..position + size], little))
+                    element.read_value(&bytes[position..position + size], little)
                 } else {
-                    let value = numeric(arg(5))?;
-                    let (bytes, _) = element.write(value, little);
+                    let value = arg(5);
+                    let (bytes, _) = element.write_value(&value, little).ok_or_else(invalid)?;
                     self.buffer_mut(view.buffer)?
                         .data
                         .as_mut()

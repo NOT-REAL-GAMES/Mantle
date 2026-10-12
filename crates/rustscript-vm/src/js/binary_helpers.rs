@@ -295,7 +295,15 @@ impl JsRuntime {
                 c.native(20, "brandView", &[0]);
                 c.convert(10, 1, "index");
                 if write {
-                    c.convert(24, 2, "number");
+                    if ViewElement::ALL[kind].is_bigint() {
+                        c.emit(I::Unary {
+                            dst: 24,
+                            op: JsUnaryOp::ToBigInt,
+                            value: 2,
+                        });
+                    } else {
+                        c.convert(24, 2, "number");
+                    }
                 }
                 c.constant(22, C::Number(kind as f64));
                 if write {

@@ -1,4 +1,4 @@
-//! Number-content integer-indexed exotic objects (ECMA-262 edition 16).
+//! Number- and BigInt-content integer-indexed exotic objects (ECMA-262 edition 16).
 //! A view owns no bytes: its buffer identity is a GC edge. All reads reacquire
 //! bounds after observable conversions; no backing borrow crosses a callback.
 use super::*;
@@ -19,9 +19,11 @@ pub(super) enum Element {
     Float16,
     Float32,
     Float64,
+    BigInt64,
+    BigUint64,
 }
 impl Element {
-    pub const ALL: [Self; 10] = [
+    pub const ALL: [Self; 12] = [
         Self::Int8,
         Self::Uint8,
         Self::Uint8Clamped,
@@ -32,6 +34,8 @@ impl Element {
         Self::Float16,
         Self::Float32,
         Self::Float64,
+        Self::BigInt64,
+        Self::BigUint64,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -45,6 +49,8 @@ impl Element {
             Self::Float16 => "Float16Array",
             Self::Float32 => "Float32Array",
             Self::Float64 => "Float64Array",
+            Self::BigInt64 => "BigInt64Array",
+            Self::BigUint64 => "BigUint64Array",
         }
     }
     pub fn from_name(name: &str) -> Option<Self> {
@@ -59,6 +65,8 @@ impl Element {
             "Float16Array" => Self::Float16,
             "Float32Array" => Self::Float32,
             "Float64Array" => Self::Float64,
+            "BigInt64Array" => Self::BigInt64,
+            "BigUint64Array" => Self::BigUint64,
             _ => return None,
         })
     }
@@ -73,33 +81,54 @@ impl Element {
             Self::Float16 => ViewElement::Float16,
             Self::Float32 => ViewElement::Float32,
             Self::Float64 => ViewElement::Float64,
+            Self::BigInt64 => ViewElement::BigInt64,
+            Self::BigUint64 => ViewElement::BigUint64,
         }
     }
-    pub(super) fn read(self, bytes: &[u8]) -> f64 {
-        self.codec().read(bytes, cfg!(target_endian = "little"))
+    pub(super) fn read(self, bytes: &[u8]) -> JsValue {
+        self.codec()
+            .read_value(bytes, cfg!(target_endian = "little"))
+    }
+    pub(super) fn is_bigint(self) -> bool {
+        self.codec().is_bigint()
     }
     pub fn width(self) -> usize {
         self.codec().width()
     }
-    fn write(self, mut n: f64) -> ([u8; 8], usize) {
-        if self == Self::Uint8Clamped {
-            n = if n.is_nan() || n <= 0.0 {
-                0.0
-            } else if n >= 255.0 {
-                255.0
-            } else {
-                let floor = n.floor();
-                let fraction = n - floor;
-                if fraction > 0.5 || fraction == 0.5 && !(floor as u16).is_multiple_of(2) {
-                    floor + 1.0
-                } else {
-                    floor
-                }
-            };
+    fn write(self, value: &JsValue) -> Result<([u8; 8], usize), JsError> {
+        if self != Self::Uint8Clamped {
+            return self
+                .codec()
+                .write_value(value, cfg!(target_endian = "little"))
+                .ok_or_else(invalid);
         }
-        self.codec().write(n, cfg!(target_endian = "little"))
+        let JsValue::Number(number) = value else {
+            return Err(invalid());
+        };
+        let n = *number;
+        let n = if n.is_nan() || n <= 0.0 {
+            0.0
+        } else if n >= 255.0 {
+            255.0
+        } else {
+            let floor = n.floor();
+            let fraction = n - floor;
+            if fraction > 0.5 || fraction == 0.5 && !(floor as u16).is_multiple_of(2) {
+                floor + 1.0
+            } else {
+                floor
+            }
+        };
+        Ok(self.codec().write(n, cfg!(target_endian = "little")))
     }
 }
+// Constructor/prototype pairs precede private helper roots. Keep the layout
+// derived from the installed element family, not hardcoded Number-only offsets.
+pub(super) const TYPED_HELPER_SLOT: usize = 2 + Element::ALL.len() * 2;
+pub(super) const TYPED_ALGORITHM_SLOT: usize = TYPED_HELPER_SLOT + 1;
+pub(super) const TYPED_METHOD_SLOT: usize = TYPED_HELPER_SLOT + 2;
+pub(super) const TYPED_INTRINSIC_COUNT: usize = TYPED_HELPER_SLOT + 3;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct TypedView {
     pub buffer: u64,
@@ -281,7 +310,7 @@ impl JsRuntime {
         }
         Ok(Some(Property {
             key: name.clone(),
-            value: JsValue::Number(self.typed_read(view, n as u64)?),
+            value: self.typed_read_value(view, n as u64)?,
             getter: None,
             setter: None,
             accessor: false,
@@ -290,7 +319,7 @@ impl JsRuntime {
             configurable: true,
         }))
     }
-    pub(super) fn typed_read(&self, view: TypedView, index: u64) -> Result<f64, JsError> {
+    pub(super) fn typed_read_value(&self, view: TypedView, index: u64) -> Result<JsValue, JsError> {
         let ObjectKind::ArrayBuffer(buffer) = &self.get_object(view.buffer)?.kind else {
             return Err(invalid());
         };
@@ -307,22 +336,37 @@ impl JsRuntime {
             .as_ref()
             .and_then(|v| v.get(start..start + view.element.width()))
             .ok_or_else(invalid)?;
-        Ok(view
-            .element
-            .codec()
-            .read(data, cfg!(target_endian = "little")))
+        Ok(view.element.read(data))
     }
+    #[cfg(test)]
+    pub(super) fn typed_read(&self, view: TypedView, index: u64) -> Result<f64, JsError> {
+        match self.typed_read_value(view, index)? {
+            JsValue::Number(number) => Ok(number),
+            _ => Err(invalid()),
+        }
+    }
+    #[cfg(test)]
     pub(super) fn typed_write_number(
         &mut self,
         target: u64,
         n: f64,
         value: f64,
     ) -> Result<(), JsError> {
+        self.typed_write_value(target, n, &JsValue::Number(value))
+    }
+    /// The caller has already completed ToNumber/ToBigInt. Recheck live bounds
+    /// after those callbacks; conversion may have detached or resized storage.
+    pub(super) fn typed_write_value(
+        &mut self,
+        target: u64,
+        n: f64,
+        value: &JsValue,
+    ) -> Result<(), JsError> {
         let view = self.typed_view(target)?.ok_or_else(invalid)?;
+        let (bytes, width) = view.element.write(value)?;
         if !self.typed_valid(view, n)? {
             return Ok(());
         }
-        let (bytes, width) = view.element.write(value);
         self.charge(width as u64 + 1)?;
         let start = (view.offset + n as u64 * width as u64) as usize;
         let ObjectKind::ArrayBuffer(buffer) = &mut self.get_object_mut(view.buffer)?.kind else {
@@ -412,9 +456,14 @@ impl JsRuntime {
         destination: Option<u16>,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
-        if !is_object(&value) {
-            let value = self.number_value(&value)?;
-            self.typed_write_number(target, n, value)?;
+        let view = self.typed_view(target)?.ok_or_else(invalid)?;
+        if view.element.is_bigint() && matches!(&value, JsValue::BigInt(_)) {
+            self.typed_write_value(target, n, &value)?;
+            return Ok(InvocationResult::Value(JsValue::Object(target)));
+        }
+        if !view.element.is_bigint() && !is_object(&value) {
+            let value = JsValue::Number(self.number_value(&value)?);
+            self.typed_write_value(target, n, &value)?;
             return Ok(InvocationResult::Value(JsValue::Object(target)));
         }
         self.typed_helper_call(
@@ -425,6 +474,35 @@ impl JsRuntime {
             destination,
             host,
         )
+    }
+    /// Shared receiver-content conversion for descriptor/Reflect/method paths.
+    /// Strings and objects may suspend; no bounds check precedes conversion.
+    pub(super) fn typed_convert_call(
+        &mut self,
+        target: u64,
+        value: JsValue,
+        destination: Option<u16>,
+        host: &mut impl JsHost,
+    ) -> Result<InvocationResult, Fault> {
+        self.typed_view(target)?.ok_or_else(invalid)?;
+        self.typed_helper_call(
+            "convert",
+            JsValue::Object(target),
+            vec![value],
+            JsValue::Undefined,
+            destination,
+            host,
+        )
+    }
+    pub(super) fn typed_same_content(
+        &self,
+        left: TypedView,
+        right: TypedView,
+    ) -> Result<(), Fault> {
+        if left.element.is_bigint() != right.element.is_bigint() {
+            return Err(JsException::type_error("typed-array content types differ").into());
+        }
+        Ok(())
     }
     pub(super) fn typed_create_data(
         &mut self,

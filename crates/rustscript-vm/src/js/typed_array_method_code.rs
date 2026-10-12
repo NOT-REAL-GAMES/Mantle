@@ -172,7 +172,7 @@ impl JsRuntime {
                 c.ret(7);
             }
             "fill" => {
-                c.number(10, 1);
+                c.native(10, "convert", &[0, 1]);
                 c.relative(11, 2);
                 c.end(12, 3);
                 c.native(13, "validate", &[0]);
@@ -489,7 +489,7 @@ impl JsRuntime {
         if method == "with" {
             c.integer(11, 1);
             c.native(11, "index", &[11, 6]);
-            c.number(12, 2);
+            c.native(12, "convert", &[0, 2]);
             c.native(63, "checkIndex", &[0, 11]);
         }
         c.native(10, "sameType", &[0, 6]);
@@ -572,6 +572,9 @@ impl JsRuntime {
         let array_like = c.unless(62);
         c.native(12, "validate", &[1]);
         c.native(63, "growth", &[10, 12, 6]);
+        // Range rejection precedes the content-type mismatch, which precedes
+        // any overlap snapshot or element write (including an empty source).
+        c.native(63, "sameContent", &[0, 1]);
         c.mov(11, 7);
         c.native(62, "sameBuffer", &[0, 1]);
         let no_snapshot = c.unless(62);

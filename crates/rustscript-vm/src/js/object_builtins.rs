@@ -54,8 +54,19 @@ impl JsRuntime {
             "Object.is" => {
                 let left = arg(0);
                 let right = arg(1);
-                // SameValue has no coercions. Only string equality can scan a
-                // source-sized payload; shared identity makes that case O(1).
+                if let (JsValue::BigInt(a), JsValue::BigInt(b)) = (&left, &right) {
+                    return self.bigint_operation(
+                        BigIntRequest::Binary {
+                            op: JsBinaryOp::StrictEqual,
+                            left: a.clone(),
+                            right: b.clone(),
+                        },
+                        destination,
+                        host,
+                    );
+                }
+                // SameValue has no coercions. BigInt equality uses the yielding
+                // kernel; strings retain the existing admitted direct compare.
                 if let (JsValue::String(left), JsValue::String(right)) = (&left, &right) {
                     if Arc::ptr_eq(left, right) {
                         return Ok(InvocationResult::Value(JsValue::Boolean(true)));
@@ -332,7 +343,7 @@ impl JsRuntime {
                 return Ok(JsValue::Undefined);
             }
             DescriptorValues {
-                value: JsValue::Number(self.typed_read(*view, index as u64)?),
+                value: self.typed_read_value(*view, index as u64)?,
                 getter: JsValue::Undefined,
                 setter: JsValue::Undefined,
                 accessor: false,

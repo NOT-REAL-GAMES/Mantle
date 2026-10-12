@@ -236,7 +236,13 @@ impl JsRuntime {
                     if family == "String" {
                         c.text(21, 2);
                     } else {
-                        c.number(21, 2);
+                        // Number explicitly permits BigInt; other numeric
+                        // constructor operands still use abstract ToNumber.
+                        c.emit(I::Unary {
+                            dst: 21,
+                            op: JsUnaryOp::NumberConvert,
+                            value: 2,
+                        });
                     }
                     c.patch(done);
                 }

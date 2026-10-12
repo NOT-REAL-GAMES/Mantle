@@ -45,12 +45,13 @@ and VM limits. See STATUS.md for measured results and remaining blockers.
 The connected buffer, DataView, typed-array and shared-memory implementation
 contract is in [BINARY_DATA.md](BINARY_DATA.md), including storage ownership,
 portable addressability, resource limits and the remaining implementation sequence.
-The ten Number typed-array constructors share these buffers and implement
-integer-indexed properties, constructor overloads, reflection and resize/detach
-behavior. They also implement iteration, `from`/`of`, species
+The ten Number and two BigInt typed-array constructors share these buffers and
+implement integer-indexed properties, constructor overloads, reflection and
+resize/detach behavior. They also implement iteration, `from`/`of`, species
 construction, callbacks, search, mutation, numeric sorting and copy-by-change;
-STATUS.md records platform-specific verification and remaining failures. BigInt
-and shared memory require their own real value/storage models.
+STATUS.md records platform-specific verification and remaining failures. The
+connected BigInt primitive and binary implementation is described below;
+STATUS.md records its verification. Shared memory remains separate work.
 The compact-interpreter priority, measurement plan and optional future execution
 tiers are described in [EXECUTION_TIERS.md](EXECUTION_TIERS.md).
 
@@ -213,9 +214,10 @@ initializer grammar context through the trusted compiler callback; original
 source bytes and positions are retained. Indirect eval and Function constructors
 do not inherit that context. Native host values without a private-storage or
 own-property-definition contract remain explicit unsupported boundaries. Function,
-Array, ArrayBuffer, DataView, Number typed arrays, Object, primitive wrappers,
-Date, RegExp and native Error constructor subclassing is supported. Symbol and
-abstract TypedArray are valid superclasses, although their construction throws.
+Array, ArrayBuffer, DataView, typed arrays, Object, primitive wrappers,
+Date, RegExp and native Error constructor subclassing is supported. Symbol,
+BigInt and abstract TypedArray are valid superclasses, although their own
+construction throws.
 Remaining intrinsic and native-function subclassing is unsupported.
 Superclass prototype accessors execute through yielding property reads before
 computed element names. Synchronous method parameters
@@ -341,8 +343,55 @@ The existing global fuel, heap and active-time limits also cover parser scans,
 integer limb work and temporary decimal buffers. Observable coercion can yield;
 native scans and numeric conversion remain instruction-atomic and do not
 establish universal four-millisecond preemption. This increment does not
-complete Number object coercion, BigInt conversion, Number.prototype formatting
+complete Number object coercion, Number.prototype formatting
 or all other numeric APIs.
+
+BigInt literals and values use a separate exact integer primitive. Values through
+64 magnitude bits fit inline; larger values retain immutable shared limbs.
+Potentially unbounded parsing, formatting, arithmetic, bitwise operations,
+integer comparison and truncation use ordinary VM continuations, with at most
+256 scalar or limb steps per worker call. Binary64 conversions and mixed
+comparisons inspect a bounded portion of the integer. Frame-owned scratch remains
+traced across yields and is released on completion, failure or cancellation.
+The existing fuel, heap and active-time limits apply; this adds no JIT or
+arithmetic dependency and makes no universal preemption or speed claim.
+
+`BigInt(value)` uses number-hint primitive conversion and accepts finite integral
+Numbers. Abstract ToBigInt, including BigInt binary stores, rejects Numbers.
+`Number(bigint)` performs the explicit rounded conversion; implicit ToNumber and
+mixed Number/BigInt arithmetic throw. Mixed equality and relational comparison
+retain their distinct specified conversions. Updates preserve the operand's
+numeric type, and property keys and ordinary string conversion use decimal
+BigInt formatting through the shared yielding instructions. `asIntN`/`asUintN`
+validate the width before converting the value. Prototype methods check the
+BigInt brand before converting their radix; `toLocaleString` uses the ordinary
+locale-free decimal fallback, without Intl support. BigInt has a constructor
+internal method and can serve as `newTarget` or a superclass, but invoking its
+own construction throws before value conversion.
+
+Map and Set distinguish BigInt keys from Number keys and compare equal BigInt
+values exactly. JSON serialization performs the specified primitive BigInt
+`toJSON` lookup, then the replacer, and throws if a BigInt remains. Boxed BigInts
+use their actual primitive value. BigInt64Array, BigUint64Array and DataView's
+four BigInt accessors share the existing buffers and typed-array algorithms;
+[BINARY_DATA.md](BINARY_DATA.md) describes their conversion and content-type
+rules. STATUS.md records portable and native results and their scope;
+installation alone does not establish conformance.
+
+Generic String receiver, index/range, search-string and concatenation paths use
+yielding conversion, including large BigInts. URI functions and Date.parse
+normalize their input through the same ToString instruction. RegExp.exec checks
+its matcher brand before input conversion; RegExp.test converts its input before
+reading and invoking a live `exec` override. These conversion continuations do
+not implement the remaining Symbol matching protocols or expand the matcher.
+
+The pinned Oxc parser's BigInt normalization is pre-admitted before separator
+removal or nondecimal-to-decimal conversion. The versioned guard charges
+operand-size work and temporary storage against the unchanged parser limits;
+it preserves Oxc's normalized AST values. Existing synchronous builtin paths
+remain explicit limitations where they cannot yet suspend for the required
+conversion; shared ToString and ToPropertyKey instructions do not remove those
+separate protocol boundaries.
 
 Installed generic Array methods use ES2025 `LengthOfArrayLike`/`ToLength`:
 negative and NaN lengths become zero, positive lengths truncate and clamp at
@@ -436,10 +485,10 @@ bindings cannot replace internal constructors or well-known keys.
 coercion and falling back to the Array brand only when the hook is undefined.
 Live length and indexed reads preserve holes, abrupt exits and safe-integer limits.
 Array subclasses preserve `newTarget` and read its prototype before argument
-validation. ArrayBuffer, DataView, Number typed arrays, Object, primitive wrappers,
+validation. ArrayBuffer, DataView, typed arrays, Object, primitive wrappers,
 Date, RegExp and native Error constructors also preserve `newTarget`, including
-default derived constructors. Symbol and abstract TypedArray can be superclasses,
-but their actual construction throws as specified. Proxy, native-function
+default derived constructors. Symbol, BigInt and abstract TypedArray can be
+superclasses, but their own construction throws as specified. Proxy, native-function
 superclasses, custom superclass prototype accessors and cross-realm object transfer
 remain explicit limitations. Ordinary guest functions have readonly,
 configurable name/length properties and writable, nonconfigurable prototypes.

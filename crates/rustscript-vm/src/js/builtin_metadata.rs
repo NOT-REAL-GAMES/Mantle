@@ -11,6 +11,11 @@ fn builtin_length(name: &str) -> Option<u8> {
         return Some(3);
     }
     Some(match name {
+        "BigInt" => 1,
+        "BigInt.prototype.toString"
+        | "BigInt.prototype.valueOf"
+        | "BigInt.prototype.toLocaleString" => 0,
+        "BigInt.asIntN" | "BigInt.asUintN" => 2,
         "Map"
         | "Set"
         | "Iterator"
@@ -236,6 +241,8 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "DataView.prototype.getFloat16"
         | "DataView.prototype.getFloat32"
         | "DataView.prototype.getFloat64"
+        | "DataView.prototype.getBigInt64"
+        | "DataView.prototype.getBigUint64"
         | "Symbol.for"
         | "Symbol.keyFor"
         | "Symbol.prototype.@@toPrimitive"
@@ -375,6 +382,8 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "DataView.prototype.setFloat16"
         | "DataView.prototype.setFloat32"
         | "DataView.prototype.setFloat64"
+        | "DataView.prototype.setBigInt64"
+        | "DataView.prototype.setBigUint64"
         | "RegExp"
         | "RegExp.prototype.compile"
         | "parseInt"
@@ -438,6 +447,7 @@ pub(super) fn is_constructor(name: &str) -> bool {
             | "DataView"
             | "Object"
             | "Symbol"
+            | "BigInt"
             | "Function"
             | "GeneratorFunction"
             | "AsyncFunction"
@@ -545,6 +555,7 @@ impl JsRuntime {
             "Array",
             "String",
             "Number",
+            "BigInt",
             "Boolean",
             "Date",
             "RegExp",

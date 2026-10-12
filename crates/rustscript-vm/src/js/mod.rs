@@ -2,6 +2,7 @@
 //!
 //! This is a separate value/instruction lane: typed Rustscript programs retain
 //! their original verifier and semantics. No JavaScript source is interpreted.
+mod bigint;
 mod bytecode;
 mod clock;
 mod date;
@@ -9,6 +10,7 @@ mod regexp;
 mod runtime;
 mod value;
 
+pub use bigint::JsBigInt;
 pub use bytecode::*;
 pub use clock::JsActiveClock;
 pub use runtime::*;

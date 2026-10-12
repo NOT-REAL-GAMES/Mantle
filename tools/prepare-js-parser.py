@@ -28,7 +28,22 @@ EXEMPT_GETTERS = {
     'lib.rs::allocator#1': '0252bac12478ba692029bbdb82b141b9bece74b2c05c9757068fdcf98e1fe4e9',
     'lib.rs::builder#1': '1a35cdcc0c1100937a288a85e7a985206d42475491f49677c46f5dbb2cab8d00',
 }
-METERING_POLICY = 'oxc-0.153.0-constant-getters-v1'
+METERING_POLICY = 'oxc-0.153.0-bigint-normalization-v2'
+BIGINT_DEPENDENCY = {
+    'name': 'num-bigint', 'version': '0.5.1',
+    'checksum': '93e7820bc0a80a0238e650327316f929ba18d5be054b647490a3a6a339f3e7c0',
+}
+BIGINT_METERING = {
+    'hook': 'lexer/number.rs::parse_big_int before separator removal',
+    'site': 'js/expression.rs::parse_literal_bigint#1',
+    'input': 'n = raw literal bytes excluding final n; separators count as digits',
+    'work': '4*n+1; nondecimal adds q=64*(ceil((n-2)*radix_bits/32)+1)^2',
+    'temporary_bytes': 'separators: n+size_of(String); nondecimal: 4*n+q+256',
+    'radix_bits': {'decimal': 0, 'binary': 1, 'octal': 3, 'hex': 4},
+    'accounting': 'checked pre-admission; cumulative existing calls/arena_bytes; no refunds; arena allocations also remain charged',
+    'interpretation': 'conservative logical work and temporary-storage allowance, not elapsed time or allocator telemetry',
+    'dependency': BIGINT_DEPENDENCY,
+}
 
 
 def archive(name, digest):
@@ -54,6 +69,12 @@ def replace(path, old, new):
 
 def instrument():
     parser = ROOT / 'vendor/oxc-parser'; allocator = ROOT / 'vendor/oxc-allocator'
+    lock_blocks = (ROOT / 'Cargo.lock').read_text().split('[[package]]')
+    bigint_blocks = [block for block in lock_blocks if '\nname = "num-bigint"\n' in block]
+    if len(bigint_blocks) != 1 or any(
+        f'{key} = "{BIGINT_DEPENDENCY[key]}"' not in bigint_blocks[0]
+        for key in ('version', 'checksum')
+    ): raise RuntimeError('BigInt normalization dependency changed; re-audit the preflight model')
     # Retain IDs for every non-const grammar/helper routine. Only the eight
     # checksum-audited constant getters above omit the guard. Cover grammar,
     # recursive PURE-annotation walks, advancing and reparsing stay guarded.
@@ -93,7 +114,8 @@ def instrument():
     table += ''.join(f'    {json.dumps(site)},\n' for site in sites) + '];\n'
     # Canonical policy bytes include the unchanged site IDs/names, each
     # metering decision, and the audited body fingerprints.
-    policy = {'name': METERING_POLICY, 'sites': [
+    policy = {'name': METERING_POLICY, 'bigint_normalization': BIGINT_METERING,
+        'guard_sha256': hashlib.sha256(GUARD.read_bytes()).hexdigest(), 'sites': [
         {'id': i, 'site': site, 'guarded': guarded_sites[i],
          'exempt_body_sha256': EXEMPT_GETTERS.get(site)} for i, site in enumerate(sites)]}
     policy_hash = hashlib.sha256(json.dumps(policy, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
@@ -103,13 +125,39 @@ def instrument():
     table += ''.join(f'    {str(guarded).lower()},\n' for guarded in guarded_sites) + '];\n'
     (allocator / 'src/mantle_sites.rs').write_text(table)
 
+    bigint_site = sites.index(BIGINT_METERING['site'])
+    bigint_header = (
+        "pub fn parse_big_int<'a>(\n"
+        "    s: &'a str,\n"
+        "    kind: Kind,\n"
+        "    has_sep: bool,\n"
+        "    allocator: &'a Allocator,\n"
+        ") -> Str<'a> {\n"
+    )
+    replace(parser / 'src/lexer/number.rs',
+        bigint_header,
+        bigint_header +
+        '    // Admit conversion work and temporary heap storage before either allocation.\n'
+        '    oxc_allocator::mantle_guard::bigint_literal(\n'
+        f'        {bigint_site},\n'
+        '        s.len(),\n'
+        '        match kind {\n'
+        '            Kind::Decimal => 0,\n'
+        '            Kind::Binary => 1,\n'
+        '            Kind::Octal => 3,\n'
+        '            Kind::Hex => 4,\n'
+        '            _ => unreachable!(),\n'
+        '        },\n'
+        '        has_sep,\n'
+        '    );\n')
+
     replace(parser / 'src/lexer/mod.rs', 'pub fn next_token(&mut self) -> Token {', 'pub fn next_token(&mut self) -> Token {\n        oxc_allocator::mantle_guard::token(self.offset());')
     replace(parser / 'src/lexer/mod.rs', 'pub fn peek_token(&mut self) -> Token {', 'pub fn peek_token(&mut self) -> Token {\n        oxc_allocator::mantle_guard::lexer_peek();')
     replace(parser / 'src/lexer/mod.rs', 'self.source.set_position(checkpoint.source_position);', 'self.source.set_position(checkpoint.source_position);\n        oxc_allocator::mantle_guard::lexer_rewind(self.offset());')
     replace(allocator / 'src/lib.rs', 'mod allocator;', 'mod allocator;\n#[doc(hidden)]\npub mod mantle_guard;')
     (allocator / 'src/mantle_guard.rs').write_bytes(GUARD.read_bytes())
     replace(allocator / 'src/arena/alloc_impl.rs', 'pub(super) fn try_alloc_layout_fast(&self, layout: Layout) -> Option<NonNull<u8>> {', 'pub(super) fn try_alloc_layout_fast(&self, layout: Layout) -> Option<NonNull<u8>> {\n        crate::mantle_guard::allocation(layout.size().saturating_add(layout.align()));')
-    print(f'Retained {count} parser sites, guarded {sum(guarded_sites)}, exempted {len(exempt_seen)} audited getters; lexer tokens and arena allocations unchanged.')
+    print(f'Retained {count} parser sites, guarded {sum(guarded_sites)}, exempted {len(exempt_seen)} audited getters; BigInt conversion pre-admitted at site {bigint_site}; lexer tokens and ordinary arena hooks unchanged.')
 
 def main():
     args = argparse.ArgumentParser(); args.add_argument('--write-patch', action='store_true'); opts = args.parse_args()
