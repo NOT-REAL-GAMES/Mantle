@@ -220,19 +220,20 @@ threshold. Measure before adding specialized instructions or a WASM/native
 compilation tier. Results depend on the machine, runtime versions, workload and
 whether compilation/process startup is included. See STATUS.md for actual runs.
 
-## Future JavaScript translation front end
+## JavaScript compatibility front end
 
-The user has selected JavaScript-to-Rustscript translation as a future direction.
-A translator can emit checked Rustscript or target the compiler's typed lowering
-boundary once that interface is stabilized. It should first support a clearly
-specified subset with equivalent behavior. Type inference alone cannot erase
-JavaScript coercions, mutable object shapes, prototype behavior or dynamic calls.
-Rustscript async function bodies start when the scheduler runs their task;
-JavaScript async functions execute synchronously until their first suspension.
-A translator must explicitly preserve or reject programs relying on that timing,
-not just replace the return annotation. The current VM/host lifecycle also
-requires explicit cancellation by an embedding owner when abandoning a VM.
-Unsupported or ambiguous behavior should receive actionable diagnostics, rather
-than being silently reinterpreted. Differential tests against JavaScript will
-be part of that milestone. No translator or JavaScript compatibility layer is
-implemented by this prototype.
+The implemented `rustscript-js` front end lowers JavaScript into verified dynamic
+instructions in the existing VM. It targets ECMAScript 2025 and preserves the
+separate strict types and execution behavior of authored Rustscript. JavaScript
+coercions, prototypes, mutable objects and closures use their own value and
+instruction representation; they are not inferred away or forwarded to another
+JavaScript engine. The compatibility lane includes synchronous-until-suspension
+async functions, distinct from authored Rustscript's scheduled task bodies.
+
+The embedding owner must explicitly cancel an abandoned VM. Unsupported language
+and host capabilities remain explicit diagnostics, and compatibility is verified
+with differential checks and the unchanged pinned Test262 corpus. See
+[JAVASCRIPT.md](JAVASCRIPT.md) for the implementation contract and
+[STATUS.md](STATUS.md) for measured coverage, current failures and platform gates.
+Native JIT compilation remains a future option, as described in
+[EXECUTION_TIERS.md](EXECUTION_TIERS.md).

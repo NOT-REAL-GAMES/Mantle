@@ -24,11 +24,9 @@ pub(super) struct IteratorRecord {
 }
 
 impl IteratorRecord {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         for value in [&self.iterator, &self.next, &self.current] {
-            if let JsValue::Object(id) = value {
-                pending.push(*id);
-            }
+            pending.value(value);
         }
     }
     pub(super) fn heap_bytes(&self) -> usize {
@@ -68,13 +66,9 @@ pub(super) struct NativeIterator {
     state: State,
 }
 impl NativeIterator {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
-        if let Data::Array {
-            target: JsValue::Object(id),
-            ..
-        } = &self.data
-        {
-            pending.push(*id);
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
+        if let Data::Array { target, .. } = &self.data {
+            pending.value(target);
         }
     }
     pub(super) fn heap_bytes(&self) -> usize {

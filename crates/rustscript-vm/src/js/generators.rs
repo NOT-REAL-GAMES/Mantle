@@ -33,7 +33,7 @@ impl Generator {
             resume: ResumePoint::Start,
         }
     }
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         for frame in &self.frames {
             trace_frame(frame, pending);
         }
@@ -96,7 +96,7 @@ pub(super) fn frame_heap_bytes(frame: &Frame) -> usize {
     }
     bytes
 }
-pub(super) fn trace_frame(frame: &Frame, pending: &mut Vec<u64>) {
+pub(super) fn trace_frame(frame: &Frame, pending: &mut GcTrace) {
     pending.extend([frame.environment, frame.variable_environment, frame.context]);
     pending.extend(frame.spread_state);
     pending.extend(frame.binary_scratch);
@@ -116,14 +116,9 @@ pub(super) fn trace_frame(frame: &Frame, pending: &mut Vec<u64>) {
     if let Some(state) = &frame.parameters {
         state.trace(pending);
     }
-    let visit = |value: &JsValue, pending: &mut Vec<u64>| {
-        if let JsValue::Object(id) = value {
-            pending.push(*id);
-        }
-    };
     if let Some(values) = &frame.incoming_arguments {
         for value in values {
-            visit(value, pending);
+            pending.value(value);
         }
     }
     for handler in &frame.handlers {
@@ -134,15 +129,15 @@ pub(super) fn trace_frame(frame: &Frame, pending: &mut Vec<u64>) {
             | Completion::Throw { value, .. },
         ) = &handler.kind
         {
-            visit(value, pending);
+            pending.value(value);
         }
     }
-    visit(&frame.this, pending);
+    pending.value(&frame.this);
     if let Some(value) = &frame.constructed {
-        visit(value, pending);
+        pending.value(value);
     }
     for value in &frame.registers {
-        visit(value, pending);
+        pending.value(value);
     }
 }
 impl JsRuntime {

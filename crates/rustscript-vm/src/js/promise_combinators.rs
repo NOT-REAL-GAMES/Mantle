@@ -23,7 +23,7 @@ pub(super) enum CombinatorFunction {
     },
 }
 impl CombinatorFunction {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         let (Self::Element { state, .. } | Self::Finally { state, .. } | Self::Thunk { state, .. }) =
             self;
         pending.push(*state);
@@ -64,11 +64,9 @@ pub(super) enum CombinatorState {
     },
 }
 impl CombinatorState {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         let mut value = |value: &JsValue| {
-            if let JsValue::Object(id) = value {
-                pending.push(*id);
-            }
+            pending.value(value);
         };
         match self {
             Self::Group {

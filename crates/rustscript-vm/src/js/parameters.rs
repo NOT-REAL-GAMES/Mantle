@@ -28,7 +28,7 @@ impl ParameterState {
             rest: None,
         }
     }
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         pending.extend([self.environment, self.list]);
         if let Some(rest) = &self.rest {
             pending.push(rest.target);

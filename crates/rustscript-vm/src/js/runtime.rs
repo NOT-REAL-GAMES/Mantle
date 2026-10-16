@@ -62,6 +62,7 @@ mod dynamic_function;
 mod function_bind;
 #[path = "gc_heap.rs"]
 mod gc_heap;
+use gc_heap::{GcTrace, TraceKey};
 #[path = "generator_intrinsics.rs"]
 mod generator_intrinsics;
 #[path = "generators.rs"]
@@ -128,6 +129,10 @@ mod typed_array_algorithms;
 mod typed_array_methods;
 #[path = "typed_arrays.rs"]
 mod typed_arrays;
+#[path = "weak_collections.rs"]
+mod weak_collections;
+#[path = "weak_gc.rs"]
+mod weak_gc;
 pub use inspection::JsExceptionInfo;
 
 const MAX_HEAP: usize = 32 * 1024 * 1024;
@@ -399,6 +404,7 @@ enum ObjectKind {
     IteratorHelper(Box<iterator_helpers::IteratorHelper>),
     IteratorWrapper(u64),
     Collection(Box<collections::Collection>),
+    WeakCollection(Box<weak_collections::WeakCollection>),
     CollectionIterator(Box<collections::CollectionIterator>),
     ArgumentList(Box<arguments_list::ArgumentList>),
     ObjectSpread(Box<object_spread::SpreadState>),
@@ -659,6 +665,7 @@ pub struct JsRuntime {
     array_values_function: u64,
     iterator_intrinsics: [u64; 9],
     collection_intrinsics: [u64; 7],
+    weak_collection_intrinsics: [u64; 5],
     iterator_constructor: u64,
     iterator_helper_prototype: u64,
     iterator_wrapper_prototype: u64,
@@ -771,6 +778,7 @@ impl JsRuntime {
             array_values_function: 0,
             iterator_intrinsics: [0; 9],
             collection_intrinsics: [0; 7],
+            weak_collection_intrinsics: [0; 5],
             iterator_constructor: 0,
             iterator_helper_prototype: 0,
             iterator_wrapper_prototype: 0,
@@ -3634,6 +3642,15 @@ impl JsRuntime {
                 if matches!(name.as_str(), "Map" | "Set") {
                     return self.construct_collection(&name, args, new_target, destination, host);
                 }
+                if matches!(name.as_str(), "WeakMap" | "WeakSet") {
+                    return self.construct_weak_collection(
+                        name == "WeakMap",
+                        args,
+                        new_target,
+                        destination,
+                        host,
+                    );
+                }
                 if name == "Iterator" {
                     return self.call_iterator_helper_builtin(
                         &name,
@@ -4901,6 +4918,7 @@ impl JsRuntime {
         self.initialize_iterators()?;
         self.initialize_iterator_helpers()?;
         self.initialize_collections()?;
+        self.initialize_weak_collections()?;
         self.initialize_generators()?;
         self.initialize_promises()?;
         self.initialize_async_generators()?;
@@ -4918,6 +4936,9 @@ impl JsRuntime {
         construct: bool,
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
+        if Self::is_weak_collection_builtin(name) {
+            return self.call_weak_collection_builtin(name, this, args, destination, host);
+        }
         if matches!(
             name,
             "Map.prototype.clear"
@@ -6621,6 +6642,20 @@ impl JsRuntime {
         self.charge_bytes(value_bytes(&value))?;
         Ok(value)
     }
+    fn charge_collection_work(&mut self, units: u64) -> Result<(), JsError> {
+        if units == 0 {
+            return Ok(());
+        }
+        if self.job_active {
+            self.charge(units)
+        } else {
+            // Initialization and post-cancellation cleanup do not belong to a
+            // running guest job. Count their work without reviving or extending
+            // the terminated job's budget. No guest code runs during collection.
+            self.stats.charged_units = self.stats.charged_units.saturating_add(units);
+            Ok(())
+        }
+    }
     fn collect(&mut self) {
         if !self.argument_scratch.is_empty() {
             self.deferred_fault = Some(JsError::Internal(
@@ -6629,7 +6664,22 @@ impl JsRuntime {
             return;
         }
         let started = JsActiveClock::start();
-        let mut pending = vec![
+        let (weak_entries, weak_work) = weak_gc::Edges::requirements(&self.heap);
+        if let Err(error) = self.charge_collection_work(weak_work) {
+            self.deferred_fault = Some(error);
+            return;
+        }
+        let (mut weak_edges, mut pending) = match weak_gc::Edges::new(&self.heap, weak_entries) {
+            Ok(state) => state,
+            Err(error) => {
+                self.deferred_fault = Some(error);
+                return;
+            }
+        };
+        if self.job_active {
+            pending.set_work_limit(self.limits.fuel.saturating_sub(self.job_fuel));
+        }
+        pending.extend([
             self.global_env,
             self.global_object,
             self.object_prototype,
@@ -6647,8 +6697,19 @@ impl JsRuntime {
             self.symbol_prototype,
             self.date_prototype,
             self.regex_prototype,
-        ];
+        ]);
         pending.extend(self.error_prototypes.values().copied());
+        // Well-known Symbol identities remain obtainable by language protocols
+        // even if script deletes every public Symbol constructor property.
+        for symbol in JsWellKnownSymbol::ALL {
+            pending.value(&JsValue::Symbol(symbol.symbol()));
+        }
+        pending.extend(
+            self.weak_collection_intrinsics
+                .iter()
+                .copied()
+                .filter(|id| *id != 0),
+        );
         pending.extend(
             self.iterator_intrinsics
                 .iter()
@@ -6772,6 +6833,7 @@ impl JsRuntime {
                 * std::mem::size_of::<arguments_list::ScratchAdmission>()
             + std::mem::size_of_val(&self.iterator_intrinsics)
             + std::mem::size_of_val(&self.collection_intrinsics)
+            + std::mem::size_of_val(&self.weak_collection_intrinsics)
             + 4 * std::mem::size_of::<u64>()
             + std::mem::size_of_val(&self.spread_intrinsics)
             + std::mem::size_of_val(&self.object_utility_intrinsics)
@@ -6798,11 +6860,9 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>();
-        let visit = |value: &JsValue, pending: &mut Vec<u64>, bytes: &mut usize| {
+        let visit = |value: &JsValue, pending: &mut GcTrace, bytes: &mut usize| {
             *bytes = bytes.saturating_add(value_bytes(value));
-            if let JsValue::Object(id) = value {
-                pending.push(*id)
-            }
+            pending.value(value);
         };
         for value in self
             .retained
@@ -6828,10 +6888,30 @@ impl JsRuntime {
             }
         }
         let mut visited = 0u64;
-        while let Some(id) = pending.pop() {
-            let Some(entry) = self.heap.mark(id) else {
-                continue;
+        while let Some(key) = pending.pop() {
+            if pending.exhausted() {
+                break;
+            }
+            let id = match key {
+                TraceKey::Symbol(id) => {
+                    weak_edges.activate(
+                        weak_collections::WeakKey::Symbol(id),
+                        &self.heap,
+                        &mut pending,
+                    );
+                    continue;
+                }
+                TraceKey::Object(id) => id,
             };
+            if self.heap.mark(id).is_none() {
+                continue;
+            }
+            weak_edges.activate(
+                weak_collections::WeakKey::Object(id),
+                &self.heap,
+                &mut pending,
+            );
+            let entry = self.heap.get(&id).expect("newly marked entry");
             visited += 1;
             bytes = bytes.saturating_add(entry_bytes(entry));
             match entry {
@@ -6843,9 +6923,7 @@ impl JsRuntime {
                     ..
                 } => {
                     for value in this.iter().chain(std::iter::once(new_target)) {
-                        if let JsValue::Object(id) = value {
-                            pending.push(*id);
-                        }
+                        pending.value(value);
                     }
                     pending.extend(function);
                     pending.extend(home_object);
@@ -6865,8 +6943,8 @@ impl JsRuntime {
                         pending.push(*parent)
                     }
                     for binding in bindings.values() {
-                        if let Some(JsValue::Object(id)) = &binding.value {
-                            pending.push(*id)
+                        if let Some(value) = &binding.value {
+                            pending.value(value);
                         }
                     }
                 }
@@ -6878,13 +6956,12 @@ impl JsRuntime {
                         pending.push(prototype)
                     }
                     for property in &object.properties {
+                        pending.key(&property.key);
                         for value in std::iter::once(&property.value)
                             .chain(property.getter.iter())
                             .chain(property.setter.iter())
                         {
-                            if let JsValue::Object(id) = value {
-                                pending.push(*id)
-                            }
+                            pending.value(value);
                         }
                     }
                     match &object.kind {
@@ -6912,12 +6989,10 @@ impl JsRuntime {
                                 .chain(std::iter::once(this))
                                 .chain(args.iter())
                             {
-                                if let JsValue::Object(id) = value {
-                                    pending.push(*id)
-                                }
+                                pending.value(value);
                             }
                         }
-                        ObjectKind::Boxed(JsValue::Object(id)) => pending.push(*id),
+                        ObjectKind::Boxed(value) => pending.value(value),
                         ObjectKind::BigIntOperation(state) => state.trace(&mut pending),
                         ObjectKind::Json(state) => state.trace(&mut pending),
                         ObjectKind::DynamicFunction(state) => state.trace(&mut pending),
@@ -6932,6 +7007,13 @@ impl JsRuntime {
                         ObjectKind::IteratorHelper(state) => state.trace(&mut pending),
                         ObjectKind::IteratorWrapper(record) => pending.push(*record),
                         ObjectKind::Collection(state) => state.trace(&mut pending),
+                        ObjectKind::WeakCollection(state) => {
+                            for (key, value) in state.iter() {
+                                if weak_gc::Edges::key_live(key, &self.heap, &pending) {
+                                    pending.weak_value(value);
+                                }
+                            }
+                        }
                         ObjectKind::CollectionIterator(state) => state.trace(&mut pending),
                         ObjectKind::ArgumentList(state) => state.trace(&mut pending),
                         ObjectKind::ObjectSpread(state) => state.trace(&mut pending),
@@ -6940,6 +7022,35 @@ impl JsRuntime {
                         _ => {}
                     }
                 }
+            }
+        }
+        let work_admission = self.charge_collection_work(pending.work());
+        let admission = work_admission.and_then(|()| {
+            if pending.storage_exhausted() {
+                Err(JsError::Resource(
+                    "weak collection GC queue exhausted".into(),
+                ))
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = admission {
+            // Failed admission must never leave partial marks to masquerade as
+            // reachability during a subsequent diagnostic collection.
+            self.heap.reset_marks();
+            self.deferred_fault = Some(error);
+            return;
+        }
+        weak_edges.retain_live_keys(&self.heap, &pending);
+        for entry in self.heap.iter_marked_mut() {
+            if let HeapEntry::Object(Object {
+                kind: ObjectKind::WeakCollection(state),
+                ..
+            }) = entry
+            {
+                let before = state.heap_bytes();
+                state.retain(|key| weak_edges.contains_key(key));
+                bytes = bytes.saturating_sub(before.saturating_sub(state.heap_bytes()));
             }
         }
         self.heap.sweep();
@@ -6952,6 +7063,7 @@ impl JsRuntime {
         self.stats.gc_mark_metadata_bytes = self.heap.mark_bytes();
         // Include release of collection scratch storage in the diagnostic time.
         drop(pending);
+        drop(weak_edges);
         self.stats.gc_active_micros = self
             .stats
             .gc_active_micros
@@ -7293,6 +7405,9 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         }
                         ObjectKind::IteratorWrapper(_) => property_spare_bytes(object),
                         ObjectKind::Collection(state) => {
+                            state.heap_bytes() + property_spare_bytes(object)
+                        }
+                        ObjectKind::WeakCollection(state) => {
                             state.heap_bytes() + property_spare_bytes(object)
                         }
                         ObjectKind::CollectionIterator(state) => {

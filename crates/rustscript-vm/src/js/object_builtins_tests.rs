@@ -320,9 +320,9 @@ fn descriptor_snapshot_is_frame_owned_traced_and_released_on_cancel() {
         snapshot.heap_bytes(),
         std::mem::size_of::<object_spread::SpreadState>()
     );
-    let mut roots = Vec::new();
+    let mut roots = GcTrace::default();
     snapshot.trace(&mut roots);
-    assert!(roots.is_empty());
+    assert!(roots.pop().is_none());
     assert!(vm.deferred_fault.is_none());
     vm.collect();
     assert!(vm.get_object(source).is_err());

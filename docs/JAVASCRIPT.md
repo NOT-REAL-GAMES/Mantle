@@ -55,6 +55,23 @@ STATUS.md records its verification. Shared memory remains separate work.
 The compact-interpreter priority, measurement plan and optional future execution
 tiers are described in [EXECUTION_TIERS.md](EXECUTION_TIERS.md).
 
+WeakMap and WeakSet use identity-only keys and a reusable indexed arena. Objects
+and nonregistered Symbols are eligible; registered `Symbol.for` identities are
+rejected for insertion. Queries with primitive or registered-Symbol keys return
+false/undefined without conversion. Native host-object keys remain explicitly
+unsupported until their host lifetime has a weak-ownership contract.
+
+The collector treats a WeakMap value as reachable only if both the map and key
+are reachable. Its incidence index handles chains across maps without repeated
+whole-heap scans, including Symbol keys retained by properties, suspended frames
+and queued callbacks. Weak keys retain no Symbol descriptions. Weak storage
+pre-admits its GC index/event queues; lookup and arena-scan work is charged to an
+active job without resetting its budget. Post-cancellation collection executes no
+guest code and records work separately from the ended job's budget. Constructors
+use ordinary yielding iterator and adder calls, including specified IteratorClose
+ordering. WeakRef, FinalizationRegistry and post-ES2025 upsert methods remain
+separate work. STATUS.md distinguishes this implementation from its verification.
+
 Verified JavaScript string constants share immutable UTF-16 slices with runtime
 values, including NUL and lone surrogates. Repeated instruction execution retains
 the backing instead of copying it. There is one program image and no constant

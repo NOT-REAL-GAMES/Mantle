@@ -26,7 +26,7 @@ pub(super) struct CollectionIterator {
     kind: Kind,
 }
 impl CollectionIterator {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         if let Some(id) = self.collection {
             pending.push(id);
         }

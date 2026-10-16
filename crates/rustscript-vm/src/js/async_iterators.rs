@@ -14,7 +14,7 @@ pub(super) struct AsyncFromSyncIterator {
     record: u64,
 }
 impl AsyncFromSyncIterator {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         pending.push(self.record);
     }
     pub(super) fn heap_bytes(&self) -> usize {

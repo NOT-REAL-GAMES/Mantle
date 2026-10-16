@@ -18,6 +18,8 @@ fn builtin_length(name: &str) -> Option<u8> {
         "BigInt.asIntN" | "BigInt.asUintN" => 2,
         "Map"
         | "Set"
+        | "WeakMap"
+        | "WeakSet"
         | "Iterator"
         | "Map.prototype.clear"
         | "Map.prototype.entries"
@@ -41,6 +43,12 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "get Iterator.prototype.constructor"
         | "get Iterator.prototype.[Symbol.toStringTag]" => 0,
         "Map.prototype.delete"
+        | "WeakMap.prototype.delete"
+        | "WeakMap.prototype.get"
+        | "WeakMap.prototype.has"
+        | "WeakSet.prototype.add"
+        | "WeakSet.prototype.delete"
+        | "WeakSet.prototype.has"
         | "Map.prototype.forEach"
         | "Map.prototype.get"
         | "Map.prototype.has"
@@ -68,7 +76,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Iterator.prototype.find"
         | "set Iterator.prototype.constructor"
         | "set Iterator.prototype.[Symbol.toStringTag]" => 1,
-        "Map.groupBy" | "Map.prototype.set" => 2,
+        "Map.groupBy" | "Map.prototype.set" | "WeakMap.prototype.set" => 2,
         "AggregateError" | "Promise.prototype.then" => 2,
         "Promise.withResolvers" | "get Promise[Symbol.species]" => 0,
         "Promise"
@@ -455,6 +463,8 @@ pub(super) fn is_constructor(name: &str) -> bool {
             | "Promise"
             | "Map"
             | "Set"
+            | "WeakMap"
+            | "WeakSet"
             | "Iterator"
             | "AggregateError"
             | "Array"

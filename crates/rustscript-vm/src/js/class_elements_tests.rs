@@ -1,6 +1,39 @@
 use super::*;
 use JsConstant as C;
 
+#[test]
+fn class_records_trace_public_symbol_keys_and_private_symbol_values() {
+    let public = JsSymbol::new(None);
+    let private = JsSymbol::new(None);
+    let public_id = public.identity();
+    let private_id = private.identity();
+    let elements = Elements {
+        records: vec![Element::Field {
+            key: FieldKey::Public(Key::Symbol(public)),
+            initializer: None,
+            is_static: false,
+        }],
+        ready: true,
+    };
+    let data = ObjectData {
+        private: vec![PrivateElement {
+            name: 7,
+            kind: PrivateKind::Field(JsValue::Symbol(private)),
+        }],
+        ..ObjectData::default()
+    };
+    let mut identities = [public_id, private_id];
+    identities.sort_unstable();
+    let mut pending = GcTrace::with_symbols(identities.into_iter(), 2, 1).unwrap();
+    assert!(!pending.symbol_is_marked(public_id));
+    assert!(!pending.symbol_is_marked(private_id));
+    elements.trace(&mut pending);
+    assert!(pending.symbol_is_marked(public_id));
+    assert!(!pending.symbol_is_marked(private_id));
+    data.trace(&mut pending);
+    assert!(pending.symbol_is_marked(private_id));
+}
+
 fn f(name: &str, code: Vec<I>, register_count: u16) -> JsFunction {
     JsFunction {
         name: name.into(),

@@ -341,7 +341,11 @@ impl BigIntOperation {
         }
         Ok(())
     }
-    pub(super) fn trace(&self, _pending: &mut Vec<u64>) {}
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
+        if let Some(value) = &self.result {
+            pending.value(value);
+        }
+    }
     pub(super) fn heap_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + self.a.owned_bytes()

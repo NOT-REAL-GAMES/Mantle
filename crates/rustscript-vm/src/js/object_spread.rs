@@ -21,9 +21,12 @@ pub(super) struct SpreadState {
     released: bool,
 }
 impl SpreadState {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         pending.extend(self.source);
         pending.extend(self.target);
+        for entry in &self.keys {
+            pending.key(&entry.key);
+        }
     }
     pub(super) fn heap_bytes(&self) -> usize {
         std::mem::size_of::<Self>() + self.admission

@@ -23,11 +23,9 @@ pub(super) struct ScratchAdmission {
 }
 
 impl ArgumentList {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         for value in &self.values {
-            if let JsValue::Object(id) = value {
-                pending.push(*id);
-            }
+            pending.value(value);
         }
     }
     pub(super) fn heap_bytes(&self) -> usize {

@@ -213,6 +213,76 @@ fn suspended_finally_traces_pending_return_after_value_register_is_cleared() {
 }
 
 #[test]
+fn suspended_finally_is_the_sole_strong_symbol_trace_after_register_clear() {
+    let mut vm = JsRuntime::new(JsLimits::default());
+    let symbol = JsSymbol::new(None);
+    let identity = symbol.identity();
+    vm.define_global("factory", JsValue::HostFunction("factory".into()));
+    let closure = install(
+        &mut vm,
+        function(
+            true,
+            vec![
+                I::GeneratorStart,
+                I::PushFinally { target: 5 },
+                I::GetName {
+                    dst: 0,
+                    name: "factory".into(),
+                },
+                I::Call {
+                    dst: 1,
+                    callee: 0,
+                    this: 2,
+                    args: vec![],
+                },
+                I::Return { value: 1 },
+                I::Constant {
+                    dst: 1,
+                    value: C::Undefined,
+                },
+                I::Constant {
+                    dst: 3,
+                    value: C::Number(1.0),
+                },
+                I::Yield { dst: 2, value: 3 },
+                I::EndFinally,
+            ],
+            4,
+        ),
+        vec![],
+    );
+    let mut host = Factory {
+        value: Some(JsValue::Symbol(symbol)),
+    };
+    let generator = call(&mut vm, closure, JsValue::Undefined, vec![], &mut host).unwrap();
+    let next = method(&vm, "next");
+    let first = call(&mut vm, next.clone(), generator.clone(), vec![], &mut host).unwrap();
+    assert_eq!(field(&vm, &first, "done"), JsValue::Boolean(false));
+    assert!(host.value.is_none());
+    vm.last_result = JsValue::Undefined;
+    vm.host_roots.clear();
+    let suspended = state(&vm, &generator);
+    assert!(suspended.frames.iter().all(|frame| {
+        frame
+            .registers
+            .iter()
+            .all(|value| !matches!(value, JsValue::Symbol(symbol) if symbol.identity() == identity))
+    }));
+    let mut pending = GcTrace::with_symbols([identity].into_iter(), 1, 16).unwrap();
+    suspended.trace(&mut pending);
+    assert!(pending.symbol_is_marked(identity));
+    let last = call(&mut vm, next, generator.clone(), vec![], &mut host).unwrap();
+    assert!(
+        matches!(field(&vm, &last, "value"), JsValue::Symbol(symbol) if symbol.identity() == identity)
+    );
+    assert_eq!(field(&vm, &last, "done"), JsValue::Boolean(true));
+    let mut pending = GcTrace::with_symbols([identity].into_iter(), 1, 0).unwrap();
+    state(&vm, &generator).trace(&mut pending);
+    assert!(!pending.symbol_is_marked(identity));
+    assert!(pending.pop().is_none());
+}
+
+#[test]
 fn cancel_drops_active_payload_and_paused_vector_without_stealing_new_gc_debt() {
     let mut vm = JsRuntime::new(JsLimits::default());
     vm.define_global("factory", JsValue::HostFunction("factory".into()));

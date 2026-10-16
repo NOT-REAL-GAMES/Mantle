@@ -43,13 +43,11 @@ impl AsyncGenerator {
             tracked: true,
         }
     }
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         self.execution.trace(pending);
         for request in &self.queue {
             pending.push(request.capability);
-            if let JsValue::Object(id) = request.value {
-                pending.push(id);
-            }
+            pending.value(&request.value);
         }
     }
     pub(super) fn heap_bytes(&self) -> usize {

@@ -17,7 +17,7 @@ pub(super) struct NameReference {
     strict: bool,
 }
 impl NameReference {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         match self.base {
             ReferenceBase::Environment(id) | ReferenceBase::Global(id) => pending.push(id),
             ReferenceBase::Unresolvable => {}

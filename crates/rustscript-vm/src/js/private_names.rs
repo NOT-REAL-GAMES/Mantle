@@ -12,7 +12,7 @@ impl PrivateNames {
     pub(super) fn bytes(&self) -> usize {
         std::mem::size_of::<Self>() + self.identities.capacity() * std::mem::size_of::<u64>()
     }
-    pub(super) fn trace(&self, out: &mut Vec<u64>) {
+    pub(super) fn trace(&self, out: &mut GcTrace) {
         out.extend(self.identities.iter().copied());
     }
 }

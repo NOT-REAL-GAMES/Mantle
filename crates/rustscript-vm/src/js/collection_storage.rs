@@ -46,12 +46,10 @@ impl Collection {
             sequence: 0,
         }
     }
-    pub(in crate::js::runtime) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(in crate::js::runtime) fn trace(&self, pending: &mut GcTrace) {
         for entry in self.slots.iter().filter_map(|s| s.entry.as_ref()) {
             for value in [&entry.key, &entry.value] {
-                if let JsValue::Object(id) = value {
-                    pending.push(*id);
-                }
+                pending.value(value);
             }
         }
     }

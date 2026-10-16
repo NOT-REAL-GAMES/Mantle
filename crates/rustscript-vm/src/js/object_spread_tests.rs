@@ -1,5 +1,33 @@
 use super::*;
 
+#[test]
+fn detached_key_snapshot_retains_symbols_until_its_keys_are_released() {
+    let symbol = JsSymbol::new(None);
+    let identity = symbol.identity();
+    let mut snapshot = SpreadState {
+        source: None,
+        target: None,
+        keys: vec![SnapshotKey {
+            key: Key::Symbol(symbol),
+            order: 0,
+        }],
+        cursor: 0,
+        admission: 0,
+        collection: 0,
+        released: false,
+    };
+    let mut pending = GcTrace::with_symbols([identity].into_iter(), 1, 0).unwrap();
+    snapshot.trace(&mut pending);
+    assert!(pending.symbol_is_marked(identity));
+    // No source object or value slot retains the Symbol: the key snapshot is
+    // the sole strong owner. Dropping that storage removes the trace edge.
+    snapshot.keys.clear();
+    let mut pending = GcTrace::with_symbols([identity].into_iter(), 1, 0).unwrap();
+    snapshot.trace(&mut pending);
+    assert!(!pending.symbol_is_marked(identity));
+    assert!(pending.pop().is_none());
+}
+
 #[derive(Default)]
 struct Host;
 impl JsHost for Host {

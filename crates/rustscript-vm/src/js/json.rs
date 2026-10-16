@@ -109,12 +109,8 @@ pub(super) struct JsonState {
 }
 
 impl JsonState {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
-        self.values(&mut |value| {
-            if let JsValue::Object(id) = value {
-                pending.push(*id);
-            }
-        });
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
+        self.values(&mut |value| pending.value(value));
     }
     fn values(&self, visit: &mut impl FnMut(&JsValue)) {
         self.action.values(visit);

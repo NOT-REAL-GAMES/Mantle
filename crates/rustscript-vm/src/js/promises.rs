@@ -20,7 +20,7 @@ impl Reaction {
     fn bytes(&self) -> usize {
         value_bytes(&self.handler)
     }
-    fn trace(&self, pending: &mut Vec<u64>) {
+    fn trace(&self, pending: &mut GcTrace) {
         pending.extend(self.capability);
         trace_value(&self.handler, pending);
     }
@@ -49,7 +49,7 @@ impl Promise {
             + self.reactions.capacity() * std::mem::size_of::<Reaction>()
             + self.reactions.iter().map(Reaction::bytes).sum::<usize>()
     }
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         trace_value(&self.result, pending);
         for reaction in &self.reactions {
             reaction.trace(pending);
@@ -76,7 +76,7 @@ impl Capability {
             + value_bytes(&self.resolve)
             + value_bytes(&self.reject)
     }
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         for value in [&self.promise, &self.resolve, &self.reject] {
             trace_value(value, pending);
         }
@@ -118,7 +118,7 @@ impl Function {
                 _ => 0,
             }
     }
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         match self {
             Self::Combinator(function) => function.trace(pending),
             Self::Await { state, .. } => pending.push(*state),
@@ -141,10 +141,8 @@ impl Function {
         }
     }
 }
-fn trace_value(value: &JsValue, pending: &mut Vec<u64>) {
-    if let JsValue::Object(id) = value {
-        pending.push(*id);
-    }
+fn trace_value(value: &JsValue, pending: &mut GcTrace) {
+    pending.value(value);
 }
 fn invalid() -> JsError {
     JsError::Verification("invalid Promise internal state".into())

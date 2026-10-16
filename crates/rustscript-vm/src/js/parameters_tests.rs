@@ -52,14 +52,21 @@ fn frame(vm: &mut JsRuntime, function: JsFunction, args: Vec<JsValue>) {
     vm.release_argument_scratch().unwrap();
 }
 fn roots(vm: &JsRuntime) -> Vec<u64> {
-    let mut roots = Vec::new();
+    let mut pending = GcTrace::default();
     vm.frames
         .last()
         .unwrap()
         .parameters
         .as_ref()
         .unwrap()
-        .trace(&mut roots);
+        .trace(&mut pending);
+    let mut roots = Vec::new();
+    while let Some(edge) = pending.pop() {
+        let gc_heap::TraceKey::Object(id) = edge else {
+            panic!("parameter ownership contains only object identities");
+        };
+        roots.push(id);
+    }
     roots
 }
 fn list(vm: &JsRuntime) -> u64 {

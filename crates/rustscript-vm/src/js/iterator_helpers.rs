@@ -30,12 +30,10 @@ pub(super) struct IteratorHelper {
     completed: bool,
 }
 impl IteratorHelper {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         pending.extend(self.outer);
         pending.extend(self.inner);
-        if let JsValue::Object(id) = self.callback {
-            pending.push(id);
-        }
+        pending.value(&self.callback);
     }
     pub(super) fn heap_bytes(&self) -> usize {
         std::mem::size_of::<Self>() + value_bytes(&self.callback)

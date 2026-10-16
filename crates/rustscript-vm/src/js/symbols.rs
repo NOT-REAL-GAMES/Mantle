@@ -346,9 +346,8 @@ impl JsRuntime {
         // The key and description share the same immutable units, but count
         // both conservatively like ordinary retained Arc string values.
         self.charge_bytes(text.len().saturating_mul(2))?;
-        let JsValue::Symbol(symbol) = self.new_symbol_value(Some(text.clone()))? else {
-            unreachable!()
-        };
+        self.charge_bytes(JsSymbol::allocation_bytes(text.len()))?;
+        let symbol = JsSymbol::new_registered(Some(text.clone()));
         registry.retained_bytes = registry.retained_bytes.saturating_add(
             text.len()
                 .saturating_mul(2)

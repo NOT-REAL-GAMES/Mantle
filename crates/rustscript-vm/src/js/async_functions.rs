@@ -10,7 +10,7 @@ pub(super) struct AsyncState {
     completed: bool,
 }
 impl AsyncState {
-    pub(super) fn trace(&self, pending: &mut Vec<u64>) {
+    pub(super) fn trace(&self, pending: &mut GcTrace) {
         pending.push(self.promise);
         for frame in &self.frames {
             generators::trace_frame(frame, pending);

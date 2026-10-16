@@ -1,0 +1,520 @@
+{
+  "format": "mantle-weak-collections-cases-v1",
+  "specification": "ECMA-262 edition 16 sections 9.13, 24.3, 24.4",
+  "referencePolicy": "Ordinary cases compare Node18 and Node24+; symbol-key modernReference cases always require Mantle true, require Node24+ true, and record Node18 observation without claiming its support. No skips.",
+  "cases": [
+    {
+      "name": "WeakMap stores updates undefined and deletion",
+      "source": "var result=(function(){var a={},b={},m=new WeakMap();return m.set(a,1)===m&&m.set(b,undefined)===m&&m.has(b)&&m.get(b)===undefined&&m.set(a,3)===m&&m.get(a)===3&&m.delete(a)&&!m.delete(a)&&!m.has(a)&&m.get(a)===undefined&&m.has(b);})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "WeakSet preserves object identity and duplicate insertion",
+      "source": "var result=(function(){var a={x:1},b={x:1},s=new WeakSet();return s.add(a)===s&&s.add(a)===s&&s.has(a)&&!s.has(b)&&s.delete(a)&&!s.delete(a)&&!s.has(a);})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Distinct collections do not share entries",
+      "source": "var result=(function(){var k={},a=new WeakMap(),b=new WeakMap(),s=new WeakSet(),t=new WeakSet();a.set(k,1);b.set(k,2);s.add(k);a.delete(k);return b.get(k)===2&&s.has(k)&&!t.has(k)&&!a.has(k);})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Nonextensible frozen and null prototype keys",
+      "source": "var result=(function(){var keys=[Object.preventExtensions({}),Object.freeze({}),Object.create(null)],m=new WeakMap(),s=new WeakSet();for(var i=0;i<keys.length;i++){m.set(keys[i],i);s.add(keys[i]);}return keys.every(function(k,i){return m.get(k)===i&&s.has(k);});})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Object keys are not coerced",
+      "source": "var result=(function(){var n=0,k={toString:function(){n++;throw 1;},valueOf:function(){n++;throw 2;}};k[Symbol.toPrimitive]=function(){n++;throw 3;};var m=new WeakMap(),s=new WeakSet();m.set(k,4);s.add(k);return m.get(k)===4&&m.has(k)&&s.has(k)&&m.delete(k)&&s.delete(k)&&n===0;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Functions arrays and boxed primitives are valid keys",
+      "source": "var result=(function(){var keys=[function(){},[],new Number(1),new String('a'),Object(1n),Object(Symbol('x'))],m=new WeakMap(),s=new WeakSet();keys.forEach(function(k,i){m.set(k,i);s.add(k);});return keys.every(function(k,i){return m.get(k)===i&&s.has(k);});})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Self and mutual references remain accessible while rooted",
+      "source": "var result=(function(){var a={},b={},m=new WeakMap(),s=new WeakSet();m.set(a,b);m.set(b,a);m.set(m,m);s.add(s);return m.get(a)===b&&m.get(b)===a&&m.get(m)===m&&s.has(s);})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Object methods reject primitive keys without conversion",
+      "source": "var result=(function(){var keys=[undefined,null,true,false,0,-0,NaN,'x',1n],m=new WeakMap(),s=new WeakSet(),n=0;for(var i=0;i<keys.length;i++){var k=keys[i];try{m.set(k,1);}catch(e){if(e instanceof TypeError)n++;}try{s.add(k);}catch(e){if(e instanceof TypeError)n++;}if(m.has(k)||m.delete(k)||m.get(k)!==undefined||s.has(k)||s.delete(k))return false;}return n===keys.length*2;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Null and undefined constructor arguments create empty collections",
+      "source": "var result=(function(){var k={};return !new WeakMap(null).has(k)&&!new WeakMap(undefined).has(k)&&!new WeakSet(null).has(k)&&!new WeakSet(undefined).has(k);})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Calling constructors without new rejects before iteration",
+      "source": "var result=(function(){var n=0,x={};Object.defineProperty(x,Symbol.iterator,{get:function(){n++;throw 1;}});var errors=0;try{WeakMap(x);}catch(e){if(e instanceof TypeError)errors++;}try{WeakSet(x);}catch(e){if(e instanceof TypeError)errors++;}return errors===2&&n===0;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Subclass instances retain slots and custom prototypes",
+      "source": "var result=(function(){class M extends WeakMap{}class S extends WeakSet{}var k={},m=new M([[k,7]]),s=new S([k]);return Object.getPrototypeOf(m)===M.prototype&&Object.getPrototypeOf(s)===S.prototype&&m.get(k)===7&&s.has(k)&&m instanceof WeakMap&&s instanceof WeakSet;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Distinct newTarget selects prototype and keeps internal slots",
+      "source": "var result=(function(){function T(){}T.prototype.set=WeakMap.prototype.set;T.prototype.add=WeakSet.prototype.add;var k={},m=Reflect.construct(WeakMap,[[[k,8]]],T),s=Reflect.construct(WeakSet,[[k]],T);return Object.getPrototypeOf(m)===T.prototype&&Object.getPrototypeOf(s)===T.prototype&&WeakMap.prototype.get.call(m,k)===8&&WeakSet.prototype.has.call(s,k);})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Adder getter precedes iterator access",
+      "source": "var result=(function(){var log='',iterable={};Object.defineProperty(iterable,Symbol.iterator,{get:function(){log+='i';return function(){return {next:function(){return {done:true};}};};}});class M extends WeakMap{}Object.defineProperty(M.prototype,'set',{get:function(){log+='a';return WeakMap.prototype.set;}});new M(iterable);return log==='ai';})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Noncallable adder prevents iterator access",
+      "source": "var result=(function(){var reads=0,iterable={};Object.defineProperty(iterable,Symbol.iterator,{get:function(){reads++;throw 1;}});class M extends WeakMap{}Object.defineProperty(M.prototype,'set',{value:0});class S extends WeakSet{}Object.defineProperty(S.prototype,'add',{value:0});var n=0;try{new M(iterable);}catch(e){if(e instanceof TypeError)n++;}try{new S(iterable);}catch(e){if(e instanceof TypeError)n++;}return n===2&&reads===0;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "WeakMap reads entry key then value then calls cached adder",
+      "source": "var result=(function(){var log='',k={},entry={};Object.defineProperty(entry,'0',{get:function(){log+='k';return k;}});Object.defineProperty(entry,'1',{get:function(){log+='v';return 5;}});class M extends WeakMap{set(a,b){log+='s';return super.set(a,b);}}var m=new M([entry]);return log==='kvs'&&m.get(k)===5;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "WeakMap caches overridden set once for every entry",
+      "source": "var result=(function(){var reads=0,calls=0,a={},b={};class M extends WeakMap{}Object.defineProperty(M.prototype,'set',{get:function(){reads++;return function(k,v){calls++;return WeakMap.prototype.set.call(this,k,v);};}});var m=new M([[a,1],[b,2],[a,3]]);return reads===1&&calls===3&&m.get(a)===3&&m.get(b)===2;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "WeakSet caches overridden add once for every value",
+      "source": "var result=(function(){var reads=0,calls=0,a={},b={};class S extends WeakSet{}Object.defineProperty(S.prototype,'add',{get:function(){reads++;return function(k){calls++;return WeakSet.prototype.add.call(this,k);};}});var s=new S([a,b,a]);return reads===1&&calls===3&&s.has(a)&&s.has(b);})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Primitive WeakMap entry closes the iterator",
+      "source": "var result=(function(){var closed=0,next=0,it={next:function(){next++;return {value:1,done:false};},return:function(){closed++;return {};}};var iterable={};iterable[Symbol.iterator]=function(){return it;};var ok=false;try{new WeakMap(iterable);}catch(e){ok=e instanceof TypeError;}return ok&&closed===1&&next===1;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "WeakSet invalid value closes iterator after first item",
+      "source": "var result=(function(){var closed=0,next=0,it={next:function(){next++;return {value:1,done:false};},return:function(){closed++;return {};}};var iterable={};iterable[Symbol.iterator]=function(){return it;};var ok=false;try{new WeakSet(iterable);}catch(e){ok=e instanceof TypeError;}return ok&&closed===1&&next===1;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Entry getter exception wins over throwing iterator return",
+      "source": "var result=(function(){var original={},replacement={},closed=0,entry={};Object.defineProperty(entry,'0',{get:function(){throw original;}});var iterable={};iterable[Symbol.iterator]=function(){return {next:function(){return {value:entry,done:false};},return:function(){closed++;throw replacement;}};};var got;try{new WeakMap(iterable);}catch(e){got=e;}return got===original&&closed===1;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Throwing adder closes iterator and preserves thrown identity",
+      "source": "var result=(function(){var token={},closed=0;class S extends WeakSet{add(){throw token;}}var iterable={};iterable[Symbol.iterator]=function(){return {next:function(){return {done:false,value:{}};},return:function(){closed++;return {};}};};var got;try{new S(iterable);}catch(e){got=e;}return got===token&&closed===1;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Iterator next exception does not invoke return",
+      "source": "var result=(function(){var token={},closed=0;var iterable={};iterable[Symbol.iterator]=function(){return {next:function(){throw token;},return:function(){closed++;return {};}};};var a,b;try{new WeakMap(iterable);}catch(e){a=e;}try{new WeakSet(iterable);}catch(e){b=e;}return a===token&&b===token&&closed===0;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Iterator value getter exception does not invoke return",
+      "source": "var result=(function(){var token={},closed=0;var iterable={};iterable[Symbol.iterator]=function(){return {next:function(){return {done:false,get value(){throw token;}};},return:function(){closed++;return {};}};};var a,b;try{new WeakMap(iterable);}catch(e){a=e;}try{new WeakSet(iterable);}catch(e){b=e;}return a===token&&b===token&&closed===0;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Receiver branding rejects prototypes and ordinary impostors",
+      "source": "var result=(function(){var pairs=[[WeakMap.prototype.get,WeakMap.prototype],[WeakMap.prototype.has,{}],[WeakMap.prototype.set,new Map()],[WeakMap.prototype.delete,null],[WeakSet.prototype.add,WeakSet.prototype],[WeakSet.prototype.has,new Set()],[WeakSet.prototype.delete,undefined]],n=0;for(var i=0;i<pairs.length;i++){try{pairs[i][0].call(pairs[i][1],{},1);}catch(e){if(e instanceof TypeError)n++;}}return n===pairs.length;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Method metadata descriptors and nonconstructibility",
+      "source": "var result=(function(){var groups=[[WeakMap,[['delete',1],['get',1],['has',1],['set',2]]],[WeakSet,[['add',1],['delete',1],['has',1]]]],n=0;for(var i=0;i<groups.length;i++){var C=groups[i][0],methods=groups[i][1];if(C.length!==0||Object.getPrototypeOf(C.prototype)!==Object.prototype)return false;for(var j=0;j<methods.length;j++){var name=methods[j][0],d=Object.getOwnPropertyDescriptor(C.prototype,name),fn=d.value;if(typeof fn!=='function'||fn.name!==name||fn.length!==methods[j][1]||!d.writable||d.enumerable||!d.configurable)return false;try{Reflect.construct(fn,[]);}catch(e){if(e instanceof TypeError)n++;}}}return n===7;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Constructor prototype and toStringTag descriptors",
+      "source": "var result=(function(){var cs=[WeakMap,WeakSet];for(var i=0;i<cs.length;i++){var C=cs[i],d=Object.getOwnPropertyDescriptor(C,'prototype'),t=Object.getOwnPropertyDescriptor(C.prototype,Symbol.toStringTag),c=Object.getOwnPropertyDescriptor(C.prototype,'constructor');if(d.value!==C.prototype||d.writable||d.enumerable||d.configurable||t.value!==C.name||t.writable||t.enumerable||!t.configurable||c.value!==C||!c.writable||c.enumerable||!c.configurable||Object.prototype.toString.call(new C())!=='[object '+C.name+']')return false;}return true;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Collections expose no enumeration or size APIs",
+      "source": "var result=(function(){var m=new WeakMap(),s=new WeakSet(),k={};m.set(k,1);s.add(k);return m.size===undefined&&s.size===undefined&&m[Symbol.iterator]===undefined&&s[Symbol.iterator]===undefined&&m.clear===undefined&&s.clear===undefined&&Reflect.ownKeys(m).length===0&&Reflect.ownKeys(s).length===0;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Ordinary public properties do not alias private collection state",
+      "source": "var result=(function(){var k={},m=new WeakMap(),s=new WeakSet();m.data='x';s.data='y';m.set(k,2);s.add(k);Object.freeze(m);Object.freeze(s);m.set(k,4);s.delete(k);return m.get(k)===4&&!s.has(k)&&m.data==='x'&&s.data==='y';})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Fresh local Symbol keys have identity semantics",
+      "source": "var result=(function(){var a=Symbol('x'),b=Symbol('x'),m=new WeakMap(),s=new WeakSet();m.set(a,undefined);s.add(a);return m.has(a)&&m.get(a)===undefined&&!m.has(b)&&s.has(a)&&!s.has(b)&&m.delete(a)&&s.delete(a);})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ],
+      "modernReference": true
+    },
+    {
+      "name": "Well known Symbols are eligible weak keys",
+      "source": "var result=(function(){var keys=[Symbol.iterator,Symbol.toStringTag,Symbol.hasInstance],m=new WeakMap(),s=new WeakSet();keys.forEach(function(k,i){m.set(k,i);s.add(k);});return keys.every(function(k,i){return m.get(k)===i&&s.has(k);});})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ],
+      "modernReference": true
+    },
+    {
+      "name": "Registered Symbols cannot be added and are absent from queries",
+      "source": "var result=(function(){var k=Symbol.for('weak-collections-registered'),m=new WeakMap(),s=new WeakSet(),n=0;try{m.set(k,1);}catch(e){if(e instanceof TypeError)n++;}try{s.add(k);}catch(e){if(e instanceof TypeError)n++;}return n===2&&m.get(k)===undefined&&!m.has(k)&&!m.delete(k)&&!s.has(k)&&!s.delete(k);})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Boxed registered Symbols remain eligible object keys",
+      "source": "var result=(function(){var k=Object(Symbol.for('weak-collections-boxed')),m=new WeakMap(),s=new WeakSet();m.set(k,3);s.add(k);return m.get(k)===3&&s.has(k)&&!m.has(Symbol.for('weak-collections-boxed'));})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    },
+    {
+      "name": "Symbol constructor iterable uses live overridden adders",
+      "source": "var result=(function(){var a=Symbol('a'),b=Symbol.iterator,log='';class M extends WeakMap{set(k,v){log+='m';return super.set(k,v);}}class S extends WeakSet{add(k){log+='s';return super.add(k);}}var m=new M([[a,1],[b,2]]),s=new S([a,b]);return log==='mmss'&&m.get(a)===1&&m.get(b)===2&&s.has(a)&&s.has(b);})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ],
+      "modernReference": true
+    },
+    {
+      "name": "Registered Symbol insertion closes constructor iterator",
+      "source": "var result=(function(){var closed=0;var iterable={};iterable[Symbol.iterator]=function(){return {next:function(){return {done:false,value:Symbol.for('weak-collections-invalid')};},return:function(){closed++;return {};}};};var got=false;try{new WeakSet(iterable);}catch(e){got=e instanceof TypeError;}return got&&closed===1;})();",
+      "guards": [
+        "WeakMap",
+        "WeakMap.prototype.set",
+        "WeakMap.prototype.get",
+        "WeakMap.prototype.has",
+        "WeakMap.prototype.delete",
+        "WeakSet",
+        "WeakSet.prototype.add",
+        "WeakSet.prototype.has",
+        "WeakSet.prototype.delete"
+      ]
+    }
+  ]
+}

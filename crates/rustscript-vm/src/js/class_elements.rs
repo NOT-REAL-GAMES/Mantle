@@ -24,18 +24,13 @@ impl PrivateElement {
             PrivateKind::Accessor { get, set } => get.iter().chain(set).map(value_bytes).sum(),
         }
     }
-    fn trace(&self, out: &mut Vec<u64>) {
+    fn trace(&self, out: &mut GcTrace) {
         out.push(self.name);
-        let mut visit = |value: &JsValue| {
-            if let JsValue::Object(id) = value {
-                out.push(*id);
-            }
-        };
         match &self.kind {
-            PrivateKind::Field(v) | PrivateKind::Method(v) => visit(v),
+            PrivateKind::Field(v) | PrivateKind::Method(v) => out.value(v),
             PrivateKind::Accessor { get, set } => {
                 for v in get.iter().chain(set) {
-                    visit(v);
+                    out.value(v);
                 }
             }
         }
@@ -57,7 +52,7 @@ impl ObjectData {
                 .map(PrivateElement::bytes)
                 .sum::<usize>()
     }
-    pub(super) fn trace(&self, out: &mut Vec<u64>) {
+    pub(super) fn trace(&self, out: &mut GcTrace) {
         out.extend(self.elements);
         for entry in &self.private {
             entry.trace(out);
@@ -101,21 +96,21 @@ impl Element {
             Self::Method { element, .. } => element.bytes(),
         }
     }
-    fn trace(&self, out: &mut Vec<u64>) {
+    fn trace(&self, out: &mut GcTrace) {
         match self {
             Self::Field {
                 key, initializer, ..
             } => {
-                if let FieldKey::Private(id) = key {
-                    out.push(*id);
+                match key {
+                    FieldKey::Public(key) => out.key(key),
+                    FieldKey::Private(id) => out.push(*id),
                 }
-                if let Some(JsValue::Object(id)) = initializer {
-                    out.push(*id);
+                if let Some(value) = initializer {
+                    out.value(value);
                 }
             }
-            Self::Block(JsValue::Object(id)) => out.push(*id),
+            Self::Block(value) => out.value(value),
             Self::Method { element, .. } => element.trace(out),
-            _ => {}
         }
     }
 }
@@ -129,7 +124,7 @@ impl Elements {
         self.records.capacity() * std::mem::size_of::<Element>()
             + self.records.iter().map(Element::bytes).sum::<usize>()
     }
-    pub(super) fn trace(&self, out: &mut Vec<u64>) {
+    pub(super) fn trace(&self, out: &mut GcTrace) {
         for e in &self.records {
             e.trace(out);
         }

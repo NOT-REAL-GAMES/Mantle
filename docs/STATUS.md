@@ -1,7 +1,101 @@
 # Mantle implementation status
 
-Date: 2026-10-12. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
+Date: 2026-10-16. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
+
+## Weak collections and Symbol reachability
+
+WeakMap/WeakSet now use identity-only indexed storage and genuine ephemeron
+collection, including object and nonregistered Symbol keys. Strong Symbol
+tracing covers property keys, class records, suspended frames and queued calls.
+Weak-entry GC indexes/event queues are pre-admitted; sparse arena scans and
+lookup work consume the active job's existing budget. Cancelled-job cleanup
+does not reopen that job's budget. Native host-object weak keys remain explicitly
+unsupported. WeakRef, FinalizationRegistry, post-edition upsert APIs and
+machine-code JIT are absent.
+
+Final candidate-02 completes **80,410/80,410** native macOS Release variants:
+**71,257 pass / 3,523 fail / 5,427 unsupported / 134 harness / 69 resource**,
+with zero timeout, internal, verification or protocol outcomes. All **70,829
+previous passes remain**, with **428 gains**, all formerly failing. Raw pass
+share is **88.62%**, not ES2025 conformance or project completion. Ordered case
+identities, sources, metadata, corpus and resource profile were checked against
+committed `fedefe4`. No corpus, harness, verdict policy or resource ceiling changed.
+All 69 prior resource cases remain resource, with unchanged diagnostics. Four
+remaining Map/Set failures now reach absent WeakRef instead of absent WeakMap;
+all changed diagnostics and counters remain in the supplemental comparison.
+
+The preselected focus has **1,830 variants from 919 sources**, including all
+edition-16 WeakMap/WeakSet cases and Map/Set/Symbol/adjacent controls. Its CLI run
+records **1,629 pass / 158 fail / 42 unsupported / 1 parent-wall timeout**, against
+1,202 / 586 / 42 previously. All 370 direct WeakMap/WeakSet variants other than
+four foreign-realm cases pass. The Set variant that reached the six-second parent
+wall deadline passes both variants in three isolated repeats and in the final
+native run. The original timeout and failed comparison exit remain preserved;
+subsequent passes do not retroactively change that focused report.
+
+Portable verification passes **1,749 Rust tests / 3,512 Node tests**, with two
+existing Rust ignores and no Node skips. Formatting, workspace/all-target
+Clippy, WASM build/Clippy and the standalone native probe pass. All **34 local
+semantic fixtures** pass in Release against both Node18 and Node24 observations,
+with three explicitly labeled reference-version differences for Symbol weak
+keys. The standalone probe does not establish the page-WASM native-import gate.
+Development checks found and corrected seven cleanup regressions caused by
+charging an exhausted job during collection; the revised VM suite passes 503
+tests. Candidate-01's three Clippy unwrap failures and original source/results
+remain saved; candidate-02 fixes them without warning suppression. Independent
+static source and verification reviews found no concrete actionable defects.
+
+All five serial Apple builds pass: command-line macOS, Xcode macOS Debug/Release
+and generic-device iOS Debug/Release. Both macOS configurations pass **199 fixture
+assertions plus dispatch**. Release HTML5test passes **15/15**, score **23/588**,
+maximum job **403,153 us**. **Debug HTML5test still fails**, reaching **2,014,001 us**
+at `base.js:773:57`; its 12 failed/blocked assertions remain recorded. Native
+Test262 UI checks pass **10/10**. Completed Test262, nonpass-filter and HTML5test
+score/final-category GPU readbacks were inspected. Native acceptance remains
+four passed modes, one failed mode and five blocked physical modes. The iPhone
+is unavailable; no device discovery, installation, launch or simulator was
+attempted. Offscreen pixels do not establish physical presentation or touch.
+
+Full-suite active work is **249.082 seconds**, versus **191.152** previously;
+that increase is retained, and this uncontrolled run establishes no speedup.
+Peak accounted VM heap is **6,200,127 bytes**, versus 6,186,994. Source buffers
+peak at **2,771,357 bytes** and return to zero; retained diagnostic UI uses
+**8,223,644 bytes**, separately from VM heap. The raw report is **91,267,307 bytes**.
+
+Logical Release bundles including the corpus are **19.7370 MiB CLI / 22.6395 MiB
+macOS / 22.4761 MiB iOS**, below **64 MiB**. Corpus plus license remain **7,897,161
+bytes**, **33.27% of macOS / 33.51% of iOS**. All eight offscreen targets pass.
+Ten fresh processes on the cached host yield **237.186 ms median first GPU
+submission / 238.117 ms ready**, range **207.759–1,229.240 ms**, retaining the slow
+sample. Blank/demo settled footprint is **36,914,136 / 41,747,416 bytes**; valid
+30-second idle CPU is **0.04441% / 0.25605%** of one core. VM frame calls stay
+**1 / 3**, GPU submissions **2 / 3**, textures **12,443,201 / 13,491,777 bytes** and
+buffers **832 / 66,112 bytes**, excluding swapchain storage. These are offscreen
+Metal 2x observations; saved FPS preferences are unchanged.
+
+Evidence is under `artifacts/test262-es2025/weak-collections/`: `candidate-02`,
+`apple-final-02`, `native-comparison-candidate-02.json`,
+`native-check-summary-candidate-02-after-measure.json`, `timeout-investigation-01`,
+`size-and-measurement-candidate-02.json`, `gpu-inspection-candidate-02.json` and `review`
+identify final source and results. Earlier candidates and failed exits remain
+preserved. Candidate-02 freezes 40 changed files and 584 source/build inputs;
+its source tree is `65b5ec0432b6609e900b47b88645bc05850c851a`. The final reproducible
+patch under `final/` includes this status record. Existing Xcode-generated files retain their
+recorded hashes and are excluded. Browser-runtime, physical-device and worldwide
+distribution gates remain separate and open.
+
+The user's next priority is **SharedArrayBuffer and Atomics**. The source-defined
+audit selects **1,184 variants from 594 sources**: 960 direct variants and 224
+binary/reflection controls. The committed pre-weak baseline contains 830 fail /
+354 unsupported; these counts are not a gain forecast. Implement real shared
+storage across DataView/typed arrays, atomic operations, concurrent VM agents,
+wait/notify, then waitAsync. Agent-group admission must bound aggregate memory
+and work; waits need host wakeups, cancellation and complete thread teardown.
+Browser Workers and browser exposure/isolation remain separate gates. The
+architecture, source selection and pinned specification inconsistency audit are
+saved under `artifacts/test262-es2025/atomics/`. This is the next implementation
+milestone; no Atomics implementation or test gain is claimed here.
 
 ## Broad compatibility milestone: connected BigInt support
 

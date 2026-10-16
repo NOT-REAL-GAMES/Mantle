@@ -20,17 +20,31 @@ pub struct JsSymbol(Arc<SymbolRecord>);
 struct SymbolRecord {
     identity: u64,
     description: Option<Arc<[u16]>>,
+    registered: bool,
 }
 
 impl JsSymbol {
     pub(crate) fn new(description: Option<Arc<[u16]>>) -> Self {
+        Self::new_with_registration(description, false)
+    }
+    pub(crate) fn new_registered(description: Option<Arc<[u16]>>) -> Self {
+        Self::new_with_registration(description, true)
+    }
+    fn new_with_registration(description: Option<Arc<[u16]>>, registered: bool) -> Self {
         let identity = NEXT_SYMBOL
             .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
             .expect("symbol identity space exhausted");
         Self(Arc::new(SymbolRecord {
             identity,
             description,
+            registered,
         }))
+    }
+    pub(crate) fn identity(&self) -> u64 {
+        self.0.identity
+    }
+    pub(crate) fn is_registered(&self) -> bool {
+        self.0.registered
     }
     pub fn description(&self) -> Option<&[u16]> {
         self.0.description.as_deref()
