@@ -42,6 +42,9 @@ mod bigint_string_coercion;
 use bigint_operations::BigIntRequest;
 #[path = "binary_data.rs"]
 mod binary_data;
+#[cfg(test)]
+#[path = "binary_storage_tests.rs"]
+mod binary_storage_tests;
 #[path = "builtin_metadata.rs"]
 mod builtin_metadata;
 #[path = "builtins_content.rs"]

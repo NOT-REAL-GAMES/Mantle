@@ -276,10 +276,9 @@ impl JsRuntime {
         let ObjectKind::ArrayBuffer(buffer) = &self.get_object(view.buffer)?.kind else {
             return Err(invalid());
         };
-        let Some(data) = buffer.data.as_ref() else {
+        let Some(len) = buffer.attached_length() else {
             return Ok(None);
         };
-        let len = data.len() as u64;
         if view.offset > len {
             return Ok(None);
         }
@@ -330,13 +329,11 @@ impl JsRuntime {
                     .checked_mul(view.element.width() as u64)
                     .ok_or_else(invalid)?,
             )
-            .ok_or_else(invalid)? as usize;
-        let data = buffer
-            .data
-            .as_ref()
-            .and_then(|v| v.get(start..start + view.element.width()))
             .ok_or_else(invalid)?;
-        Ok(view.element.read(data))
+        let data = buffer
+            .read_scalar(start, view.element.width())
+            .ok_or_else(invalid)?;
+        Ok(view.element.read(&data[..view.element.width()]))
     }
     #[cfg(test)]
     pub(super) fn typed_read(&self, view: TypedView, index: u64) -> Result<f64, JsError> {
@@ -368,16 +365,16 @@ impl JsRuntime {
             return Ok(());
         }
         self.charge(width as u64 + 1)?;
-        let start = (view.offset + n as u64 * width as u64) as usize;
+        let start = view
+            .offset
+            .checked_add((n as u64).checked_mul(width as u64).ok_or_else(invalid)?)
+            .ok_or_else(invalid)?;
         let ObjectKind::ArrayBuffer(buffer) = &mut self.get_object_mut(view.buffer)?.kind else {
             return Err(invalid());
         };
-        let target = buffer
-            .data
-            .as_mut()
-            .and_then(|v| v.get_mut(start..start + width))
+        buffer
+            .write_scalar(start, &bytes[..width])
             .ok_or_else(invalid)?;
-        target.copy_from_slice(&bytes[..width]);
         Ok(())
     }
     pub(super) fn typed_numeric(

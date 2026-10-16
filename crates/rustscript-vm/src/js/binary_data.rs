@@ -9,6 +9,8 @@ pub(super) use binary_numeric::ViewElement;
 
 #[derive(Clone, Debug)]
 pub(super) struct Buffer {
+    // Backing ownership stays in this module. Existing VM tests also inspect
+    // this field; production scalar/copy callers use the accessors below.
     pub data: Option<Vec<u8>>,
     pub max: Option<u64>,
     // Private construction state; never returned until initialized.
@@ -16,10 +18,72 @@ pub(super) struct Buffer {
 }
 impl Buffer {
     pub fn length(&self) -> u64 {
-        self.data.as_ref().map_or(0, |data| data.len() as u64)
+        self.attached_length().unwrap_or(0)
+    }
+    pub(super) fn attached_length(&self) -> Option<u64> {
+        self.data.as_ref().map(|data| data.len() as u64)
+    }
+    pub(super) fn is_detached(&self) -> bool {
+        self.data.is_none()
     }
     pub fn heap_bytes(&self) -> usize {
         std::mem::size_of::<Self>() + self.data.as_ref().map_or(0, Vec::capacity)
+    }
+
+    // These synchronous accessors never lend storage to the caller. Guest
+    // coercion, view validation, work admission and yields belong outside them.
+    // Keep scalar access distinct from raw byte-copy operations. Shared backing
+    // integration must additionally distinguish DataView from typed-array element
+    // access for no-tear policy; these methods do not imply Atomics ordering.
+    fn byte_range(offset: u64, length: usize) -> Option<std::ops::Range<usize>> {
+        let start = usize::try_from(offset).ok()?;
+        Some(start..start.checked_add(length)?)
+    }
+    pub(super) fn read_scalar(&self, offset: u64, width: usize) -> Option<[u8; 8]> {
+        if !matches!(width, 1 | 2 | 4 | 8) {
+            return None;
+        }
+        let range = Self::byte_range(offset, width)?;
+        let source = self.data.as_ref()?.get(range)?;
+        let mut bytes = [0; 8];
+        bytes[..width].copy_from_slice(source);
+        Some(bytes)
+    }
+    pub(super) fn write_scalar(&mut self, offset: u64, bytes: &[u8]) -> Option<()> {
+        if !matches!(bytes.len(), 1 | 2 | 4 | 8) {
+            return None;
+        }
+        let range = Self::byte_range(offset, bytes.len())?;
+        self.data.as_mut()?.get_mut(range)?.copy_from_slice(bytes);
+        Some(())
+    }
+    pub(super) fn read_byte(&self, offset: u64) -> Option<u8> {
+        self.data
+            .as_ref()?
+            .get(usize::try_from(offset).ok()?)
+            .copied()
+    }
+    pub(super) fn write_byte(&mut self, offset: u64, byte: u8) -> Option<()> {
+        *self.data.as_mut()?.get_mut(usize::try_from(offset).ok()?)? = byte;
+        Some(())
+    }
+    /// Copies one admitted native chunk into caller-owned storage. Uninitialized
+    /// capacity is never addressable; even an empty copy requires attached data.
+    pub(super) fn read_bytes(&self, offset: u64, output: &mut [u8]) -> Option<()> {
+        if output.len() > 4096 {
+            return None;
+        }
+        let range = Self::byte_range(offset, output.len())?;
+        output.copy_from_slice(self.data.as_ref()?.get(range)?);
+        Some(())
+    }
+    pub(super) fn write_bytes(&mut self, offset: u64, input: &[u8]) -> Option<()> {
+        if input.len() > 4096 {
+            return None;
+        }
+        let range = Self::byte_range(offset, input.len())?;
+        self.data.as_mut()?.get_mut(range)?.copy_from_slice(input);
+        Some(())
     }
 }
 #[derive(Clone, Copy, Debug)]
@@ -188,11 +252,9 @@ impl JsRuntime {
         }
     }
     pub(super) fn attached_length(&self, id: u64) -> Result<u64, Fault> {
-        let buffer = self.buffer(id)?;
-        if buffer.data.is_none() {
-            return Err(JsException::type_error("ArrayBuffer is detached").into());
-        }
-        Ok(buffer.length())
+        self.buffer(id)?
+            .attached_length()
+            .ok_or_else(|| JsException::type_error("ArrayBuffer is detached").into())
     }
     fn view_length(&self, view: View) -> Result<u64, Fault> {
         let length = self.attached_length(view.buffer)?;
@@ -349,19 +411,17 @@ impl JsRuntime {
         }
         let size = (count - cursor).min(4096) as usize;
         self.charge(size as u64 + 1)?;
-        let cursor_usize = usize::try_from(cursor).map_err(|_| resource())?;
-        let start = usize::try_from(start.checked_add(cursor).ok_or_else(resource)?)
-            .map_err(|_| resource())?;
+        // Preserve the backend-addressability error before storage validation.
+        usize::try_from(cursor).map_err(|_| resource())?;
+        let start = start.checked_add(cursor).ok_or_else(resource)?;
+        usize::try_from(start).map_err(|_| resource())?;
         let mut scratch = [0u8; 4096];
-        let from = self.buffer(source)?.data.as_ref().ok_or_else(invalid)?;
-        scratch[..size].copy_from_slice(
-            from.get(start..start.checked_add(size).ok_or_else(invalid)?)
-                .ok_or_else(invalid)?,
-        );
-        let to = self.buffer_mut(target)?.data.as_mut().ok_or_else(invalid)?;
-        to.get_mut(cursor_usize..cursor_usize.checked_add(size).ok_or_else(invalid)?)
-            .ok_or_else(invalid)?
-            .copy_from_slice(&scratch[..size]);
+        self.buffer(source)?
+            .read_bytes(start, &mut scratch[..size])
+            .ok_or_else(invalid)?;
+        self.buffer_mut(target)?
+            .write_bytes(cursor, &scratch[..size])
+            .ok_or_else(invalid)?;
         Ok(cursor + size as u64)
     }
 
@@ -412,13 +472,13 @@ impl JsRuntime {
             let buffer = self.buffer(object_id(&this)?)?;
             return Ok(InvocationResult::Value(match property {
                 "byteLength" => JsValue::Number(buffer.length() as f64),
-                "maxByteLength" => JsValue::Number(if buffer.data.is_none() {
+                "maxByteLength" => JsValue::Number(if buffer.is_detached() {
                     0
                 } else {
                     buffer.max.unwrap_or(buffer.length())
                 } as f64),
                 "resizable" => JsValue::Boolean(buffer.max.is_some()),
-                "detached" => JsValue::Boolean(buffer.data.is_none()),
+                "detached" => JsValue::Boolean(buffer.is_detached()),
                 _ => return Err(invalid().into()),
             }));
         }
@@ -672,23 +732,21 @@ impl JsRuntime {
                 if at > len || size as u64 > len - at {
                     return Err(range("DataView index exceeds view length"));
                 }
-                let position = usize::try_from(view.offset + at).map_err(|_| resource())?;
+                let position = view.offset.checked_add(at).ok_or_else(resource)?;
+                usize::try_from(position).map_err(|_| resource())?;
                 self.charge(size as u64)?;
                 if operation == "get" {
                     let bytes = self
                         .buffer(view.buffer)?
-                        .data
-                        .as_ref()
+                        .read_scalar(position, size)
                         .ok_or_else(invalid)?;
-                    element.read_value(&bytes[position..position + size], little)
+                    element.read_value(&bytes[..size], little)
                 } else {
                     let value = arg(5);
                     let (bytes, _) = element.write_value(&value, little).ok_or_else(invalid)?;
                     self.buffer_mut(view.buffer)?
-                        .data
-                        .as_mut()
-                        .ok_or_else(invalid)?[position..position + size]
-                        .copy_from_slice(&bytes[..size]);
+                        .write_scalar(position, &bytes[..size])
+                        .ok_or_else(invalid)?;
                     JsValue::Undefined
                 }
             }

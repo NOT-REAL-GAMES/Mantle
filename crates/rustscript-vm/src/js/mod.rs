@@ -8,6 +8,9 @@ mod clock;
 mod date;
 mod regexp;
 mod runtime;
+/// Low-level shared-storage foundation; no JavaScript intrinsics are exposed.
+#[cfg(target_has_atomic = "64")]
+pub mod shared_memory;
 mod value;
 
 pub use bigint::JsBigInt;

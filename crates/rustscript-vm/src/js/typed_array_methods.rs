@@ -521,17 +521,15 @@ impl JsRuntime {
         if cursor > count_bytes {
             return Err(invalid().into());
         }
-        let to = to * width;
-        let from = from * width;
-        let limit = len as usize * width;
-        let backwards = from < to && to < from + count_bytes;
+        let to = to.checked_mul(width).ok_or_else(storage)?;
+        let from = from.checked_mul(width).ok_or_else(storage)?;
+        let limit = (len as usize).checked_mul(width).ok_or_else(storage)?;
+        let source_end = from.checked_add(count_bytes).ok_or_else(storage)?;
+        to.checked_add(count_bytes).ok_or_else(storage)?;
+        let backwards = from < to && to < source_end;
         let end = cursor.saturating_add(4096).min(count_bytes);
         self.charge((end - cursor) as u64 * 2)?;
-        let data = self
-            .buffer_mut(view.buffer)?
-            .data
-            .as_mut()
-            .ok_or_else(invalid)?;
+        let buffer = self.buffer_mut(view.buffer)?;
         for step in cursor..end {
             let i = if backwards {
                 count_bytes - step - 1
@@ -541,12 +539,16 @@ impl JsRuntime {
             if from + i >= limit || to + i >= limit {
                 return Ok(count_bytes);
             }
-            let b = *data
-                .get(view.offset as usize + from + i)
+            let source = view
+                .offset
+                .checked_add((from + i) as u64)
                 .ok_or_else(invalid)?;
-            *data
-                .get_mut(view.offset as usize + to + i)
-                .ok_or_else(invalid)? = b;
+            let target = view
+                .offset
+                .checked_add((to + i) as u64)
+                .ok_or_else(invalid)?;
+            let b = buffer.read_byte(source).ok_or_else(invalid)?;
+            buffer.write_byte(target, b).ok_or_else(invalid)?;
         }
         Ok(end)
     }
@@ -569,19 +571,18 @@ impl JsRuntime {
         }
         let end = cursor.saturating_add(4096).min(bytes);
         self.charge((end - cursor) as u64 * 2)?;
+        let source_start = s
+            .offset
+            .checked_add(start.checked_mul(s.element.width()).ok_or_else(storage)? as u64)
+            .ok_or_else(invalid)?;
         for i in cursor..end {
-            let b = *self
+            let b = self
                 .buffer(s.buffer)?
-                .data
-                .as_ref()
-                .and_then(|v| v.get(s.offset as usize + start * s.element.width() + i))
+                .read_byte(source_start.checked_add(i as u64).ok_or_else(invalid)?)
                 .ok_or_else(invalid)?;
-            *self
-                .buffer_mut(t.buffer)?
-                .data
-                .as_mut()
-                .and_then(|v| v.get_mut(t.offset as usize + i))
-                .ok_or_else(invalid)? = b;
+            self.buffer_mut(t.buffer)?
+                .write_byte(t.offset.checked_add(i as u64).ok_or_else(invalid)?, b)
+                .ok_or_else(invalid)?;
         }
         Ok(end)
     }
@@ -618,13 +619,12 @@ impl JsRuntime {
         self.charge((end - cursor) as u64)?;
         // A small stack buffer avoids cloning the whole backing between yields.
         let mut chunk = [0u8; 4096];
-        let source = self
-            .buffer(view.buffer)?
-            .data
-            .as_ref()
-            .and_then(|v| v.get(view.offset as usize + cursor..view.offset as usize + end))
+        self.buffer(view.buffer)?
+            .read_bytes(
+                view.offset.checked_add(cursor as u64).ok_or_else(invalid)?,
+                &mut chunk[..end - cursor],
+            )
             .ok_or_else(invalid)?;
-        chunk[..source.len()].copy_from_slice(source);
         self.method_scratch_mut(state)?
             .bytes
             .extend_from_slice(&chunk[..end - cursor]);
@@ -650,29 +650,39 @@ impl JsRuntime {
         self.charge(((end - cursor) * (source_width + t.element.width())) as u64)?;
         for i in cursor..end {
             if same {
+                let source_offset = i.checked_mul(source_width).ok_or_else(storage)?;
+                let target_offset = offset
+                    .checked_add(i)
+                    .and_then(|at| at.checked_mul(source_width))
+                    .ok_or_else(storage)?;
                 for b in 0..source_width {
                     let byte = if matches!(scratch, JsValue::Undefined) {
-                        *self
-                            .buffer(s.buffer)?
-                            .data
-                            .as_ref()
-                            .and_then(|v| v.get(s.offset as usize + i * source_width + b))
+                        self.buffer(s.buffer)?
+                            .read_byte(
+                                s.offset
+                                    .checked_add(
+                                        source_offset.checked_add(b).ok_or_else(storage)? as u64
+                                    )
+                                    .ok_or_else(invalid)?,
+                            )
                             .ok_or_else(invalid)?
                     } else {
                         *self
                             .method_scratch(scratch)?
                             .bytes
-                            .get(i * source_width + b)
+                            .get(source_offset.checked_add(b).ok_or_else(storage)?)
                             .ok_or_else(invalid)?
                     };
-                    *self
-                        .buffer_mut(t.buffer)?
-                        .data
-                        .as_mut()
-                        .and_then(|v| {
-                            v.get_mut(t.offset as usize + (offset + i) * source_width + b)
-                        })
-                        .ok_or_else(invalid)? = byte;
+                    self.buffer_mut(t.buffer)?
+                        .write_byte(
+                            t.offset
+                                .checked_add(
+                                    target_offset.checked_add(b).ok_or_else(storage)? as u64
+                                )
+                                .ok_or_else(invalid)?,
+                            byte,
+                        )
+                        .ok_or_else(invalid)?;
                 }
             } else {
                 let value = if matches!(scratch, JsValue::Undefined) {

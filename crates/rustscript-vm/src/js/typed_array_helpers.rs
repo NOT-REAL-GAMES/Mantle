@@ -466,21 +466,16 @@ impl JsRuntime {
                 if source.element == target.element {
                     let size = source.element.width();
                     let mut scratch = [0u8; 4096];
-                    let at = (source.offset + start * size as u64) as usize;
+                    let offset = start.checked_mul(size as u64).ok_or_else(invalid)?;
+                    let at = source.offset.checked_add(offset).ok_or_else(invalid)?;
                     let bytes = count as usize * size;
-                    scratch[..bytes].copy_from_slice(
-                        &self
-                            .buffer(source.buffer)?
-                            .data
-                            .as_ref()
-                            .ok_or_else(invalid)?[at..at + bytes],
-                    );
-                    let at = (target.offset + start * size as u64) as usize;
+                    self.buffer(source.buffer)?
+                        .read_bytes(at, &mut scratch[..bytes])
+                        .ok_or_else(invalid)?;
+                    let at = target.offset.checked_add(offset).ok_or_else(invalid)?;
                     self.buffer_mut(target.buffer)?
-                        .data
-                        .as_mut()
-                        .ok_or_else(invalid)?[at..at + bytes]
-                        .copy_from_slice(&scratch[..bytes]);
+                        .write_bytes(at, &scratch[..bytes])
+                        .ok_or_else(invalid)?;
                 } else {
                     for i in start..start + count {
                         let number = self.typed_read_value(source, i)?;

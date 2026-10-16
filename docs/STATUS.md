@@ -3,6 +3,75 @@
 Date: 2026-10-16. Current continuation: shared macOS/iPhone arm64 prototype. The earlier Windows
 baseline is retained below; it does not establish Servo or Apple runtime support.
 
+## Atomics: fixed shared-storage foundation
+
+The first implementation checkpoint adds a trusted Rust shared-memory kernel
+and routes existing nonshared binary accesses through bounded copied-scalar,
+chunk and ordered-byte APIs. The kernel uses uniform `AtomicU64` cells, explicit
+byte order, SeqCst operations, no unsafe code and bounded masked-CAS retries.
+Allocation admission precedes fallible payload reservation; initialization is
+limited to 4 KiB per step, and canceled builders/final owners refund storage
+after freeing it. Naturally aligned scalar accesses cannot tear. See
+[SHARED_MEMORY.md](SHARED_MEMORY.md) for the implemented boundary and remaining
+integration, including separate Arc/wrapper admission.
+
+**JavaScript SharedArrayBuffer, Atomics, growable shared buffers, waiters and
+Test262 agents remain absent.** The unchanged source-defined Atomics selection
+contains **594 sources / 1,184 variants: 830 fail / 354 unsupported**, with zero
+category or diagnostic changes. This checkpoint establishes storage machinery,
+not JavaScript compatibility gains. The next work is VM/shared-buffer integration
+and aggregate admission, followed by nonblocking Atomics, waiting and real agents.
+
+All **1,763 Rust tests / 3,512 Node tests** pass, with two existing Rust ignores.
+Fourteen new tests cover storage boundaries, raw NaN payloads, real concurrent
+RMW totals/returned values, neighboring subwords, publication, aligned no-tear
+access and admission/cancellation cleanup. Formatting, workspace/all-target
+Clippy, WASM build/Clippy and the standalone native probe pass. The initial
+517-test VM run passed with a deprecated test API warning; the revised candidate
+uses the pinned Rust 1.99 API without suppression. Independent source reviews
+found no concrete defects. The standalone probe remains separate from page-WASM.
+
+The complete binary CLI selection runs **5,778 variants from 2,912 sources**:
+**5,478 pass / 238 fail / 56 unsupported / 2 resource / 4 parent-wall timeouts**.
+Those four formerly passing cases make its regression comparison fail; the raw
+run and failed exit are preserved. Three repeats of both variants of all four
+sources pass **24/24** with identical binary, sources and six-second parent wall
+deadline. Their original timeout cause is not established.
+
+The subsequent native macOS Release run completes **80,410/80,410** variants:
+**71,257 pass / 3,523 fail / 5,427 unsupported / 134 harness / 69 resource**.
+Every ordered ID/source/variant, category and semantic diagnostic matches
+committed `cbefb6d`; all **71,257 prior passes remain**, with no native timeout,
+internal, verification or protocol outcome. All 69 resource cases are retained.
+The unchanged production profile is **10M units / 2 s active / 16 MiB heap**;
+native cases retain their six-second active-work deadline. Native completion
+does not retroactively relabel the separate CLI wall-timeout evidence. Active
+work is **234.665 s**, versus 249.082 previously, with identical **6,200,127-byte**
+peak VM heap; this uncontrolled observation establishes no speedup.
+
+All five serial Apple builds pass: CLI macOS and Xcode macOS/iOS Debug/Release.
+Both macOS fixture modes pass **199 assertions plus dispatch**; Release HTML5test
+passes **15/15**, score **23/588**, maximum job **375,324 us**; native Test262 UI
+checks pass **10/10**. These four native modes are offscreen. The prior Debug
+HTML5test active-time failure remains unresolved and was not rerun here. Physical
+iPhone testing remains pending: the device is unavailable, and no discovery,
+installation, launch or simulator action occurred. Logical Release bundles,
+including the corpus, measure **19.7374 MiB CLI / 22.6559 MiB macOS / 22.4768 MiB
+iOS**, below 64 MiB. Startup/idle calibration was not repeated for this storage
+checkpoint; prior measurements remain separately recorded below.
+
+Evidence is under `artifacts/test262-es2025/atomics/`: `baseline-cbefb6d` binds
+the complete source selections to the committed baseline; `foundation-01`
+preserves the initial source/VM run; `foundation-02` contains portable results,
+CLI runs, timeout investigation, native comparisons, source/orchestration hashes,
+independent reviews and the final reproducible patch. Its verified source tree
+is `76c3371aa4578a520f4a59942e23f54650635e4c`; the final patch adds this status
+record. Existing Xcode-generated edits retain their hashes and stay excluded.
+The agent admission audit identifies four children plus parent as a demonstrated
+capacity requirement, with indefinite waits and broadcast acknowledgements still
+requiring real scheduling. It is not a proven whole-program concurrency bound.
+Browser-runtime, physical-device and worldwide-distribution gates remain open.
+
 ## Weak collections and Symbol reachability
 
 WeakMap/WeakSet now use identity-only indexed storage and genuine ephemeron
