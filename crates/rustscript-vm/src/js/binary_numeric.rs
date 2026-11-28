@@ -162,6 +162,15 @@ fn round_right_even(value: u64, shift: u32) -> u64 {
     result + u64::from(remainder > midpoint || (remainder == midpoint && result & 1 != 0))
 }
 
+/// Math.f16round: the binary64 value of the nearest binary16, ties to even.
+pub(in crate::js) fn round_to_half(value: f64) -> f64 {
+    if value.is_nan() {
+        f64::NAN
+    } else {
+        half_to_f64(f64_to_half(value))
+    }
+}
+
 fn f64_to_half(value: f64) -> u16 {
     let bits = value.to_bits();
     let sign = ((bits >> 48) & 0x8000) as u16;

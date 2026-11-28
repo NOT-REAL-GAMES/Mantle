@@ -92,6 +92,8 @@ mod math_coercion;
 mod name_references;
 #[path = "number_builtins.rs"]
 mod number_builtins;
+#[path = "number_format.rs"]
+mod number_format;
 #[path = "object_builtins.rs"]
 mod object_builtins;
 #[path = "object_spread.rs"]
@@ -4010,7 +4012,7 @@ impl JsRuntime {
             O::Multiply => JsValue::Number(a * b),
             O::Divide => JsValue::Number(a / b),
             O::Remainder => JsValue::Number(a % b),
-            O::Exponent => JsValue::Number(a.powf(b)),
+            O::Exponent => JsValue::Number(number_format::exponentiate(a, b)),
             O::Less => JsValue::Boolean(a < b),
             O::LessEqual => JsValue::Boolean(a <= b),
             O::Greater => JsValue::Boolean(a > b),
@@ -4799,7 +4801,14 @@ impl JsRuntime {
             ),
             (
                 self.number_prototype,
-                &["toString", "valueOf", "toFixed", "toLocaleString"][..],
+                &[
+                    "toString",
+                    "valueOf",
+                    "toFixed",
+                    "toExponential",
+                    "toPrecision",
+                    "toLocaleString",
+                ][..],
                 "Number.prototype",
             ),
             (
@@ -4905,7 +4914,9 @@ impl JsRuntime {
         let math_id = as_id(math.clone());
         for name in [
             "abs", "floor", "ceil", "round", "trunc", "sqrt", "pow", "min", "max", "random", "sin",
-            "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log10", "sign",
+            "cos", "tan", "asin", "acos", "atan", "atan2", "exp", "log", "log10", "sign", "acosh",
+            "asinh", "atanh", "cbrt", "clz32", "cosh", "expm1", "f16round", "fround", "hypot",
+            "imul", "log1p", "log2", "sinh", "tanh",
         ] {
             self.method(math_id, name, &format!("Math.{name}"))?;
         }
@@ -5813,12 +5824,15 @@ impl JsRuntime {
                 } else {
                     self.number_value(&arg(0))? as i32
                 };
-                if radix == 10 {
+                if !(2..=36).contains(&radix) {
+                    return Err(JsException::new("RangeError", "radix must be 2 to 36").into());
+                }
+                if radix == 10 || !value.is_finite() {
                     JsValue::string(number_string(value))
-                } else if (2..=36).contains(&radix)
-                    && value.is_finite()
-                    && value.abs() <= 9_007_199_254_740_991.0
-                {
+                } else if value.abs() > 9_007_199_254_740_991.0 || value.fract() != 0.0 {
+                    self.charge(1100)?;
+                    JsValue::string(number_format::to_radix_string(value, radix as u32))
+                } else if value.is_finite() {
                     let negative = value < 0.0;
                     let mut integer = value.abs() as u64;
                     let mut digits = Vec::new();
@@ -5876,7 +5890,48 @@ impl JsRuntime {
                 if !(0..=100).contains(&digits) {
                     return Err(JsException::new("RangeError", "invalid fraction digits").into());
                 }
-                JsValue::string(format!("{:.*}", digits as usize, value))
+                if !value.is_finite() || value.abs() >= 1e21 {
+                    JsValue::string(number_string(value))
+                } else {
+                    self.charge(1100)?;
+                    JsValue::string(number_format::to_fixed(value, digits as usize))
+                }
+            }
+            "Number.prototype.toExponential" => {
+                let value = self
+                    .branded_primitive(&this, "number")?
+                    .as_number()
+                    .expect("Number brand");
+                let digits = number_builtins::to_integer_or_infinity(self.number_value(&arg(0))?);
+                if !value.is_finite() {
+                    JsValue::string(number_string(value))
+                } else if !(0.0..=100.0).contains(&digits) {
+                    return Err(JsException::new("RangeError", "invalid fraction digits").into());
+                } else {
+                    self.charge(1100)?;
+                    let digits = (!matches!(arg(0), JsValue::Undefined)).then_some(digits as usize);
+                    JsValue::string(number_format::to_exponential(value, digits))
+                }
+            }
+            "Number.prototype.toPrecision" => {
+                let value = self
+                    .branded_primitive(&this, "number")?
+                    .as_number()
+                    .expect("Number brand");
+                if matches!(arg(0), JsValue::Undefined) {
+                    JsValue::string(number_string(value))
+                } else {
+                    let precision =
+                        number_builtins::to_integer_or_infinity(self.number_value(&arg(0))?);
+                    if !value.is_finite() {
+                        JsValue::string(number_string(value))
+                    } else if !(1.0..=100.0).contains(&precision) {
+                        return Err(JsException::new("RangeError", "invalid precision").into());
+                    } else {
+                        self.charge(1100)?;
+                        JsValue::string(number_format::to_precision(value, precision as usize))
+                    }
+                }
             }
             "Boolean.prototype.toString" => {
                 JsValue::string(if self.branded_primitive(&this, "boolean")?.is_truthy() {
@@ -6108,12 +6163,12 @@ impl JsRuntime {
         Ok(values)
     }
     fn math(&mut self, name: &str, args: &[JsValue]) -> ResultValue {
-        let a = if matches!(name, "Math.random" | "Math.min" | "Math.max") {
+        let a = if matches!(name, "Math.random" | "Math.min" | "Math.max" | "Math.hypot") {
             f64::NAN
         } else {
             self.number_value(args.first().unwrap_or(&JsValue::Undefined))?
         };
-        let b = if matches!(name, "Math.pow" | "Math.atan2") {
+        let b = if matches!(name, "Math.pow" | "Math.atan2" | "Math.imul") {
             self.number_value(args.get(1).unwrap_or(&JsValue::Undefined))?
         } else {
             f64::NAN
@@ -6122,16 +6177,37 @@ impl JsRuntime {
             "Math.abs" => a.abs(),
             "Math.floor" => a.floor(),
             "Math.ceil" => a.ceil(),
-            "Math.round" => {
-                if (-0.5..0.0).contains(&a) {
-                    -0.0
-                } else {
-                    (a + 0.5).floor()
+            "Math.round" => number_format::round_half_up(a),
+            "Math.acosh" => a.acosh(),
+            "Math.asinh" => {
+                // Keep the sign of zero, which the libm identity loses.
+                if a == 0.0 { a } else { a.asinh() }
+            }
+            "Math.atanh" => a.atanh(),
+            "Math.cbrt" => a.cbrt(),
+            "Math.clz32" => f64::from((to_i32(a) as u32).leading_zeros()),
+            "Math.cosh" => a.cosh(),
+            "Math.expm1" => a.exp_m1(),
+            "Math.f16round" => binary_data::round_to_half(a),
+            "Math.fround" => f64::from(a as f32),
+            "Math.imul" => f64::from(to_i32(a).wrapping_mul(to_i32(b))),
+            "Math.log1p" => a.ln_1p(),
+            "Math.log2" => a.log2(),
+            "Math.sinh" => a.sinh(),
+            "Math.tanh" => a.tanh(),
+            "Math.hypot" => {
+                let mut numbers = Vec::new();
+                numbers.try_reserve_exact(args.len()).map_err(|_| {
+                    JsError::Resource("Math.hypot storage allocation failed".into())
+                })?;
+                for value in args {
+                    numbers.push(self.number_value(value)?);
                 }
+                number_format::hypot(&numbers)
             }
             "Math.trunc" => a.trunc(),
             "Math.sqrt" => a.sqrt(),
-            "Math.pow" => a.powf(b),
+            "Math.pow" => number_format::exponentiate(a, b),
             "Math.sin" => a.sin(),
             "Math.cos" => a.cos(),
             "Math.tan" => a.tan(),
@@ -6167,10 +6243,15 @@ impl JsRuntime {
                         result = f64::NAN;
                         break;
                     }
-                    result = if name == "Math.min" {
-                        result.min(n)
+                    // -0 is smaller than +0 here, unlike IEEE 754 comparison.
+                    let zeros = n == 0.0 && result == 0.0;
+                    let replace = if name == "Math.min" {
+                        n < result || (zeros && n.is_sign_negative())
                     } else {
-                        result.max(n)
+                        n > result || (zeros && n.is_sign_positive())
+                    };
+                    if replace {
+                        result = n;
                     }
                 }
                 result
