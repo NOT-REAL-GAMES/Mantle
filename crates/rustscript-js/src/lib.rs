@@ -701,6 +701,50 @@ fn parse_checked<'a>(
         error.kind = DiagnosticKind::Syntax;
         return Err(error);
     }
+    // A regular expression literal whose pattern or flags do not parse is an
+    // early error (ECMA-262 13.2.7.2), so the VM's pattern grammar is applied
+    // here. Capability and resource rejections are not grammar errors; they
+    // stay with lowering, which validates every literal again.
+    struct RegExpEarlyErrors {
+        error: Option<(Span, String)>,
+    }
+    impl<'a> Visit<'a> for RegExpEarlyErrors {
+        fn visit_reg_exp_literal(&mut self, literal: &oxc_ast::ast::RegExpLiteral<'a>) {
+            if self.error.is_some() {
+                return;
+            }
+            let source = literal
+                .regex
+                .pattern
+                .text
+                .as_str()
+                .encode_utf16()
+                .collect::<Vec<_>>();
+            let flags = literal
+                .regex
+                .flags
+                .to_string()
+                .encode_utf16()
+                .collect::<Vec<_>>();
+            if let Err(error) = rustscript_vm::js::validate_regex_literal(&source, &flags)
+                && !error.resource
+                && !error.unsupported
+            {
+                self.error = Some((literal.span, error.message));
+            }
+        }
+    }
+    let mut regexps = RegExpEarlyErrors { error: None };
+    regexps.visit_program(&parsed.program);
+    if let Some((span, message)) = regexps.error {
+        let mut error = diagnostic(
+            source_url,
+            span,
+            format!("Invalid regular expression: {message}"),
+        );
+        error.kind = DiagnosticKind::Syntax;
+        return Err(error);
+    }
     if synthetic_strict {
         parsed.program.directives.pop();
     }

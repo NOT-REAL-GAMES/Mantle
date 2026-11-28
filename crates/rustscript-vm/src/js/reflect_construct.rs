@@ -459,6 +459,7 @@ impl JsRuntime {
                 self.charge_category((source.len() + flags.len()) as u64, ChargeKind::Regex)?;
                 self.charge_bytes((source.len() + flags.len()) * 2 + source.len() * 16 + 4096)?;
                 let regex = Regex::new(source.to_vec(), &flags)?;
+                self.charge_bytes(regex.heap_bytes() - (source.len() * 16 + 4096))?;
                 self.get_object_mut(id)?.kind = ObjectKind::RegExp(regex);
                 // Fresh, unpublished RegExpAlloc owns nonconfigurable writable
                 // lastIndex; no guest can have replaced it during conversion.

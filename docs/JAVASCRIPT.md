@@ -122,7 +122,7 @@ The web-compatibility built-ins now include UTF-16 `escape`/`unescape`,
 `RegExp.prototype.compile`. String/regexp argument coercion can yield through
 normal VM frames. `Date.prototype` is now an ordinary object, matching the modern
 edition; Date methods requiring a Date value reject it. This intentionally differs
-from the archived ES5 prototype behavior. Unsupported regexp modes and remaining
+from the archived ES5 prototype behavior. Remaining regexp
 matching/constructor protocols are separate parity gaps.
 
 All thirteen Annex B String HTML wrappers (`anchor`, `big`, `blink`, `bold`,
@@ -162,12 +162,42 @@ apply. Presentation scans and buffer growth are charged, including overlapping
 UTF-16 output buffers; source escaping and native concatenation remain atomic
 operations and do not establish universal four-millisecond preemption.
 
-The matcher still admits only its existing `g`, `i`, `m`, `s` and `y` modes;
-`d`, `u` and `v` remain explicit unsupported capabilities. Their public flag
-accessors therefore return false on currently admitted instances. Installing
-accessors does not implement match indices, Unicode dialects, full constructor
-IsRegExp/newTarget behavior, Symbol matching protocols, or remaining `exec`/`test`
-coercion and `lastIndex` semantics. The RegExp property suite has predeclared
+The matcher admits all eight flags, `d`, `g`, `i`, `m`, `s`, `u`, `v` and `y`,
+and the flag accessors report the real matcher state. Without `u` or `v` a
+pattern follows the Annex B grammar (legacy octal, identity and control escapes,
+quantifiable lookaheads, literal braces); with either flag it follows the strict
+grammar and matches by code point. A `lastIndex` inside a surrogate pair matches
+the whole character and reports the requested index. The matcher implements
+lookahead and lookbehind, numbered and named backreferences, named groups with
+the ES2025 rule that a name may repeat only across alternatives, modifiers
+`(?ims-ims:...)`, Unicode property escapes for General_Category, Script,
+Script_Extensions and the ECMA-262 binary properties, and `v`-mode class set
+notation: nested classes, intersection `&&`, subtraction `--`, `\q{...}` string
+literals and the seven properties of strings. Case-insensitive matching uses
+simple case folding under `u` and `v` and one-unit uppercase mapping otherwise;
+character sets are closed over case orbits when the pattern is compiled. `exec`
+results always carry `groups`, and under `d` an `indices` array with its own
+`groups`. Replacement templates and callbacks receive named groups (`$<name>`
+and a trailing groups object). Symbol matching protocols, species construction,
+full constructor IsRegExp/newTarget behavior and the remaining observable
+`exec`/`test` `lastIndex` Get and Set steps are still parity gaps.
+
+A pattern compiles once into a backtracking program. Parsing keeps the earlier
+admission bounds (4,096 source units, 32 capture groups, 128 terms, nesting depth
+32) and adds a bound of 65,536 program instructions. Matching uses an explicit
+choice stack limited to 4,096 live states and an undo trail limited to 65,536
+entries; a quantified single-character atom occupies one state however many
+times it repeats. Every instruction and consumed character charges matcher fuel,
+capped at ten million units per execution, and exceeding any bound is a resource
+failure rather than a wrong answer. Invalid regular expression literals are
+early errors: the semantic compile phase validates each literal, so a script
+containing one never runs, while resource-bound and unsupported-pattern
+rejections remain lowering diagnostics.
+
+Unicode data comes from `crates/rustscript-vm/src/js/unicode_tables.rs`, which
+`tools/unicode/generate.py` builds from the official Unicode 16.0.0 data files.
+The VM crate keeps zero dependencies; see `tools/unicode/README.md`.
+The RegExp property suite has predeclared
 edition-16 assertions for `unicodeSets` and eight-property flags observation,
 which Node 18 lacks. It preserves the guest programs and records the reference
 outcome; `MANTLE_JS_REFERENCE_NODE` selects an alternative reference executable
@@ -221,8 +251,10 @@ converts each element through the same resumable frames. String additions
 `at`, `isWellFormed`, `toWellFormed`, `toLocaleLowerCase`, `toLocaleUpperCase`
 and `localeCompare` convert the receiver and arguments in VM frames; case
 conversion uses the full Unicode mappings including Final_Sigma, and without
-locale data `localeCompare` orders by code point. `String.prototype.normalize`
-is absent. `RegExp.escape` accepts only strings. Failures created inside shared builtin helpers
+locale data `localeCompare` orders the canonical decompositions (NFD) by code
+point, so canonically equivalent strings compare equal. `String.prototype.normalize`
+implements NFC, NFD, NFKC and NFKD from the generated Unicode 16 tables and
+throws a RangeError for any other form. `RegExp.escape` accepts only strings. Failures created inside shared builtin helpers
 identify the nearest authored callsite; guest-thrown exceptions retain their
 guest source location through yields and `finally` cleanup. Internal provenance
 is recorded privately rather than inferred from script URLs.

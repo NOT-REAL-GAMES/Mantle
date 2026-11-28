@@ -7,7 +7,12 @@ mod bytecode;
 mod clock;
 mod date;
 mod regexp;
+mod regexp_parse;
+mod regexp_sets;
 mod runtime;
+mod unicode_normalize;
+#[rustfmt::skip]
+mod unicode_tables;
 /// Low-level shared-storage foundation; no JavaScript intrinsics are exposed.
 #[cfg(target_has_atomic = "64")]
 pub mod shared_memory;
@@ -25,7 +30,7 @@ mod tests;
 /// Apply the same bounded grammar to literals during compilation and bytecode
 /// verification; regexp literals never consult the mutable global constructor.
 pub fn validate_regex_literal(source: &[u16], flags: &[u16]) -> Result<(), JsException> {
-    if source.len() > 4096 || flags.len() > 6 {
+    if source.len() > 4096 || flags.len() > 8 {
         return Err(JsException::resource(
             "regular expression source/flag limit exceeded",
         ));

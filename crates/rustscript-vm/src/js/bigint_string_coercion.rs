@@ -13,6 +13,7 @@ enum Mode {
     Range,
     Search,
     Compare,
+    Normalize,
     Input,
     Exec,
     Test,
@@ -26,6 +27,7 @@ impl Mode {
             Self::Range => "[[StringNormalize.range]]",
             Self::Search => "[[StringNormalize.search]]",
             Self::Compare => "[[StringNormalize.compare]]",
+            Self::Normalize => "[[StringNormalize.normalize]]",
             Self::Input => "[[StringNormalize.input]]",
             Self::Exec => "[[StringNormalize.exec]]",
             Self::Test => "[[StringNormalize.test]]",
@@ -49,6 +51,7 @@ fn mode(name: &str) -> Option<Mode> {
         | "String.prototype.startsWith"
         | "String.prototype.endsWith" => Mode::Search,
         "String.prototype.localeCompare" => Mode::Compare,
+        "String.prototype.normalize" => Mode::Normalize,
         "String.prototype.toLowerCase"
         | "String.prototype.toUpperCase"
         | "String.prototype.toLocaleLowerCase"
@@ -110,6 +113,10 @@ impl JsRuntime {
             }
             Some(Mode::Compare) => {
                 !matches!(this, JsValue::String(_)) || !matches!(a, JsValue::String(_))
+            }
+            Some(Mode::Normalize) => {
+                !matches!(this, JsValue::String(_))
+                    || !matches!(a, JsValue::String(_) | JsValue::Undefined)
             }
             Some(Mode::Search) => {
                 !matches!(this, JsValue::String(_))
@@ -359,7 +366,7 @@ impl JsRuntime {
                 if arg(3).is_truthy() {
                     JsValue::Boolean(matched.is_some())
                 } else {
-                    self.match_array(matched, text)?
+                    self.match_array(matched, text, target)?
                 }
             }
             2 => {
@@ -497,6 +504,19 @@ impl JsRuntime {
                     c.number(1);
                 } else if mode == Mode::Compare {
                     c.text(1);
+                } else if mode == Mode::Normalize {
+                    // An undefined form selects NFC and is never converted.
+                    c.0.push(I::Binary {
+                        dst: 7,
+                        op: B::StrictEqual,
+                        left: 1,
+                        right: 6,
+                    });
+                    let convert = c.unless(7);
+                    let skip = c.jump();
+                    c.patch(convert);
+                    c.text(1);
+                    c.patch(skip);
                 }
                 if matches!(mode, Mode::Range | Mode::Search) {
                     c.0.push(I::Binary {
