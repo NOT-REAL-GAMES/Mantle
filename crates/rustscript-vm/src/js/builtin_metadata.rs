@@ -193,6 +193,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "String.prototype.trimEnd"
         | "String.prototype.isWellFormed"
         | "String.prototype.toWellFormed"
+        | "String.prototype.normalize"
         | "String.prototype.toLocaleLowerCase"
         | "String.prototype.toLocaleUpperCase"
         | "String.prototype.big"

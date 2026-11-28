@@ -122,6 +122,8 @@ mod reflect_properties;
 mod regexp_compile;
 #[path = "regexp_properties.rs"]
 mod regexp_properties;
+#[path = "regexp_results.rs"]
+mod regexp_results;
 #[path = "string_html.rs"]
 mod string_html;
 #[path = "strings_exotic.rs"]
@@ -4934,6 +4936,7 @@ impl JsRuntime {
                     "toLocaleLowerCase",
                     "toLocaleUpperCase",
                     "localeCompare",
+                    "normalize",
                 ][..],
                 "String.prototype",
             ),
@@ -5600,7 +5603,7 @@ impl JsRuntime {
                 if name.ends_with("test") {
                     JsValue::Boolean(matched.is_some())
                 } else {
-                    self.match_array(matched, &text)?
+                    self.match_array(matched, &text, &this)?
                 }
             }
             "RegExp.prototype.toString"
@@ -6590,7 +6593,7 @@ impl JsRuntime {
                     .map_err(Into::into);
             }
             let matched = self.regex_exec(&pattern, &text)?;
-            return self.match_array(matched, &text);
+            return self.match_array(matched, &text, &pattern);
         }
         if name == "String.prototype.split"
             && let Some(mut regex) = self.regex(&arg(0))
@@ -6620,7 +6623,8 @@ impl JsRuntime {
                     return self.array(Vec::new()).map_err(Into::into);
                 }
                 if matched.end == cursor {
-                    search += 1;
+                    search =
+                        regexp_results::advance_string_index(&text, search, regex.full_unicode());
                     continue;
                 }
                 if matched.start == text.len() {
@@ -6840,6 +6844,31 @@ impl JsRuntime {
             "String.prototype.isWellFormed" => {
                 JsValue::Boolean(char::decode_utf16(text.iter().copied()).all(|unit| unit.is_ok()))
             }
+            "String.prototype.normalize" => {
+                let form = match arg(0) {
+                    JsValue::Undefined => key("NFC"),
+                    other => self.coerce_string_key(&other)?,
+                };
+                let form = String::from_utf16_lossy(&form);
+                let (compatibility, compose) = match form.as_str() {
+                    "NFC" => (false, true),
+                    "NFD" => (false, false),
+                    "NFKC" => (true, true),
+                    "NFKD" => (true, false),
+                    _ => {
+                        return Err(JsException::new(
+                            "RangeError",
+                            "The normalization form should be one of NFC, NFD, NFKC, NFKD",
+                        )
+                        .into());
+                    }
+                };
+                // Decomposition can expand one code unit to at most eighteen.
+                self.charge_category(length as u64 * 4, ChargeKind::String)?;
+                let normalized = super::unicode_normalize::normalize(&text, compatibility, compose);
+                self.charge_bytes(normalized.len() * 2)?;
+                JsValue::utf16(normalized)
+            }
             "String.prototype.toWellFormed" => {
                 self.charge_bytes(length * 2)?;
                 JsValue::utf16(
@@ -6855,14 +6884,19 @@ impl JsRuntime {
             }
             "String.prototype.localeCompare" => {
                 // Without locale data the host-defined order is the code
-                // point order, which is consistent and total as required.
+                // point order of the canonical decompositions: consistent
+                // and total as required, and canonically equivalent strings
+                // compare equal.
                 let that = self.coerce_string_key(&arg(0))?;
-                self.charge_category(that.len() as u64, ChargeKind::String)?;
-                let order = char::decode_utf16(text.iter().copied())
-                    .map(|unit| unit.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from))
-                    .cmp(char::decode_utf16(that.iter().copied()).map(|unit| {
-                        unit.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from)
-                    }));
+                self.charge_category((length + that.len()) as u64 * 4, ChargeKind::String)?;
+                let points = |units: &[u16]| {
+                    char::decode_utf16(super::unicode_normalize::normalize(units, false, false))
+                        .map(|unit| {
+                            unit.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let order = points(&text).cmp(&points(&that));
                 JsValue::Number(match order {
                     std::cmp::Ordering::Less => -1.0,
                     std::cmp::Ordering::Equal => 0.0,
@@ -6923,6 +6957,7 @@ impl JsRuntime {
                 }
                 let replacement = self.coerce_string_key(&arg(1))?;
                 let matches = self.replacement_matches(&arg(0), &text)?;
+                let regex = self.regex(&arg(0));
                 let mut output = Vec::new();
                 let mut cursor = 0;
                 for matched in matches {
@@ -6951,6 +6986,22 @@ impl JsRuntime {
                                     output.extend(&text[matched.end..]);
                                     index += 2;
                                     continue;
+                                }
+                                60 => {
+                                    if let Some((capture, consumed)) =
+                                        regexp_results::named_reference(
+                                            regex.as_ref(),
+                                            &matched,
+                                            &replacement,
+                                            index,
+                                        )
+                                    {
+                                        if let Some((a, b)) = capture {
+                                            output.extend(&text[a..b]);
+                                        }
+                                        index += consumed;
+                                        continue;
+                                    }
                                 }
                                 48..=57 => {
                                     let mut capture = usize::from(next - 48);
@@ -7716,7 +7767,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         })
                         .sum::<usize>()
                     + match &object.kind {
-                        ObjectKind::RegExp(regex) => regex.source.len() * 16 + 4096,
+                        ObjectKind::RegExp(regex) => regex.heap_bytes(),
                         ObjectKind::ArrayBuffer(buffer) => {
                             buffer.heap_bytes()
                                 + (object.properties.capacity() * std::mem::size_of::<Property>())
@@ -8082,37 +8133,6 @@ impl JsRuntime {
         }
         Ok(result)
     }
-    fn match_array(&mut self, matched: Option<Match>, text: &Arc<[u16]>) -> ResultValue {
-        let Some(matched) = matched else {
-            return Ok(JsValue::Null);
-        };
-        self.charge_category(
-            matched
-                .captures
-                .iter()
-                .flatten()
-                .map(|(start, end)| (end - start) as u64)
-                .sum(),
-            ChargeKind::String,
-        )?;
-        let array = self.array(
-            matched
-                .captures
-                .iter()
-                .map(|capture| {
-                    Some(capture.map_or(JsValue::Undefined, |(a, b)| {
-                        JsValue::utf16(text[a..b].to_vec())
-                    }))
-                })
-                .collect(),
-        )?;
-        let JsValue::Object(id) = array else {
-            unreachable!()
-        };
-        self.own_set(id, key("index"), JsValue::Number(matched.start as f64))?;
-        self.own_set(id, key("input"), JsValue::utf16(text.clone()))?;
-        Ok(array)
-    }
     fn replacement_matches(
         &mut self,
         pattern: &JsValue,
@@ -8138,7 +8158,9 @@ impl JsRuntime {
                     let JsValue::Object(id) = pattern else {
                         unreachable!()
                     };
-                    self.own_set(*id, key("lastIndex"), JsValue::Number((end + 1) as f64))?;
+                    let next =
+                        regexp_results::advance_string_index(text, end, regex.full_unicode());
+                    self.own_set(*id, key("lastIndex"), JsValue::Number(next as f64))?;
                 }
             }
             Ok(result)
@@ -8166,13 +8188,15 @@ impl JsRuntime {
         let pattern = args.first().cloned().unwrap_or(JsValue::Undefined);
         let callback = args.get(1).cloned().unwrap_or(JsValue::Undefined);
         let matches = self.replacement_matches(&pattern, &text)?;
+        let regex = self.regex(&pattern);
         let mut cursor = 0;
         let mut entries = Vec::new();
         for matched in matches {
             let prefix = JsValue::utf16(text[cursor..matched.start].to_vec());
             let mut args = matched
                 .captures
-                .into_iter()
+                .iter()
+                .copied()
                 .map(|capture| {
                     Some(capture.map_or(JsValue::Undefined, |(a, b)| {
                         JsValue::utf16(text[a..b].to_vec())
@@ -8181,6 +8205,14 @@ impl JsRuntime {
                 .collect::<Vec<_>>();
             args.push(Some(JsValue::Number(matched.start as f64)));
             args.push(Some(JsValue::utf16(text.clone())));
+            if let Some(regex) = &regex {
+                let groups = self.regex_groups(regex, &matched, |_, _, (a, b)| {
+                    Ok(JsValue::utf16(text[a..b].to_vec()))
+                })?;
+                if !matches!(groups, JsValue::Undefined) {
+                    args.push(Some(groups));
+                }
+            }
             let args = self.array(args)?;
             let entry = self.array(vec![Some(prefix), Some(args)])?;
             entries.push(Some(entry));

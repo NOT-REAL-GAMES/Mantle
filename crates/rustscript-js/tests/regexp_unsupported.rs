@@ -40,8 +40,14 @@ fn modern(source: &str, negative: Option<Value>) -> Value {
     panic!("modern regex test did not finish");
 }
 
+/// A matching protocol the engine still does not implement: a guest-defined
+/// `Symbol.replace` hook. It stands in for every remaining unsupported regexp
+/// capability in the evidence tests below.
+const PROBE: &str =
+    "var hook={};hook[Symbol.replace]=function(){return 'wrong';};'t'.replace(hook,'x');";
+
 #[test]
-fn optional_constructor_probes_catch_distinct_errors_and_continue() {
+fn every_flag_and_modern_syntax_form_constructs_without_unsupported_evidence() {
     for (pattern, flags) in [
         ("a", "d"),
         ("a", "u"),
@@ -60,22 +66,35 @@ fn optional_constructor_probes_catch_distinct_errors_and_continue() {
         (r"[a-\d]", ""),
     ] {
         let source = format!(
-            "var caught=false,finalized=false,continued=false;try{{new RegExp({},{});}}catch(e){{caught=e.name==='UnsupportedError' && e instanceof Error; e.name='SyntaxError';}}finally{{finalized=true;}}continued=true;",
+            "var built=false,continued=false;try{{new RegExp({},{});built=true;}}catch(e){{}}continued=true;",
             serde_json::to_string(pattern).unwrap(),
             serde_json::to_string(flags).unwrap()
         );
         let mut vm = runtime(&source);
         finish(&mut vm).unwrap();
         assert_eq!(
-            vm.get_global("caught"),
+            vm.get_global("built"),
             JsValue::Boolean(true),
             "{pattern}/{flags}"
         );
-        assert_eq!(vm.get_global("finalized"), JsValue::Boolean(true));
         assert_eq!(vm.get_global("continued"), JsValue::Boolean(true));
-        assert_eq!(vm.unsupported_operations(), 1);
-        assert!(vm.first_unsupported_reason().is_some());
+        assert_eq!(vm.unsupported_operations(), 0, "{pattern}/{flags}");
+        assert!(vm.first_unsupported_reason().is_none());
     }
+}
+
+#[test]
+fn unimplemented_protocol_probes_catch_distinct_errors_and_continue() {
+    let source = format!(
+        "var caught=false,finalized=false,continued=false;try{{{PROBE}}}catch(e){{caught=e.name==='UnsupportedError' && e instanceof Error; e.name='SyntaxError';}}finally{{finalized=true;}}continued=true;"
+    );
+    let mut vm = runtime(&source);
+    finish(&mut vm).unwrap();
+    assert_eq!(vm.get_global("caught"), JsValue::Boolean(true));
+    assert_eq!(vm.get_global("finalized"), JsValue::Boolean(true));
+    assert_eq!(vm.get_global("continued"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 1);
+    assert!(vm.first_unsupported_reason().is_some());
 }
 
 #[test]
@@ -123,16 +142,18 @@ fn supported_forward_backreferences_and_null_escapes_still_execute() {
 
 #[test]
 fn recompile_failure_preserves_matcher_and_sticky_evidence_survives_jobs() {
-    let mut vm = runtime(
-        "var r=/old/g;r.lastIndex=4;try{r.compile('new','u');}catch(e){}var result=r.source==='old' && r.global && r.lastIndex===4;",
+    let source = format!(
+        "var r=/old/g;r.lastIndex=4;try{{r.compile('[','u');}}catch(e){{}}try{{{PROBE}}}catch(e){{}}var result=r.source==='old' && r.global && !r.unicode && r.lastIndex===4;"
     );
+    let mut vm = runtime(&source);
     finish(&mut vm).unwrap();
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
+    assert_eq!(vm.unsupported_operations(), 1);
     let first = vm.first_unsupported_reason().unwrap().to_owned();
     vm.install(
         compile(
             "fixture:next.js",
-            "try{new RegExp('x','d');}catch(e){}",
+            &format!("try{{{PROBE}}}catch(e){{}}"),
             SourceTrust::TrustedFixture,
         )
         .unwrap(),
@@ -148,7 +169,7 @@ fn recompile_failure_preserves_matcher_and_sticky_evidence_survives_jobs() {
 }
 
 #[test]
-fn literal_and_bytecode_admission_preserve_unsupported_classification() {
+fn literal_and_bytecode_admission_separate_syntax_from_resource_bounds() {
     for source in [
         "var r=/a/u;",
         "var r=/a/d;",
@@ -156,38 +177,53 @@ fn literal_and_bytecode_admission_preserve_unsupported_classification() {
         "var r=/(?<name>a)/;",
         r"var r=/[\1]/;",
     ] {
-        let error = compile("fixture:literal.js", source, SourceTrust::TrustedFixture).unwrap_err();
-        assert_eq!(
-            error.kind,
-            DiagnosticKind::Unsupported,
-            "{source}: {error:?}"
-        );
+        compile("fixture:literal.js", source, SourceTrust::TrustedFixture)
+            .unwrap_or_else(|error| panic!("{source}: {error:?}"));
     }
-    let mut program = compile(
+    // A grammar violation is a genuine early SyntaxError.
+    let invalid = compile(
+        "fixture:literal.js",
+        r"var r=/\p{NoSuchProperty}/u;",
+        SourceTrust::TrustedFixture,
+    )
+    .unwrap_err();
+    assert_eq!(invalid.kind, DiagnosticKind::Syntax, "{invalid:?}");
+    // Exceeding an engine bound is not: it must never read as a syntax error.
+    let bounded = format!("var r=/{}/;", "(a)".repeat(33));
+    let bounded = compile("fixture:literal.js", &bounded, SourceTrust::TrustedFixture).unwrap_err();
+    assert_ne!(bounded.kind, DiagnosticKind::Syntax, "{bounded:?}");
+
+    let program = compile(
         "fixture:bytecode.js",
         "var r=/a/;",
         SourceTrust::TrustedFixture,
     )
     .unwrap();
-    for function in &mut program.functions {
-        for instruction in &mut function.code {
-            if let JsInstruction::RegExp { flags, .. } = instruction {
-                *flags = vec![u16::from(b'u')];
+    let with_flags = |flags: &[u8]| {
+        let mut program = program.clone();
+        for function in &mut program.functions {
+            for instruction in &mut function.code {
+                if let JsInstruction::RegExp { flags: slot, .. } = instruction {
+                    *slot = flags.iter().copied().map(u16::from).collect();
+                }
             }
         }
-    }
-    assert!(matches!(verify_js(&program), Err(JsError::Unsupported(_))));
+        verify_js(&program)
+    };
+    assert!(with_flags(b"u").is_ok());
+    assert!(with_flags(b"uv").is_err());
+    assert!(with_flags(b"q").is_err());
 }
 
 #[test]
 fn modern_negative_and_optional_probes_cannot_pass_on_missing_regex_features() {
     for source in [
-        "new RegExp('a','u');",
-        "try{new RegExp('a','u');}catch(e){}",
-        "try{new RegExp('a','d');}catch(e){throw new SyntaxError('masked');}",
+        PROBE.to_owned(),
+        format!("try{{{PROBE}}}catch(e){{}}"),
+        format!("try{{{PROBE}}}catch(e){{throw new SyntaxError('masked');}}"),
     ] {
         for negative in [None, Some(json!({"phase":"runtime","type":"SyntaxError"}))] {
-            let report = modern(source, negative);
+            let report = modern(&source, negative);
             assert_eq!(report["verdict"]["category"], "unsupported", "{report}");
             assert_eq!(report["unsupportedOperations"], 1);
         }
@@ -197,14 +233,28 @@ fn modern_negative_and_optional_probes_cannot_pass_on_missing_regex_features() {
         Some(json!({"phase":"runtime","type":"SyntaxError"})),
     );
     assert_eq!(invalid["verdict"]["category"], "pass", "{invalid}");
-    let literal = modern("/a/u;", Some(json!({"phase":"parse","type":"SyntaxError"})));
-    assert_eq!(literal["verdict"]["category"], "unsupported", "{literal}");
+    let supported = modern(
+        "if(!new RegExp('a','u').unicode)throw new Error('flag');",
+        None,
+    );
+    assert_eq!(supported["verdict"]["category"], "pass", "{supported}");
+    assert_eq!(supported["unsupportedOperations"].as_u64().unwrap_or(0), 0);
+
+    // A valid literal cannot satisfy a negative parse test, a grammar error
+    // does, and a literal rejected only by an engine bound does not.
+    let parse = || Some(json!({"phase":"parse","type":"SyntaxError"}));
+    let valid = modern("/a/u;", parse());
+    assert_eq!(valid["verdict"]["category"], "fail", "{valid}");
+    let early = modern("/(?<a>.)(?<a>.)/;", parse());
+    assert_eq!(early["verdict"]["category"], "pass", "{early}");
+    let bounded = modern(&format!("/{}/;", "(a)".repeat(33)), parse());
+    assert_ne!(bounded["verdict"]["category"], "pass", "{bounded}");
 }
 
 #[test]
 fn real_resource_failure_is_primary_with_secondary_unsupported_evidence() {
     let report = modern(
-        "try{new RegExp('a','u');}catch(e){}new RegExp('x'.repeat(4097));",
+        &format!("try{{{PROBE}}}catch(e){{}}new RegExp('x'.repeat(4097));"),
         None,
     );
     assert_eq!(report["verdict"]["category"], "resource", "{report}");
@@ -214,7 +264,7 @@ fn real_resource_failure_is_primary_with_secondary_unsupported_evidence() {
 
 #[test]
 fn legacy_runner_also_rejects_caught_unsupported_probe_as_conformance_success() {
-    let input = json!({"url":"test262:legacy-regexp.js","source":"try{new RegExp('a','u');}catch(e){}",
+    let input = json!({"url":"test262:legacy-regexp.js","source":format!("try{{{PROBE}}}catch(e){{}}"),
         "harnessSource":"", "strict":false,"testStartLine":1});
     let mut runner = Test262Runner::start(input.to_string().as_bytes()).unwrap();
     for _ in 0..10_000 {

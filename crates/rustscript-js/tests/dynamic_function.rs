@@ -325,16 +325,18 @@ fn dynamic_syntax_is_catchable_but_missing_translation_cannot_pass_negative_test
         None,
     );
     assert_eq!(caught["verdict"]["category"], "pass", "{caught}");
-    for source in [
-        "try{Function('return /a/u;');}catch(e){}",
-        "Function('return \"'+String.fromCharCode(55296)+'\";');",
-    ] {
-        for negative in [None, Some(json!({"phase":"runtime","type":"SyntaxError"}))] {
-            let report = modern(source, negative);
-            assert_eq!(report["verdict"]["category"], "unsupported", "{report}");
-            assert_eq!(report["dynamicCompilation"], true);
-        }
+    let source = "Function('return \"'+String.fromCharCode(55296)+'\";');";
+    for negative in [None, Some(json!({"phase":"runtime","type":"SyntaxError"}))] {
+        let report = modern(source, negative);
+        assert_eq!(report["verdict"]["category"], "unsupported", "{report}");
+        assert_eq!(report["dynamicCompilation"], true);
     }
+    // Unicode-mode literals are implemented, so dynamic code may use them.
+    let unicode = modern(
+        "if(!Function('return /^.$/u;')().test('\\uD83D\\uDE00'))throw new Error('unicode');",
+        None,
+    );
+    assert_eq!(unicode["verdict"]["category"], "pass", "{unicode}");
 }
 
 #[test]

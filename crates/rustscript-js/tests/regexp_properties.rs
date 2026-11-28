@@ -372,16 +372,16 @@ fn fatal_resources_and_cancellation_bypass_guest_cleanup() {
 }
 
 #[test]
-fn getters_do_not_claim_unimplemented_matcher_modes_work() {
+fn getters_report_the_real_matcher_modes() {
     for (flag, property) in [("d", "hasIndices"), ("u", "unicode"), ("v", "unicodeSets")] {
         let source = format!(
-            "var caught=false;try{{new RegExp('x','{flag}');}}catch(e){{caught=e.name==='UnsupportedError';}}var result=caught && /x/.{property}===false;"
+            "var built=new RegExp('x','{flag}');var result=built.{property}===true && built.flags==='{flag}' && /x/.{property}===false;"
         );
         let mut vm = runtime(&source, JsLimits::default());
         finish(&mut vm, &mut JsEmptyHost)
             .unwrap_or_else(|error| panic!("{}", vm.describe_error(&error)));
-        assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
-        assert!(vm.unsupported_operations() > 0);
-        assert!(vm.first_unsupported_reason().is_some());
+        assert_eq!(vm.get_global("result"), JsValue::Boolean(true), "{flag}");
+        assert_eq!(vm.unsupported_operations(), 0);
+        assert!(vm.first_unsupported_reason().is_none());
     }
 }
