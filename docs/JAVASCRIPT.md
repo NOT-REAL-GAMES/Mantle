@@ -326,7 +326,18 @@ produces its descriptive string. Date conversion and Object.prototype.toString
 use observable `Symbol.toPrimitive` and `Symbol.toStringTag` properties. Existing
 Math methods now use yielding numeric conversion with exact consumed arities;
 min/max convert every argument before checking NaN, and random ignores arguments.
-This does not add other Math methods or establish numeric conformance.
+All ES2025 Math functions are present. `hypot` converts every argument first and
+lets an infinity win over NaN; `round` rounds ties toward positive infinity and
+keeps negative zero; min/max order -0 below +0; `pow` and `**` share
+Number::exponentiate, where a NaN exponent or a unit base with an infinite
+exponent yields NaN.
+
+`Number.prototype.toFixed`, `toExponential` and `toPrecision` round the exact
+decimal expansion of the binary64 value, so only an exactly representable tie
+rounds up. Non-decimal `toString` accepts every finite value: the integer part
+is exact and the fraction has the fewest digits that identify the value. Their
+digit-count argument still uses synchronous conversion, so an object argument
+with a user-defined conversion is reported as unsupported.
 
 Number statics include the immutable `EPSILON`, `MAX_SAFE_INTEGER` and
 `MIN_SAFE_INTEGER` constants, and noncoercing `isFinite`, `isNaN`, `isInteger` and

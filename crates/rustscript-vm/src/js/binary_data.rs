@@ -5,7 +5,7 @@ use super::*;
 mod binary_numeric;
 #[path = "binary_helpers.rs"]
 mod helpers;
-pub(super) use binary_numeric::ViewElement;
+pub(super) use binary_numeric::{ViewElement, round_to_half};
 
 #[derive(Clone, Debug)]
 pub(super) struct Buffer {
