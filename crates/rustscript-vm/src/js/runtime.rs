@@ -1671,7 +1671,7 @@ impl JsRuntime {
                 .any(|property| property.key == name)
             {
                 if !global.extensible {
-                    return Err(JsException::syntax_error("global object is not extensible").into());
+                    return Err(JsException::type_error("global object is not extensible").into());
                 }
                 self.own_set(self.global_object, name.clone(), JsValue::Undefined)?;
                 self.get_object_mut(self.global_object)?
@@ -1731,6 +1731,12 @@ impl JsRuntime {
             ),
         )?;
         if let JsValue::Object(id) = &function_value {
+            // Own keys follow creation order: length, name, then prototype.
+            let definition = &self.programs[program as usize].functions[function as usize];
+            let name = definition.name.clone();
+            let length = definition.expected_length();
+            self.hidden(*id, "length", JsValue::Number(length as f64))?;
+            self.hidden(*id, "name", JsValue::string(name))?;
             if !self.programs[program as usize].functions[function as usize].arrow
                 && (!self.programs[program as usize].functions[function as usize].async_function
                     || self.programs[program as usize].functions[function as usize].generator)
@@ -1760,14 +1766,10 @@ impl JsRuntime {
                 }
             }
             let definition = &self.programs[program as usize].functions[function as usize];
-            let name = definition.name.clone();
-            let length = definition.expected_length();
             let legacy = !definition.strict
                 && !definition.arrow
                 && !definition.generator
                 && !definition.async_function;
-            self.hidden(*id, "name", JsValue::string(name))?;
-            self.hidden(*id, "length", JsValue::Number(length as f64))?;
             // Permitted legacy policy for ordinary sloppy functions: fixed
             // undefined data properties, never live stack/argument reflection.
             // MakeMethod removes them before a method is published; modern and
@@ -1892,10 +1894,12 @@ impl JsRuntime {
                     parent, bindings, ..
                 }) = self.heap.get(&current)
                 {
-                    if bindings
-                        .get(name)
-                        .is_some_and(|binding| current != variable || binding.lexical)
-                    {
+                    // Annex B lets eval-declared names reuse the name of a
+                    // simple catch parameter, and of nothing else in between.
+                    if bindings.get(name).is_some_and(|binding| {
+                        binding.lexical
+                            || current != variable && !bindings.contains_key(CATCH_SCOPE)
+                    }) {
                         return Err(JsException::syntax_error(format!(
                             "eval var conflicts with lexical {name}"
                         ))
@@ -1931,7 +1935,30 @@ impl JsRuntime {
                         .iter()
                         .any(|property| property.key == key(name))
                 {
-                    return Err(JsException::syntax_error("global object is not extensible").into());
+                    return Err(JsException::type_error("global object is not extensible").into());
+                }
+            }
+            // CanDeclareGlobalFunction: a function declaration may replace a
+            // configurable property or assign a writable, enumerable data
+            // property, and nothing else.
+            for instruction in &self.programs[program as usize].functions[function as usize].code {
+                let JsInstruction::DeclareFunction { name, .. } = instruction else {
+                    continue;
+                };
+                let units = key(name);
+                let admitted = global
+                    .properties
+                    .iter()
+                    .find(|property| property.key == units)
+                    .is_none_or(|property| {
+                        property.configurable
+                            || !property.accessor && property.writable && property.enumerable
+                    });
+                if !admitted {
+                    return Err(JsException::type_error(format!(
+                        "{name} cannot be declared as a global function"
+                    ))
+                    .into());
                 }
             }
         }
@@ -2285,6 +2312,56 @@ impl JsRuntime {
                 let removed = self.delete_name(&name, host)?;
                 self.put(dst, JsValue::Boolean(removed))?;
             }
+            JsInstruction::DeclareFunction { name, src } => {
+                let frame = self.frames.last().expect("frame");
+                let variable_environment = frame.variable_environment;
+                if variable_environment != self.global_env {
+                    // The binding lives in the variable environment even when
+                    // a catch parameter of the same name is nearer.
+                    if self.lexical_binding(variable_environment, &name).is_some() {
+                        let value = self.reg(src);
+                        return self.set_name(variable_environment, name, value);
+                    }
+                    return self.execute(JsInstruction::SetName { name, src }, host);
+                }
+                let configurable = matches!(frame.kind, FrameKind::Eval { .. });
+                let value = self.reg(src);
+                let key = pkey(&name);
+                self.charge(1)?;
+                self.charge_bytes(key.owned_bytes() + value_bytes(&value) + 96)?;
+                let global = self.global_object;
+                let existing = self
+                    .get_object(global)?
+                    .properties
+                    .iter()
+                    .position(|property| property.key == key);
+                match existing {
+                    // Frame entry admitted this name, so a property that is
+                    // not configurable is writable data and keeps its attributes.
+                    Some(index) if !self.get_object(global)?.properties[index].configurable => {
+                        self.get_object_mut(global)?.properties[index].value = value;
+                    }
+                    Some(index) => {
+                        let property = &mut self.get_object_mut(global)?.properties[index];
+                        property.value = value;
+                        property.getter = None;
+                        property.setter = None;
+                        property.accessor = false;
+                        property.writable = true;
+                        property.enumerable = true;
+                        property.configurable = configurable;
+                    }
+                    None => {
+                        self.own_set(global, key.clone(), value)?;
+                        self.get_object_mut(global)?
+                            .properties
+                            .iter_mut()
+                            .find(|property| property.key == key)
+                            .expect("declared property")
+                            .configurable = configurable;
+                    }
+                }
+            }
             JsInstruction::SetName { name, src } => {
                 let frame = self.frames.last().expect("frame");
                 let strict =
@@ -2410,10 +2487,14 @@ impl JsRuntime {
                     return Err(JsError::Resource("lexical scope depth exceeded".into()).into());
                 }
                 let parent = self.frames.last().expect("frame").environment;
+                // The marker identifies a simple catch parameter scope to
+                // direct eval, whose declarations may reuse the parameter name.
                 let bindings = names
                     .into_iter()
+                    .chain([CATCH_SCOPE.to_owned()])
                     .map(|name| (name, Binding::variable(JsValue::Undefined, false)))
                     .collect();
+                self.charge_bytes(CATCH_SCOPE.len() + 32)?;
                 let env = self.allocate(HeapEntry::Environment {
                     private_names: None,
                     parent: Some(parent),
@@ -2608,6 +2689,21 @@ impl JsRuntime {
             }
             JsInstruction::MakeMethod { function, home } => {
                 self.make_method(self.reg(function), self.reg(home))?;
+            }
+            JsInstruction::LiteralPrototype { object, value } => {
+                let prototype = self.reg(value);
+                if let (JsValue::Object(id), true) = (
+                    self.reg(object),
+                    matches!(
+                        prototype,
+                        JsValue::Object(_)
+                            | JsValue::Null
+                            | JsValue::HostObject(_)
+                            | JsValue::HostFunction(_)
+                    ),
+                ) {
+                    self.set_prototype_internal(id, prototype)?;
+                }
             }
             JsInstruction::SetFunctionName {
                 function,
@@ -3167,6 +3263,20 @@ impl JsRuntime {
             }
             JsInstruction::IteratorClose { iterator } => {
                 self.iterator_close(self.reg(iterator), host)?;
+            }
+            JsInstruction::ForInPresent { dst, object, key } => {
+                // Proxy chains keep the keys their traps reported: asking
+                // again would run observable traps a second time.
+                let present = match (self.reg(object), self.reg(key)) {
+                    (JsValue::Object(id), JsValue::String(units))
+                        if !self.chain_has_proxy(&JsValue::Object(id)) =>
+                    {
+                        self.charge(1)?;
+                        self.descriptor(id, &Key::String(units.to_vec()))?.is_some()
+                    }
+                    _ => true,
+                };
+                self.put(dst, JsValue::Boolean(present))?;
             }
             JsInstruction::ForInKeys { dst, object } => {
                 if self.chain_has_proxy(&self.reg(object)) {
@@ -4842,7 +4952,8 @@ impl JsRuntime {
                 if name == "Error" {
                     self.method(prototype, "toString", "Error.prototype.toString")?;
                 }
-                if name == "AggregateError" {
+                if name != "Error" {
+                    // Every other error constructor inherits from %Error%.
                     let JsValue::Object(error_constructor) = self.get_global("Error") else {
                         return Err(JsError::Verification("missing Error intrinsic".into()));
                     };
@@ -5528,11 +5639,32 @@ impl JsRuntime {
                 if !self.is_callable(&this) {
                     return Err(JsException::type_error("receiver is not callable").into());
                 }
-                if matches!(&this, JsValue::Object(id) if self.get_object(*id).is_ok_and(|object|matches!(object.kind,ObjectKind::Function { .. })))
-                {
-                    return Err(JsException::type_error("original guest function source is not yet retained for Function.prototype.toString").into());
+                // Guest functions report the exact text that defined them.
+                // Built-ins and programs assembled without source text use
+                // the NativeFunction form instead.
+                let retained = match &this {
+                    JsValue::Object(id) => match &self.get_object(*id)?.kind {
+                        ObjectKind::Function {
+                            program, function, ..
+                        } => self.programs[*program as usize]
+                            .source
+                            .as_ref()
+                            .and_then(|source| {
+                                let (start, end) = (*source.spans.get(*function as usize)?)?;
+                                source.text.get(start as usize..end as usize)
+                            })
+                            .map(str::to_owned),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some(text) = retained {
+                    self.charge(1 + text.len() as u64 / 64)?;
+                    self.charge_bytes(text.len() * 2)?;
+                    JsValue::string(&text)
+                } else {
+                    JsValue::string("function () { [native code] }")
                 }
-                JsValue::string("function () { [native code] }")
             }
             "Object.is"
             | "Object.hasOwn"
@@ -5789,7 +5921,15 @@ impl JsRuntime {
                     JsValue::utf16(name)
                 }
             }
-            "Object.prototype.valueOf" => self.box_value(this)?,
+            "Object.prototype.valueOf" => {
+                if matches!(this, JsValue::Null | JsValue::Undefined) {
+                    return Err(JsException::type_error(
+                        "cannot convert null or undefined to object",
+                    )
+                    .into());
+                }
+                self.box_value(this)?
+            }
             "Object.prototype.hasOwnProperty" | "Object.prototype.propertyIsEnumerable" => {
                 let property = self.coerce_property_key(&arg(0))?;
                 if matches!(this, JsValue::Null | JsValue::Undefined) {
@@ -5816,6 +5956,13 @@ impl JsRuntime {
             }
             "Object.prototype.isPrototypeOf" => {
                 let mut current = if let JsValue::Object(id) = arg(0) {
+                    // The receiver is only converted for an object argument.
+                    if matches!(this, JsValue::Null | JsValue::Undefined) {
+                        return Err(JsException::type_error(
+                            "cannot convert null or undefined to object",
+                        )
+                        .into());
+                    }
                     self.get_object(id)?.prototype
                 } else {
                     None
@@ -7560,6 +7707,12 @@ fn program_bytes(program: &JsProgram) -> usize {
     }
     let mut bytes = std::mem::size_of::<JsProgram>()
         .saturating_add(program.source_url.capacity())
+        .saturating_add(program.source.as_ref().map_or(0, |source| {
+            source
+                .text
+                .len()
+                .saturating_add(source.spans.capacity() * std::mem::size_of::<Option<(u32, u32)>>())
+        }))
         .saturating_add(program.functions.capacity() * std::mem::size_of::<JsFunction>());
     for function in &program.functions {
         bytes = bytes
@@ -7599,6 +7752,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::WithReference { name, .. }
                 | JsInstruction::TypeOfName { name, .. }
                 | JsInstruction::SetName { name, .. }
+                | JsInstruction::DeclareFunction { name, .. }
                 | JsInstruction::InitializeName { name, .. }
                 | JsInstruction::DeclareAnnexB { name, .. }
                 | JsInstruction::SetAnnexB { name, .. }
@@ -7664,6 +7818,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::Object { .. }
                 | JsInstruction::Closure { .. }
                 | JsInstruction::MakeMethod { .. }
+                | JsInstruction::LiteralPrototype { .. }
                 | JsInstruction::SetFunctionName { .. }
                 | JsInstruction::DefineAccessor { .. }
                 | JsInstruction::DefineDataProperty { .. }
@@ -7701,7 +7856,8 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::IteratorSkip { .. }
                 | JsInstruction::IteratorValue { .. }
                 | JsInstruction::IteratorClose { .. }
-                | JsInstruction::ForInKeys { .. } => 0,
+                | JsInstruction::ForInKeys { .. }
+                | JsInstruction::ForInPresent { .. } => 0,
             };
             bytes = bytes.saturating_add(owned);
         }
@@ -7709,6 +7865,9 @@ fn program_bytes(program: &JsProgram) -> usize {
     bytes
 }
 
+/// Marker binding of the environment that holds a simple catch parameter.
+/// No identifier can spell it.
+const CATCH_SCOPE: &str = "\0catch";
 fn key(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
@@ -8389,6 +8548,7 @@ impl JsRuntime {
             locations: Vec::new(),
         };
         let id = self.add_helper_program(JsProgram {
+            source: None,
             source_url: "rustscript:builtin".into(),
             functions: vec![function],
             entry: 0,
@@ -8535,6 +8695,7 @@ impl JsRuntime {
             locations: Vec::new(),
         };
         let id = self.add_helper_program(JsProgram {
+            source: None,
             source_url: "rustscript:builtin".into(),
             functions: vec![function],
             entry: 0,

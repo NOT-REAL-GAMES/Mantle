@@ -65,6 +65,7 @@ fn install_class(vm: &mut JsRuntime, initializer: Vec<I>) -> JsValue {
 }
 fn install_field_class(vm: &mut JsRuntime, initializer: Vec<I>, is_private: bool) -> JsValue {
     let program = JsProgram {
+        source: None,
         source_url: "fixture:class-elements-storage.js".into(),
         entry: 0,
         functions: vec![

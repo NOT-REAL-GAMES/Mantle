@@ -5,6 +5,7 @@ use std::sync::Weak;
 
 fn program(text: Arc<[u16]>) -> JsProgram {
     JsProgram {
+        source: None,
         source_url: "fixture:shared-constant.js".into(),
         functions: vec![JsFunction {
             name: "<script>".into(),

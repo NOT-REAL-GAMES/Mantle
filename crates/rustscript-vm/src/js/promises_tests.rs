@@ -23,6 +23,7 @@ fn function(vm: &mut JsRuntime, asynchronous: bool, params: Vec<String>, code: V
     };
     let program = vm
         .add_program(JsProgram {
+            source: None,
             source_url: "fixture:promise-storage.js".into(),
             entry: 0,
             functions: vec![definition],

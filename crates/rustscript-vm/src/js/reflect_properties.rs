@@ -553,7 +553,24 @@ impl JsRuntime {
         value: JsValue,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
-        let helper_name = "[[ReceiverSet:strict]]";
+        self.receiver_set(target, receiver, name, value, true, host)
+    }
+    /// Set through an explicit receiver. Strict code throws a TypeError when
+    /// the assignment is rejected and sloppy code ignores the rejection.
+    pub(super) fn receiver_set(
+        &mut self,
+        target: JsValue,
+        receiver: JsValue,
+        name: Key,
+        value: JsValue,
+        strict: bool,
+        host: &mut impl JsHost,
+    ) -> Result<(), Fault> {
+        let helper_name = if strict {
+            "[[ReceiverSet:strict]]"
+        } else {
+            "[[ReceiverSet:sloppy]]"
+        };
         let helper = if let Some(helper) = self.cached_helper(helper_name) {
             helper
         } else {
@@ -574,18 +591,22 @@ impl JsRuntime {
                     this: 5,
                     args: vec![6, 0, 1, 2, 3],
                 },
-                I::Constant {
-                    dst: 6,
-                    value: C::String(key("strict").into()),
-                },
-                I::Call {
-                    dst: 0,
-                    callee: 4,
-                    this: 5,
-                    args: vec![6, 0],
-                },
-                I::Return { value: 0 },
             ]);
+            if strict {
+                code.extend([
+                    I::Constant {
+                        dst: 6,
+                        value: C::String(key("strict").into()),
+                    },
+                    I::Call {
+                        dst: 0,
+                        callee: 4,
+                        this: 5,
+                        args: vec![6, 0],
+                    },
+                ]);
+            }
+            code.push(I::Return { value: 0 });
             self.save_helper(
                 helper_name.into(),
                 params.map(str::to_owned).into(),
