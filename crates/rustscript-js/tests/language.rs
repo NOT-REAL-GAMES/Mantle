@@ -595,3 +595,62 @@ fn block_functions_pass_untrusted_source_guards() {
         .unwrap();
     }
 }
+
+#[test]
+fn nullish_coalescing_selects_only_undefined_and_null() {
+    number("var result=(null??40)+(undefined??2);", 42.0);
+    number("var result=(0??7)+(''??7).length+(false??7?1:42);", 42.0);
+    number(
+        "var calls=0;function f(){calls++;return 1;}var a=5??f();var b=null??f();var result=a*8+b+calls;",
+        42.0,
+    );
+}
+#[test]
+fn logical_assignment_short_circuits_before_evaluating_and_storing() {
+    number(
+        "var a=1,b=0,c=null;a&&=40;b||=2;c??=0;var result=a+b+c;",
+        42.0,
+    );
+    number(
+        "var sets=0;var o={get x(){return 42;},set x(v){sets++;}};o.x||=1;o.x??=1;var result=o.x+sets;",
+        42.0,
+    );
+    number(
+        "var o={x:0,y:1,z:undefined};o.x&&=9;o.y||=9;o.z??=41;var result=o.x+o.y+o.z;",
+        42.0,
+    );
+    number(
+        "'use strict';var o=Object.freeze({x:42});o.x||=1;o.x??=1;var result=0;try{o.x&&=1;}catch(e){result=e instanceof TypeError?42:-1;}",
+        42.0,
+    );
+}
+#[test]
+fn assignment_names_anonymous_functions_for_plain_identifiers_only() {
+    number(
+        "var a,b,c,d,e;a=function(){};b=()=>{};c??=function(){};d||=class{};(e)=function(){};\
+         var result=(a.name==='a')+(b.name==='b')+(c.name==='c')+(d.name==='d')+(e.name==='')+37;",
+        42.0,
+    );
+}
+#[test]
+fn optional_chains_short_circuit_the_whole_chain() {
+    number(
+        "var n=null,calls=0;function f(){calls++;return 1;}\
+         var a=n?.x.y.z;var b=n?.[f()];var c=n?.(f());var d=n?.x(f());\
+         var result=(a===undefined)+(b===undefined)+(c===undefined)+(d===undefined)+calls+38;",
+        42.0,
+    );
+    number(
+        "var o={v:40,m(){return this.v;},n:null};\
+         var result=o?.m()+(o.m?.()===40)+((o?.m)()===40)+(o.n?.()===undefined?0:9)+(o?.['v']===40?0:9);",
+        42.0,
+    );
+    number(
+        "var o={x:1};var a=delete o?.x;var n;var b=delete n?.x;var result=(a===true)+(b===true)+('x' in o?9:40);",
+        42.0,
+    );
+    number(
+        "var result=0;try{(void 0)?.x.y;result=40;(null?.x).y;}catch(e){result+=e instanceof TypeError?2:0;}",
+        42.0,
+    );
+}

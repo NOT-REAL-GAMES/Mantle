@@ -752,7 +752,7 @@ mod tests {
     fn unsupported_dynamic_source_is_never_a_passing_syntax_exception() {
         let result = case(
             "",
-            "try { eval('var value = object?.property;'); } catch(e) {};",
+            "try { eval('var value = @decorator class {};'); } catch(e) {};",
         );
         assert_eq!(result["phase"], "test_runtime", "{result}");
         assert_eq!(result["category"], "unsupported");
@@ -866,7 +866,7 @@ mod tests {
         assert_eq!(report["harnessPreflight"], "passed");
         let report = case(
             "throw new Error('harness');\n",
-            "var value = object?.property;",
+            "var value = @decorator class {};",
         );
         assert_eq!(report["phase"], "harness_runtime", "{report}");
         assert_eq!(report["harnessPreflight"], "failed");

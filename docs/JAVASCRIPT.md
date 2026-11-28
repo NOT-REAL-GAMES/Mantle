@@ -985,9 +985,13 @@ completions. Cleanup can replace a pending completion through its own abrupt exi
 fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
 The supported language is incomplete: colon-form object-literal `__proto__`
-initializers, optional chaining,
-and explicit resource-management declarations (`using`/`await using`)
-are explicit compilation errors. Anonymous function name inference and restricted
+initializers and explicit resource-management declarations (`using`/`await using`)
+are explicit compilation errors. Nullish coalescing, logical assignment and
+optional chains lower to ordinary strict comparisons and jumps: an optional link
+on undefined or null leaves its whole chain, `(a?.b)()` keeps `a` as receiver,
+`delete a?.b` yields true when short-circuited, and `eval?.()` is an indirect
+eval. Assignment to an unparenthesized identifier names an anonymous function or
+class. Other anonymous function name inference and restricted
 function `caller`/`arguments` reflection remain incomplete. Two constructor/super
 edge regressions use normative expectations corroborated by JavaScriptCore and
 Test262 because the development Mac's Node 18.16.1 disagrees: a super-property
