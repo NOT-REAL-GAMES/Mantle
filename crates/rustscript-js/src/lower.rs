@@ -12,6 +12,8 @@ mod bindings;
 mod class_elements;
 #[path = "declarations.rs"]
 mod declarations;
+#[path = "with_scope.rs"]
+mod with_scope;
 use std::collections::{BTreeMap, BTreeSet};
 
 type R<T> = Result<T, Diagnostic>;
@@ -40,6 +42,8 @@ struct FunctionBuilder {
     annex_declarations: BTreeMap<u32, u16>,
     /// Short-circuit jumps of the optional chains being lowered, innermost last.
     chain_exits: Vec<Vec<usize>>,
+    /// Temporaries shared by every `with` reference lowered in this function.
+    with_scratch: Option<with_scope::WithScratch>,
 }
 struct Compiler<'s> {
     url: &'s str,
@@ -52,6 +56,9 @@ struct Compiler<'s> {
     lines: Vec<usize>,
     utf16_corrections: Vec<(usize, usize)>,
     script_completion: C,
+    /// Enclosing `with` statements, counted through nested functions. Direct
+    /// eval code starts at one when its caller is inside a `with` statement.
+    with_depth: usize,
 }
 enum Arguments {
     Fixed(Vec<u16>),
@@ -60,6 +67,13 @@ enum Arguments {
 #[derive(Clone)]
 enum Place {
     Name(String),
+    /// An identifier resolved inside a `with` statement: `base` holds the
+    /// accepted binding object, or undefined for an ordinary name.
+    With {
+        base: u16,
+        key: u16,
+        name: String,
+    },
     Private {
         object: u16,
         name: String,
@@ -83,6 +97,7 @@ pub(crate) fn compile(
     ast: &Program<'_>,
     limits: CompileLimits,
     inherited_strict: bool,
+    in_with: bool,
 ) -> R<JsProgram> {
     let mut lines = vec![0];
     let mut utf16_corrections = vec![(0, 0)];
@@ -120,6 +135,7 @@ pub(crate) fn compile(
                 .into(),
             )
         }),
+        with_depth: usize::from(in_with),
     };
     let strict = inherited_strict
         || ast.source_type.is_module()
@@ -254,6 +270,7 @@ impl Compiler<'_> {
             annex_names: BTreeMap::new(),
             annex_declarations: BTreeMap::new(),
             chain_exits: Vec::new(),
+            with_scratch: None,
         };
         f.function.arrow = arrow;
         f.function.generator = generator;
@@ -367,6 +384,14 @@ impl Compiler<'_> {
                     self.constant(f, C::Undefined, item.span)?
                 };
                 self.binding(f, &item.id, src, true)?;
+            } else if let Some(expr) = &item.init
+                && self.with_depth > 0
+                && let BindingPattern::BindingIdentifier(id) = &item.id
+            {
+                // The binding is resolved before its initializer runs.
+                let place = self.name_place(f, id.name.as_str(), id.span)?;
+                let src = self.named_initializer(f, expr, id.name.as_str())?;
+                self.store(f, place, src, id.span)?;
             } else if let Some(expr) = &item.init {
                 let src = if let BindingPattern::BindingIdentifier(id) = &item.id {
                     self.named_initializer(f, expr, id.name.as_str())?
@@ -496,6 +521,7 @@ impl Compiler<'_> {
             annex_names: BTreeMap::new(),
             annex_declarations: BTreeMap::new(),
             chain_exits: Vec::new(),
+            with_scratch: None,
         };
         builder.function.arrow = true;
         builder.function.async_function = arrow.r#async;
@@ -547,6 +573,7 @@ impl Compiler<'_> {
                 }
             }
             Statement::WhileStatement(v) => self.hoist(f, &v.body, false)?,
+            Statement::WithStatement(v) => self.hoist(f, &v.body, false)?,
             Statement::DoWhileStatement(v) => self.hoist(f, &v.body, false)?,
             Statement::ForStatement(v) => {
                 let mut names = Vec::new();
@@ -714,6 +741,7 @@ impl Compiler<'_> {
                 | Statement::ForOfStatement(_)
                 | Statement::SwitchStatement(_)
                 | Statement::TryStatement(_)
+                | Statement::WithStatement(_)
         ) && let Some(dst) = f.completion
         {
             self.emit(
@@ -1113,6 +1141,7 @@ impl Compiler<'_> {
                         | Statement::ForOfStatement(_)
                         | Statement::SwitchStatement(_)
                         | Statement::BlockStatement(_)
+                        | Statement::WithStatement(_)
                 ) {
                     self.statement(f, body, &aliases)?;
                 } else {
@@ -1335,6 +1364,7 @@ impl Compiler<'_> {
                 self.leave_lexicals(f, entered, span)?;
                 Self::finish_control(f, 0);
             }
+            Statement::WithStatement(v) => self.with_statement(f, v, labels)?,
             _ => return Err(self.err(span, "unsupported JavaScript statement")),
         }
         Ok(())
@@ -1346,7 +1376,7 @@ impl Compiler<'_> {
         span: Span,
     ) -> R<()> {
         let (base, key, prepared) = match place {
-            Place::Name(_) | Place::Private { .. } => return Ok(()),
+            Place::Name(_) | Place::With { .. } | Place::Private { .. } => return Ok(()),
             Place::Property {
                 object,
                 key,
@@ -1378,6 +1408,9 @@ impl Compiler<'_> {
         Ok(())
     }
     fn load(&mut self, f: &mut FunctionBuilder, place: &mut Place, span: Span) -> R<u16> {
+        if let Place::With { base, key, name } = place {
+            return self.with_load(f, (*base, *key, name.as_str()), false, span);
+        }
         self.prepare_reference(f, place, span)?;
         let dst = self.reg(f, span)?;
         self.emit(
@@ -1387,6 +1420,7 @@ impl Compiler<'_> {
                     dst,
                     name: name.clone(),
                 },
+                Place::With { .. } => unreachable!("with places load through with_load"),
                 Place::Private { object, name } => I::PrivateGet {
                     dst,
                     object: *object,
@@ -1420,11 +1454,15 @@ impl Compiler<'_> {
         value: u16,
         span: Span,
     ) -> R<()> {
+        if let Place::With { base, key, name } = place {
+            return self.with_store(f, (base, key, name), value, span);
+        }
         self.prepare_reference(f, &mut place, span)?;
         self.emit(
             f,
             match place {
                 Place::Name(name) => I::SetName { name, src: value },
+                Place::With { .. } => unreachable!("with places store through with_store"),
                 Place::Private { object, name } => I::PrivateSet {
                     object,
                     name,
@@ -1447,13 +1485,38 @@ impl Compiler<'_> {
         )?;
         Ok(())
     }
+    /// Stores through a Reference captured before the right operand ran, or
+    /// through the place itself when none was needed.
+    fn store_captured(
+        &mut self,
+        f: &mut FunctionBuilder,
+        place: Place,
+        captured: Option<u16>,
+        value: u16,
+        span: Span,
+    ) -> R<()> {
+        let Some(reference) = captured else {
+            return self.store(f, place, value, span);
+        };
+        self.emit(
+            f,
+            I::StoreNameReference {
+                reference,
+                src: value,
+            },
+            span,
+        )?;
+        Ok(())
+    }
     fn assignment_place(
         &mut self,
         f: &mut FunctionBuilder,
         target: &AssignmentTarget<'_>,
     ) -> R<Place> {
         match target {
-            AssignmentTarget::AssignmentTargetIdentifier(v) => Ok(Place::Name(v.name.to_string())),
+            AssignmentTarget::AssignmentTargetIdentifier(v) => {
+                self.name_place(f, v.name.as_str(), v.span)
+            }
             AssignmentTarget::PrivateFieldExpression(v) => self.private_place(f, v),
             AssignmentTarget::StaticMemberExpression(v) => {
                 let (place, _) = self.member_place(f, &v.object, v.optional, false, |c, f| {
@@ -1477,7 +1540,7 @@ impl Compiler<'_> {
     ) -> R<Place> {
         match target {
             SimpleAssignmentTarget::AssignmentTargetIdentifier(v) => {
-                Ok(Place::Name(v.name.to_string()))
+                self.name_place(f, v.name.as_str(), v.span)
             }
             SimpleAssignmentTarget::PrivateFieldExpression(v) => self.private_place(f, v),
             SimpleAssignmentTarget::StaticMemberExpression(v) => {
@@ -1645,6 +1708,7 @@ impl Compiler<'_> {
             annex_names: BTreeMap::new(),
             annex_declarations: BTreeMap::new(),
             chain_exits: Vec::new(),
+            with_scratch: None,
         };
         // Computed names are strict class code but retain the surrounding this,
         // arguments, super and new.target through an internal lexical arrow.
@@ -2070,7 +2134,10 @@ impl Compiler<'_> {
                 )?;
                 Ok(dst)
             }
-            Expression::Identifier(v) => self.load(f, &mut Place::Name(v.name.to_string()), span),
+            Expression::Identifier(v) => {
+                let mut place = self.name_place(f, v.name.as_str(), span)?;
+                self.load(f, &mut place, span)
+            }
             Expression::ThisExpression(_) => {
                 let dst = self.reg(f, span)?;
                 self.emit(f, I::This { dst }, span)?;
@@ -2302,6 +2369,11 @@ impl Compiler<'_> {
                 if v.operator.as_str() == "typeof"
                     && let Expression::Identifier(id) = v.argument.get_inner_expression()
                 {
+                    if let Place::With { base, key, name } =
+                        self.name_place(f, id.name.as_str(), span)?
+                    {
+                        return self.with_load(f, (base, key, name.as_str()), true, span);
+                    }
                     let dst = self.reg(f, span)?;
                     self.emit(
                         f,
@@ -2416,6 +2488,26 @@ impl Compiler<'_> {
                     return Ok(value);
                 }
                 let mut place = self.assignment_place(f, &v.left)?;
+                // A sloppy direct eval in the right operand may declare a
+                // nearer variable of the same name. The Reference chosen
+                // before it runs must still receive the value.
+                let captured = if let Place::Name(name) = &place
+                    && !f.function.strict
+                    && with_scope::calls_direct_eval(&v.right)
+                {
+                    let dst = self.reg(f, span)?;
+                    self.emit(
+                        f,
+                        I::ResolveNameReference {
+                            dst,
+                            name: name.clone(),
+                        },
+                        span,
+                    )?;
+                    Some(dst)
+                } else {
+                    None
+                };
                 if matches!(v.operator.as_str(), "&&=" | "||=" | "??=") {
                     // Logical assignment evaluates and stores the right operand only
                     // when the current value does not short-circuit.
@@ -2448,7 +2540,7 @@ impl Compiler<'_> {
                     };
                     let right = self.assigned_value(f, &v.left, &v.right, v.span)?;
                     self.emit(f, I::Move { dst, src: right }, span)?;
-                    self.store(f, place, right, span)?;
+                    self.store_captured(f, place, captured, right, span)?;
                     Self::patch(f, end, f.function.code.len());
                     return Ok(dst);
                 }
@@ -2479,7 +2571,7 @@ impl Compiler<'_> {
                 } else {
                     right
                 };
-                self.store(f, place, value, span)?;
+                self.store_captured(f, place, captured, value, span)?;
                 Ok(value)
             }
             Expression::UpdateExpression(v) => {
@@ -2533,6 +2625,9 @@ impl Compiler<'_> {
                 };
                 let exits = f.chain_exits.pop().unwrap_or_default();
                 self.chain_finish(f, value?, exits, C::Boolean(true), span)
+            }
+            Expression::Identifier(id) if self.with_depth > 0 => {
+                self.with_delete(f, id.name.as_str(), span)
             }
             Expression::Identifier(id) => {
                 let dst = self.reg(f, span)?;
@@ -2763,6 +2858,16 @@ impl Compiler<'_> {
                     Self::patch(f, end, f.function.code.len());
                 }
                 Ok((callee, receiver))
+            }
+            Expression::Identifier(id) if self.with_depth > 0 => {
+                // A function found on a binding object is called with that
+                // object as its receiver (WithBaseObject).
+                let mut place = self.name_place(f, id.name.as_str(), span)?;
+                let callee = self.load(f, &mut place, span)?;
+                let Place::With { base, .. } = place else {
+                    unreachable!("identifier inside a with statement")
+                };
+                Ok((callee, base))
             }
             _ => {
                 let callee = self.expr(f, e)?;

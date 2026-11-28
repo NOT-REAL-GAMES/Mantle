@@ -239,6 +239,10 @@ impl Compiler<'_> {
         // Preserve the compact existing path; pattern callers capture before
         // their Get/step/default through prepared_binding instead.
         if !initialize && let BindingPattern::BindingIdentifier(id) = pattern {
+            if self.with_depth > 0 {
+                let place = self.name_place(f, id.name.as_str(), id.span)?;
+                return self.store(f, place, value, id.span);
+            }
             self.emit(
                 f,
                 I::SetName {
@@ -342,6 +346,9 @@ impl Compiler<'_> {
     }
 
     fn resolve_binding_name(&mut self, f: &mut FunctionBuilder, name: &str, span: Span) -> R<u16> {
+        if self.with_depth > 0 {
+            return self.with_reference(f, name, span);
+        }
         let dst = self.reg(f, span)?;
         self.emit(
             f,
@@ -687,10 +694,14 @@ impl Compiler<'_> {
         ) {
             return Ok(None);
         }
+        if let AssignmentTarget::AssignmentTargetIdentifier(id) = target {
+            let reference = self.resolve_binding_name(f, id.name.as_str(), target.span())?;
+            return Ok(Some(PatternPlace::Name(reference)));
+        }
         let place = self.assignment_place(f, target)?;
         Ok(Some(match place {
-            Place::Name(name) => {
-                PatternPlace::Name(self.resolve_binding_name(f, &name, target.span())?)
+            Place::Name(_) | Place::With { .. } => {
+                unreachable!("identifier targets are resolved above")
             }
             // Property access evaluation captures the raw key value. PutValue
             // checks the base and converts that key only after Get/defaults.

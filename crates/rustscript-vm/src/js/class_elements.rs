@@ -771,6 +771,7 @@ impl JsRuntime {
             allow_super_call,
             allow_new_target: function.is_some(),
             in_class_initializer: *class_initializer,
+            in_with: false,
         })
     }
 }

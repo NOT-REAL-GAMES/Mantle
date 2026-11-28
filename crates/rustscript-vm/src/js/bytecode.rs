@@ -384,6 +384,27 @@ pub enum JsInstruction {
         names: Vec<String>,
     },
     ExitScope,
+    /// Enter the object Environment Record of a `with` statement. The operand
+    /// is converted with ToObject; `ExitScope` leaves the environment.
+    EnterWith {
+        object: u16,
+    },
+    /// The binding object of the enclosing `with` environment selected by
+    /// `depth` (a count of nearer `with` environments already rejected), or
+    /// undefined once a declarative binding for `name` or the end of the
+    /// environment chain comes first. Performs no observable operation.
+    WithObject {
+        dst: u16,
+        depth: u16,
+        name: String,
+    },
+    /// Capture an identifier Reference whose base is the `with` binding object
+    /// in `base`, or an ordinary name Reference when `base` is undefined.
+    WithReference {
+        dst: u16,
+        base: u16,
+        name: String,
+    },
     Object {
         dst: u16,
     },
@@ -885,6 +906,18 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                         return Err(fail("identifier deletion in strict code"));
                     }
                     registers.push(*dst);
+                }
+                JsInstruction::EnterWith { object } => {
+                    if function.strict {
+                        return Err(fail("with statement in strict code"));
+                    }
+                    registers.push(*object);
+                }
+                JsInstruction::WithObject { dst, depth, .. } => {
+                    registers.extend([*dst, *depth]);
+                }
+                JsInstruction::WithReference { dst, base, .. } => {
+                    registers.extend([*dst, *base]);
                 }
                 JsInstruction::DeclareAnnexB { dst, .. } => {
                     if function.strict {

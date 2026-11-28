@@ -531,8 +531,27 @@ ECMA-262 non-Intl algorithms: Array elements receive no locales/options argument
 and separators are commas. This does not establish ECMA-402 localization or Date
 locale formatting. Array.prototype[Symbol.unscopables] has the standard null
 prototype and sixteen data flags; the reserved name `with` is excluded.
-This does not complete all Array conformance: `Array.fromAsync`, cross-realm
-behavior and `with` name resolution remain unsupported.
+This does not complete all Array conformance: `Array.fromAsync` and cross-realm
+behavior remain unsupported.
+
+The `with` statement is implemented for non-strict code. `with (value) body`
+converts the value with ToObject and enters an object Environment Record for the
+body. The VM stores the binding object in an ordinary environment under a name
+no identifier can spell, so declarative lookups pass through it unchanged. An
+identifier that is lexically inside a `with` statement, including one in a
+nested function or in direct eval code, is lowered to explicit instructions:
+each enclosing binding object, nearest first, is asked HasProperty and then
+consulted for `Symbol.unscopables`, and the reference is resolved before the
+right operand of an assignment or a `var` initializer runs. Reads then perform
+HasProperty and Get, writes perform HasProperty and Set, calls pass the binding
+object as the receiver, and `delete` removes the property. Because these are
+ordinary instructions, Proxy traps and accessors on the binding object run and
+yield as they do for a written property access. Code outside a `with` statement
+is lowered exactly as before and pays nothing. A host whose compiler does not
+accept the lexical eval context reports direct eval inside `with` as unsupported
+instead of resolving names without the binding object. A sloppy assignment whose
+right operand calls `eval` also captures its identifier Reference first, so a
+variable the eval declares cannot redirect the store.
 Large ordinary-array setup and typed-array construction can still exhaust the
 unchanged active-time budget; no bulk-operation speed guarantee is established.
 
@@ -804,8 +823,7 @@ remain indirect. Bound calls retain their receiver and argument-prefix order;
 construction and `super()` retain the appropriate `new.target`. Implicit derived
 constructors forward their original internal argument list without acquiring an
 Array or Arguments iterator. This differs observably from an authored
-`super(...arguments)` call. Global Iterator and its helpers and `with` name
-resolution remain incomplete.
+`super(...arguments)` call. Global Iterator and its helpers remain incomplete.
 Number typed-array iteration uses internal view length and current bounds,
 including when Array iterator methods are borrowed; abrupt completion closes
 that iterator permanently.
