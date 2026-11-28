@@ -314,7 +314,12 @@ impl JsRuntime {
                     )
                     .into());
                 }
-                _ => arg(2),
+                _ => {
+                    // The fallback comes from GetFunctionRealm(newTarget),
+                    // which throws for a revoked Proxy.
+                    self.proxy_function_realm(arg(3))?;
+                    arg(2)
+                }
             },
             "ordinary" | "error" => {
                 let JsValue::Object(prototype) = arg(1) else {

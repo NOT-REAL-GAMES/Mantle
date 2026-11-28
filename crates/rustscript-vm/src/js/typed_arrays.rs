@@ -509,6 +509,17 @@ impl JsRuntime {
         destination: Option<u16>,
         host: &mut impl JsHost,
     ) -> Result<Option<InvocationResult>, Fault> {
+        // CreateDataPropertyOrThrow on a Proxy runs its defineProperty trap.
+        if self.is_proxy(&target) {
+            return self
+                .proxy_run(
+                    "createData",
+                    vec![target, name.to_value(), value],
+                    destination,
+                    host,
+                )
+                .map(Some);
+        }
         let Some((id, n)) = self.typed_numeric(&target, name)? else {
             return Ok(None);
         };

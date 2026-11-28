@@ -97,6 +97,19 @@ impl StringifyOperation {
                     self.list = Some(vec![]);
                     self.length = length;
                     self.stage = 1;
+                } else if !vm.is_callable(&self.replacer) && vm.is_proxy(&self.replacer) {
+                    self.stage = 20;
+                    return vm.proxy_json_request("jsonShape", self.replacer.clone(), false);
+                } else {
+                    self.stage = 4;
+                }
+            }
+            20 => {
+                // IsArray and LengthOfArrayLike of a Proxy replacer.
+                if let (Some(length), _) = vm.proxy_json_shape(&input)? {
+                    self.list = Some(vec![]);
+                    self.length = length;
+                    self.stage = 1;
                 } else {
                     self.stage = 4;
                 }
@@ -243,6 +256,7 @@ enum ValueStage {
     NumberDone,
     StringDone,
     Emit,
+    ProxyShapeDone,
 }
 impl ValueFrame {
     fn new(holder: JsValue, name: Key) -> Self {
@@ -556,7 +570,24 @@ impl Writer {
                             frame.stage = ValueStage::Emit;
                             None
                         }
-                        ValueStage::Emit => return self.emit_value(vm, frame, host),
+                        ValueStage::Emit => {
+                            if vm.is_proxy(&frame.value) && !vm.is_callable(&frame.value) {
+                                frame.stage = ValueStage::ProxyShapeDone;
+                                let keys = self.property_list.is_none();
+                                Some(vm.proxy_json_request(
+                                    "jsonShape",
+                                    frame.value.clone(),
+                                    keys,
+                                )?)
+                            } else {
+                                return self.emit_value(vm, frame, host, None);
+                            }
+                        }
+                        ValueStage::ProxyShapeDone => {
+                            let shape =
+                                vm.proxy_json_shape(&input.take().expect("Proxy JSON shape"))?;
+                            return self.emit_value(vm, frame, host, Some(shape));
+                        }
                     };
                     if let Some(action) = action {
                         self.frames.push(Frame::Value(frame));
@@ -571,6 +602,7 @@ impl Writer {
         vm: &mut JsRuntime,
         frame: ValueFrame,
         host: &mut impl JsHost,
+        shape: Option<(Option<u32>, Vec<Key>)>,
     ) -> Result<JsonAction, Fault> {
         if matches!(frame.value, JsValue::BigInt(_)) {
             return Err(
@@ -600,7 +632,13 @@ impl Writer {
                     JsError::Resource("JSON.stringify nesting exceeds depth limit".into()).into(),
                 );
             }
-            let length = if let JsValue::Object(id) = frame.value
+            let (shape_length, shape_keys) = match shape {
+                Some((length, keys)) => (length, Some(keys)),
+                None => (None, None),
+            };
+            let length = if shape_length.is_some() {
+                shape_length
+            } else if let JsValue::Object(id) = frame.value
                 && let ObjectKind::Array(length) = vm.get_object(id)?.kind
             {
                 Some(length)
@@ -617,6 +655,8 @@ impl Writer {
                 Arc::from([])
             } else if let Some(keys) = &self.property_list {
                 keys.clone()
+            } else if let Some(keys) = shape_keys {
+                keys.into()
             } else {
                 vm.json_keys(&frame.value, host)?.into()
             };

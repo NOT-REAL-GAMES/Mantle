@@ -84,7 +84,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Object.prototype.__defineSetter__"
         | "Map.prototype.set"
         | "WeakMap.prototype.set" => 2,
-        "AggregateError" | "Promise.prototype.then" => 2,
+        "AggregateError" | "Promise.prototype.then" | "Proxy" | "Proxy.revocable" => 2,
         "Promise.withResolvers" | "get Promise[Symbol.species]" => 0,
         "Promise"
         | "AsyncFunction"
@@ -510,6 +510,7 @@ pub(super) fn is_constructor(name: &str) -> bool {
             | "WeakSet"
             | "WeakRef"
             | "FinalizationRegistry"
+            | "Proxy"
             | "Iterator"
             | "AggregateError"
             | "Array"

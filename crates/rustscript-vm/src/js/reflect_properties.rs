@@ -175,6 +175,14 @@ impl JsRuntime {
     ) -> Result<InvocationResult, Fault> {
         let mut id = Self::receiver_target(target)?;
         for _ in 0..128 {
+            if self.is_proxy(&JsValue::Object(id)) {
+                return self.proxy_run(
+                    "get",
+                    vec![JsValue::Object(id), name.to_value(), receiver],
+                    destination,
+                    host,
+                );
+            }
             self.receiver_property_charge(id, &name, 1)?;
             let typed_barrier = self.typed_numeric(&JsValue::Object(id), &name)?.is_some();
             if let Some(property) = self.own_descriptor(id, &name)? {
@@ -237,6 +245,14 @@ impl JsRuntime {
     ) -> Result<InvocationResult, Fault> {
         let mut id = Self::receiver_target(target)?;
         for depth in 0..128 {
+            if self.is_proxy(&JsValue::Object(id)) {
+                return self.proxy_run(
+                    "set",
+                    vec![JsValue::Object(id), name.to_value(), value, receiver],
+                    destination,
+                    host,
+                );
+            }
             self.receiver_property_charge(id, &name, 1)?;
             if let Some((_, index)) = self.typed_numeric(&JsValue::Object(id), &name)? {
                 // IntegerIndexed [[Set]] with the same Receiver always converts
@@ -291,6 +307,14 @@ impl JsRuntime {
             }
             _ => return Ok(InvocationResult::Value(JsValue::Boolean(false))),
         };
+        if self.is_proxy(&JsValue::Object(id)) {
+            return self.proxy_run(
+                "setReceiver",
+                vec![JsValue::Object(id), name.to_value(), value],
+                destination,
+                host,
+            );
+        }
         self.receiver_property_charge(id, &name, 4)?;
         let own = self.own_descriptor(id, &name)?;
         if own

@@ -57,7 +57,9 @@ impl JsonAction {
             Self::Done(_) => 0,
             Self::Continue => 1,
             Self::Get(..) => 2,
-            Self::Call(_, _, args) => 3 + args.len() as u8,
+            Self::Call(_, _, args) if args.len() <= 2 => 3 + args.len() as u8,
+            // Proxy internal-method requests carry three or four arguments.
+            Self::Call(_, _, args) => 5 + args.len() as u8,
             Self::Primitive(..) => 6,
             Self::String(..) => 7,
         }
@@ -284,7 +286,7 @@ impl JsRuntime {
             this: 4,
             args: vec![0, 5],
         });
-        for tag in 0..=7 {
+        for tag in 0..=9 {
             code.push(I::Constant {
                 dst: 7,
                 value: JsConstant::Number(f64::from(tag)),
@@ -305,6 +307,8 @@ impl JsRuntime {
                 1 => 0,
                 2 | 3 | 6 => 2,
                 4 => 3,
+                8 => 5,
+                9 => 6,
                 _ => 4,
             };
             for index in 0..fields {
@@ -340,6 +344,12 @@ impl JsRuntime {
                     args: vec![8, 9],
                 }),
                 7 => code.push(I::ToString { dst: 5, value: 8 }),
+                8 | 9 => code.push(I::Call {
+                    dst: 5,
+                    callee: 8,
+                    this: 9,
+                    args: (0..tag - 5).map(|i| 10 + i as u16).collect(),
+                }),
                 _ => unreachable!(),
             }
             code.push(I::Jump { target: start });
@@ -358,7 +368,7 @@ impl JsRuntime {
                 .map(str::to_owned)
                 .into(),
             code,
-            12,
+            14,
         )
     }
 

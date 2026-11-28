@@ -162,6 +162,7 @@ impl JsRuntime {
                     ObjectKind::Function { constructible, .. } => return Ok(*constructible),
                     ObjectKind::Builtin(name) => return Ok(builtin_metadata::is_constructor(name)),
                     ObjectKind::Bound { target, .. } => value = target.clone(),
+                    ObjectKind::Proxy(data) => return Ok(data.constructor),
                     _ => return Ok(false),
                 },
                 JsValue::HostFunction(_) => {

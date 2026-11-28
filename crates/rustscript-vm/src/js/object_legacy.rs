@@ -72,6 +72,30 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         if name == PRIVATE {
+            // OrdinaryHasInstance walks [[GetPrototypeOf]], which a Proxy traps.
+            let is = |text: &str| matches!(args.first(), Some(JsValue::String(op)) if op.iter().copied().eq(text.encode_utf16()));
+            if let (Some(value), Some(second)) = (args.get(1), args.get(2))
+                && matches!(value, JsValue::Object(_))
+                && self.chain_has_proxy(value)
+            {
+                if is("chain") && is_object(second) {
+                    return self.proxy_run(
+                        "inChain",
+                        vec![value.clone(), second.clone()],
+                        destination,
+                        host,
+                    );
+                }
+                if is("lookup") {
+                    let setter = args.get(3).is_some_and(JsValue::is_truthy);
+                    return self.proxy_run(
+                        "lookupAccessor",
+                        vec![value.clone(), second.clone(), JsValue::Boolean(setter)],
+                        destination,
+                        host,
+                    );
+                }
+            }
             return self
                 .object_legacy_operation(args)
                 .map(InvocationResult::Value);

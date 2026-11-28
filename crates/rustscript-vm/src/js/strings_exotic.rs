@@ -16,6 +16,9 @@ impl JsRuntime {
         {
             return self.typed_descriptor(view, name, index);
         }
+        if matches!(object.kind, ObjectKind::Proxy(_)) {
+            return Err(proxy::native_path());
+        }
         Ok(Self::object_own_descriptor(object, name))
     }
 
@@ -71,6 +74,9 @@ impl JsRuntime {
     /// scratch storage before constructing the potentially large index list.
     pub(super) fn own_keys(&mut self, id: u64) -> Result<Vec<(Key, bool)>, JsError> {
         let object = self.get_object(id)?;
+        if matches!(object.kind, ObjectKind::Proxy(_)) {
+            return Err(proxy::native_path());
+        }
         let length = match &object.kind {
             ObjectKind::Boxed(JsValue::String(text)) => text.len(),
             ObjectKind::TypedArray(view) => self.typed_length(*view)?.unwrap_or(0) as usize,

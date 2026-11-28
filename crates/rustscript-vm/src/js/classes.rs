@@ -572,6 +572,7 @@ impl JsRuntime {
                     ..
                 } => return Ok(()),
                 ObjectKind::Bound { target, .. } => candidate = target.clone(),
+                ObjectKind::Proxy(data) if data.constructor => return Ok(()),
                 // Intrinsic construction preserves newTarget through the same
                 // continuation used by Reflect.construct. Symbol and abstract
                 // TypedArray have [[Construct]] methods that always throw.

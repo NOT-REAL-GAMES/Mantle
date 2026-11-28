@@ -110,6 +110,8 @@ mod promise_combinators;
 mod promise_intrinsics;
 #[path = "promises.rs"]
 mod promises;
+#[path = "proxy.rs"]
+mod proxy;
 #[path = "reflect_construct.rs"]
 mod reflect_construct;
 #[path = "reflect_operations.rs"]
@@ -417,6 +419,7 @@ enum ObjectKind {
     /// None once the collector found the target unreachable.
     WeakRef(Option<weak_refs::WeakTarget>),
     FinalizationRegistry(Box<weak_refs::FinalizationRegistry>),
+    Proxy(Box<proxy::ProxyData>),
     CollectionIterator(Box<collections::CollectionIterator>),
     ArgumentList(Box<arguments_list::ArgumentList>),
     ObjectSpread(Box<object_spread::SpreadState>),
@@ -682,6 +685,8 @@ pub struct JsRuntime {
     weak_collection_intrinsics: [u64; 5],
     /// WeakRef and FinalizationRegistry constructors, prototypes and operation.
     weak_ref_intrinsics: [u64; 5],
+    /// Proxy creation count, private intrinsic and cached trap helpers.
+    proxies: proxy::ProxyState,
     /// Every live WeakRef and FinalizationRegistry object; not a root.
     weak_cells: BTreeSet<u64>,
     /// KeptObjects of the running job: strong roots until it ends.
@@ -803,6 +808,7 @@ impl JsRuntime {
             collection_intrinsics: [0; 7],
             weak_collection_intrinsics: [0; 5],
             weak_ref_intrinsics: [0; 5],
+            proxies: proxy::ProxyState::default(),
             weak_cells: BTreeSet::new(),
             kept_objects: BTreeSet::new(),
             finalization_pending: false,
@@ -2615,6 +2621,19 @@ impl JsRuntime {
             JsInstruction::GetProperty { dst, object, key } => {
                 let object = self.reg(object);
                 let key = self.coerce_property_key(&self.reg(key))?;
+                if self.proxies_exist()
+                    && let Some(proxy) = self.proxy_on_lookup(&object, &key)?
+                {
+                    if let InvocationResult::Value(value) = self.proxy_run(
+                        "get",
+                        vec![JsValue::Object(proxy), key.to_value(), object],
+                        Some(dst),
+                        host,
+                    )? {
+                        self.put(dst, value)?;
+                    }
+                    return Ok(());
+                }
                 if let Some(getter) = self.property_accessor(&object, &key, true, host)? {
                     match self.invoke(getter, object, Vec::new(), Some(dst), false, host)? {
                         InvocationResult::Value(value) => self.put(dst, value)?,
@@ -2657,6 +2676,27 @@ impl JsRuntime {
                 let object = self.reg(object);
                 let key = self.coerce_property_key(&self.reg(key))?;
                 let value = self.reg(value);
+                if self.proxies_exist()
+                    && let Some(proxy) = self.proxy_on_lookup(&object, &key)?
+                {
+                    let strict = self.frames.last().is_some_and(|frame| {
+                        self.programs[frame.program as usize].functions[frame.function as usize]
+                            .strict
+                    });
+                    self.proxy_run(
+                        "assign",
+                        vec![
+                            JsValue::Object(proxy),
+                            key.to_value(),
+                            value,
+                            object,
+                            JsValue::Boolean(strict),
+                        ],
+                        None,
+                        host,
+                    )?;
+                    return Ok(());
+                }
                 if let Some((id, index)) = self.typed_numeric(&object, &key)? {
                     self.typed_set_call(id, index, value, None, host)?;
                 } else if let Some(setter) = self.property_accessor(&object, &key, false, host)? {
@@ -2667,6 +2707,21 @@ impl JsRuntime {
             }
             JsInstruction::DeleteProperty { dst, object, key } => {
                 let key = self.coerce_property_key(&self.reg(key))?;
+                if self.is_proxy(&self.reg(object)) {
+                    let frame = self.frames.last().expect("frame");
+                    let strict = self.programs[frame.program as usize].functions
+                        [frame.function as usize]
+                        .strict;
+                    if let InvocationResult::Value(value) = self.proxy_run(
+                        "remove",
+                        vec![self.reg(object), key.to_value(), JsValue::Boolean(strict)],
+                        Some(dst),
+                        host,
+                    )? {
+                        self.put(dst, value)?;
+                    }
+                    return Ok(());
+                }
                 let value = self.delete(&self.reg(object), &key, host)?;
                 let frame = self.frames.last().expect("frame");
                 if !value
@@ -2809,6 +2864,17 @@ impl JsRuntime {
                 let left = self.reg(left);
                 let right = self.reg(right);
                 if matches!(op, JsBinaryOp::In)
+                    && matches!(right, JsValue::Object(_))
+                    && self.chain_has_proxy(&right)
+                {
+                    if let InvocationResult::Value(value) =
+                        self.proxy_run("in", vec![left, right], Some(dst), host)?
+                    {
+                        self.put(dst, value)?;
+                    }
+                    return Ok(());
+                }
+                if matches!(op, JsBinaryOp::In)
                     && (is_object(&left) || matches!(left, JsValue::BigInt(_)))
                 {
                     match self.in_property_conversion(left, right, dst, host)? {
@@ -2817,7 +2883,9 @@ impl JsRuntime {
                     }
                     return Ok(());
                 }
-                if matches!(op, JsBinaryOp::InstanceOf) && !self.instance_of_is_ordinary(&right)? {
+                if matches!(op, JsBinaryOp::InstanceOf)
+                    && (!self.instance_of_is_ordinary(&right)? || self.chain_has_proxy(&left))
+                {
                     if let InvocationResult::Value(value) =
                         self.instance_of(left, right, true, Some(dst), host)?
                     {
@@ -3087,6 +3155,15 @@ impl JsRuntime {
                 self.iterator_close(self.reg(iterator), host)?;
             }
             JsInstruction::ForInKeys { dst, object } => {
+                if self.chain_has_proxy(&self.reg(object)) {
+                    let object = self.box_value(self.reg(object))?;
+                    if let InvocationResult::Value(value) =
+                        self.proxy_run("forIn", vec![object], Some(dst), host)?
+                    {
+                        self.put(dst, value)?;
+                    }
+                    return Ok(());
+                }
                 let keys = self.keys(&self.reg(object), true, host)?;
                 let value = self.array(
                     keys.into_iter()
@@ -3610,6 +3687,19 @@ impl JsRuntime {
                         return self.call_promise_function(id, args, destination, host);
                     }
                     ObjectKind::Builtin(name) => Some(name.clone()),
+                    ObjectKind::Proxy(data) => {
+                        if !data.callable {
+                            return Err(JsException::type_error("value is not callable").into());
+                        }
+                        if construct && !data.constructor {
+                            return Err(JsException::type_error(
+                                "Proxy target is not a constructor",
+                            )
+                            .into());
+                        }
+                        self.charge_category(args.len() as u64 + 1, ChargeKind::Arguments)?;
+                        return self.proxy_invoke(id, this, args, destination, new_target, host);
+                    }
                     ObjectKind::Bound { .. } => {
                         let (callee, this, args, new_target) = self.flatten_bound_arguments(
                             JsValue::Object(id),
@@ -3758,29 +3848,27 @@ impl JsRuntime {
     fn is_callable(&self, value: &JsValue) -> bool {
         match value {
             JsValue::HostFunction(_) => true,
-            JsValue::Object(id) => self.get_object(*id).is_ok_and(|object| {
-                matches!(
-                    object.kind,
-                    ObjectKind::Function { .. }
-                        | ObjectKind::Builtin(_)
-                        | ObjectKind::Bound { .. }
-                        | ObjectKind::IsHtmlDda
-                        | ObjectKind::PromiseFunction(_)
-                )
+            JsValue::Object(id) => self.get_object(*id).is_ok_and(|object| match &object.kind {
+                ObjectKind::Function { .. }
+                | ObjectKind::Builtin(_)
+                | ObjectKind::Bound { .. }
+                | ObjectKind::IsHtmlDda
+                | ObjectKind::PromiseFunction(_) => true,
+                ObjectKind::Proxy(data) => data.callable,
+                _ => false,
             }),
             _ => false,
         }
     }
     fn type_of(&self, value: &JsValue) -> &'static str {
         if let JsValue::Object(id) = value
-            && self.get_object(*id).is_ok_and(|object| {
-                matches!(
-                    object.kind,
-                    ObjectKind::Function { .. }
-                        | ObjectKind::Builtin(_)
-                        | ObjectKind::Bound { .. }
-                        | ObjectKind::PromiseFunction(_)
-                )
+            && self.get_object(*id).is_ok_and(|object| match &object.kind {
+                ObjectKind::Function { .. }
+                | ObjectKind::Builtin(_)
+                | ObjectKind::Bound { .. }
+                | ObjectKind::PromiseFunction(_) => true,
+                ObjectKind::Proxy(data) => data.callable,
+                _ => false,
             })
         {
             return "function";
@@ -4121,6 +4209,9 @@ impl JsRuntime {
                 && let Some(index) = typed_arrays::canonical_index(name)
             {
                 return self.typed_descriptor(view, name, index);
+            }
+            if matches!(object.kind, ObjectKind::Proxy(_)) {
+                return Err(proxy::native_path());
             }
             if let Some(property) = Self::object_own_descriptor(object, name) {
                 return Ok(Some(property));
@@ -5001,6 +5092,7 @@ impl JsRuntime {
         self.initialize_collections()?;
         self.initialize_weak_collections()?;
         self.initialize_weak_refs()?;
+        self.initialize_proxy()?;
         self.initialize_generators()?;
         self.initialize_promises()?;
         self.initialize_async_generators()?;
@@ -5023,6 +5115,14 @@ impl JsRuntime {
         }
         if Self::is_weak_ref_builtin(name) {
             return self.call_weak_ref_builtin(name, this, args);
+        }
+        if Self::is_proxy_builtin(name) {
+            return self.call_proxy_builtin(name, this, args, destination, construct, host);
+        }
+        if self.proxies_exist()
+            && let Some(result) = self.proxy_builtin(name, &this, &args, destination, host)?
+        {
+            return Ok(result);
         }
         if matches!(
             name,
@@ -5154,7 +5254,7 @@ impl JsRuntime {
             return self.call_object_spread_builtin(name, args);
         }
         if name == "[[arrayGeneric]]" {
-            return self.call_array_generic_intrinsic(args);
+            return self.call_array_generic_intrinsic(args, destination, host);
         }
         if name == "[[arrayCopy]]" {
             return self.call_array_copy_intrinsic(args, destination, host);
@@ -6969,6 +7069,9 @@ impl JsRuntime {
                 .filter(|id| *id != 0),
         );
         pending.extend(self.kept_objects.iter().copied());
+        if self.proxies.intrinsic != 0 {
+            pending.push(self.proxies.intrinsic);
+        }
         pending.extend(
             self.iterator_intrinsics
                 .iter()
@@ -7281,6 +7384,12 @@ impl JsRuntime {
                             pending.value(&JsValue::Symbol(symbol.clone()))
                         }
                         ObjectKind::FinalizationRegistry(state) => state.trace(&mut pending),
+                        ObjectKind::Proxy(data) => {
+                            if let Some((target, handler)) = data.pair {
+                                pending.push(target);
+                                pending.push(handler);
+                            }
+                        }
                         ObjectKind::CollectionIterator(state) => state.trace(&mut pending),
                         ObjectKind::ArgumentList(state) => state.trace(&mut pending),
                         ObjectKind::ObjectSpread(state) => state.trace(&mut pending),
@@ -7697,6 +7806,9 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         }
                         ObjectKind::FinalizationRegistry(state) => {
                             state.heap_bytes() + property_spare_bytes(object)
+                        }
+                        ObjectKind::Proxy(_) => {
+                            std::mem::size_of::<proxy::ProxyData>() + property_spare_bytes(object)
                         }
                         ObjectKind::CollectionIterator(state) => {
                             state.heap_bytes() + property_spare_bytes(object)
