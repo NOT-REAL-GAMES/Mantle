@@ -140,6 +140,8 @@ mod typed_arrays;
 mod weak_collections;
 #[path = "weak_gc.rs"]
 mod weak_gc;
+#[path = "weak_refs.rs"]
+mod weak_refs;
 pub use inspection::JsExceptionInfo;
 
 const MAX_HEAP: usize = 32 * 1024 * 1024;
@@ -412,6 +414,9 @@ enum ObjectKind {
     IteratorWrapper(u64),
     Collection(Box<collections::Collection>),
     WeakCollection(Box<weak_collections::WeakCollection>),
+    /// None once the collector found the target unreachable.
+    WeakRef(Option<weak_refs::WeakTarget>),
+    FinalizationRegistry(Box<weak_refs::FinalizationRegistry>),
     CollectionIterator(Box<collections::CollectionIterator>),
     ArgumentList(Box<arguments_list::ArgumentList>),
     ObjectSpread(Box<object_spread::SpreadState>),
@@ -675,6 +680,14 @@ pub struct JsRuntime {
     iterator_intrinsics: [u64; 9],
     collection_intrinsics: [u64; 7],
     weak_collection_intrinsics: [u64; 5],
+    /// WeakRef and FinalizationRegistry constructors, prototypes and operation.
+    weak_ref_intrinsics: [u64; 5],
+    /// Every live WeakRef and FinalizationRegistry object; not a root.
+    weak_cells: BTreeSet<u64>,
+    /// KeptObjects of the running job: strong roots until it ends.
+    kept_objects: BTreeSet<u64>,
+    /// A collection moved held values to a registry's ready queue.
+    finalization_pending: bool,
     iterator_constructor: u64,
     iterator_helper_prototype: u64,
     iterator_wrapper_prototype: u64,
@@ -789,6 +802,10 @@ impl JsRuntime {
             iterator_intrinsics: [0; 9],
             collection_intrinsics: [0; 7],
             weak_collection_intrinsics: [0; 5],
+            weak_ref_intrinsics: [0; 5],
+            weak_cells: BTreeSet::new(),
+            kept_objects: BTreeSet::new(),
+            finalization_pending: false,
             iterator_constructor: 0,
             iterator_helper_prototype: 0,
             iterator_wrapper_prototype: 0,
@@ -1082,6 +1099,7 @@ impl JsRuntime {
         self.jobs.clear();
         self.microtasks.clear();
         self.retained.clear();
+        self.cancel_weak_job();
         self.job_active = false;
     }
     pub fn run(&mut self, host: &mut impl JsHost) -> Result<JsRunResult, JsError> {
@@ -1210,6 +1228,7 @@ impl JsRuntime {
                     if let Some(task) = self.microtasks.pop_front() {
                         Some(task)
                     } else {
+                        self.finish_weak_job()?;
                         self.job_active = false;
                         self.stats.jobs_completed += 1;
                         return Ok(if self.jobs.is_empty() {
@@ -3678,6 +3697,15 @@ impl JsRuntime {
                         host,
                     );
                 }
+                if matches!(name.as_str(), "WeakRef" | "FinalizationRegistry") {
+                    return self.construct_weak_ref(
+                        name == "FinalizationRegistry",
+                        args,
+                        new_target,
+                        destination,
+                        host,
+                    );
+                }
                 if name == "Iterator" {
                     return self.call_iterator_helper_builtin(
                         &name,
@@ -4972,6 +5000,7 @@ impl JsRuntime {
         self.initialize_iterator_helpers()?;
         self.initialize_collections()?;
         self.initialize_weak_collections()?;
+        self.initialize_weak_refs()?;
         self.initialize_generators()?;
         self.initialize_promises()?;
         self.initialize_async_generators()?;
@@ -4991,6 +5020,9 @@ impl JsRuntime {
     ) -> Result<InvocationResult, Fault> {
         if Self::is_weak_collection_builtin(name) {
             return self.call_weak_collection_builtin(name, this, args, destination, host);
+        }
+        if Self::is_weak_ref_builtin(name) {
+            return self.call_weak_ref_builtin(name, this, args);
         }
         if matches!(
             name,
@@ -6931,6 +6963,13 @@ impl JsRuntime {
                 .filter(|id| *id != 0),
         );
         pending.extend(
+            self.weak_ref_intrinsics
+                .iter()
+                .copied()
+                .filter(|id| *id != 0),
+        );
+        pending.extend(self.kept_objects.iter().copied());
+        pending.extend(
             self.iterator_intrinsics
                 .iter()
                 .copied()
@@ -7055,6 +7094,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.iterator_intrinsics)
             + std::mem::size_of_val(&self.collection_intrinsics)
             + std::mem::size_of_val(&self.weak_collection_intrinsics)
+            + self.weak_ref_root_bytes()
             + 4 * std::mem::size_of::<u64>()
             + std::mem::size_of_val(&self.spread_intrinsics)
             + std::mem::size_of_val(&self.object_utility_intrinsics)
@@ -7236,6 +7276,11 @@ impl JsRuntime {
                                 }
                             }
                         }
+                        // A WeakRef never traces its object target.
+                        ObjectKind::WeakRef(Some(weak_refs::WeakTarget::Symbol(symbol))) => {
+                            pending.value(&JsValue::Symbol(symbol.clone()))
+                        }
+                        ObjectKind::FinalizationRegistry(state) => state.trace(&mut pending),
                         ObjectKind::CollectionIterator(state) => state.trace(&mut pending),
                         ObjectKind::ArgumentList(state) => state.trace(&mut pending),
                         ObjectKind::ObjectSpread(state) => state.trace(&mut pending),
@@ -7275,7 +7320,9 @@ impl JsRuntime {
                 bytes = bytes.saturating_sub(before.saturating_sub(state.heap_bytes()));
             }
         }
+        self.prune_weak_refs();
         self.heap.sweep();
+        self.sweep_weak_refs();
         self.async_states.retain(|id| self.heap.get(id).is_some());
         bytes = bytes.saturating_add(self.program_owned_bytes);
         self.stats.owned_heap_bytes = bytes;
@@ -7642,6 +7689,13 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                             state.heap_bytes() + property_spare_bytes(object)
                         }
                         ObjectKind::WeakCollection(state) => {
+                            state.heap_bytes() + property_spare_bytes(object)
+                        }
+                        ObjectKind::WeakRef(_) => {
+                            std::mem::size_of::<weak_refs::WeakTarget>()
+                                + property_spare_bytes(object)
+                        }
+                        ObjectKind::FinalizationRegistry(state) => {
                             state.heap_bytes() + property_spare_bytes(object)
                         }
                         ObjectKind::CollectionIterator(state) => {
