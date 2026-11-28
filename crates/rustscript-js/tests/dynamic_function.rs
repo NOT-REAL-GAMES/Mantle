@@ -231,6 +231,17 @@ fn dynamic_functions_keep_normal_metadata_constructibility_and_new_target() {
 }
 
 #[test]
+fn dynamic_functions_report_the_synthesized_source_text() {
+    check(
+        r#"
+        var plain = Function("a", "b", "return a + b"), empty = new Function();
+        var result = plain.toString() === "function anonymous(a,b\n) {\nreturn a + b\n}"
+            && empty.toString() === "function anonymous(\n) {\n\n}";
+    "#,
+    );
+}
+
+#[test]
 fn derived_function_constructor_uses_derived_prototype_after_compilation() {
     check(
         r#"

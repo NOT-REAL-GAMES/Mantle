@@ -780,6 +780,7 @@ fn descriptor_reads_live_mapped_argument_and_delete_removes_the_mapping() {
     let mut vm = JsRuntime::new(JsLimits::default());
     let program = vm
         .add_program(JsProgram {
+            source: None,
             source_url: "fixture:reflect-mapped.js".into(),
             entry: 0,
             functions: vec![JsFunction {

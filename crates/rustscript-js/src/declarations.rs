@@ -86,6 +86,8 @@ impl Compiler<'_> {
             || function.r#async
             || f.function.strict
             || f.annex_blocked.contains_key(&name)
+            // A function's own `arguments` binding is never replaced.
+            || name == "arguments" && f.function.name != "<script>"
         {
             return Ok(());
         }

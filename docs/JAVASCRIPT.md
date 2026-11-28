@@ -552,6 +552,26 @@ accept the lexical eval context reports direct eval inside `with` as unsupported
 instead of resolving names without the binding object. A sloppy assignment whose
 right operand calls `eval` also captures its identifier Reference first, so a
 variable the eval declares cannot redirect the store.
+
+`Function.prototype.toString` returns the exact source text of a guest function.
+A compiled program retains its source text together with one byte range per
+function, and the text counts toward the program's accounted heap bytes. A
+function or arrow reports its own text, a method or accessor reports its whole
+definition without a leading `static`, a class constructor reports the class,
+and a function made by a Function constructor reports the synthesized
+`function anonymous(a,b\n) {\nbody\n}` text. Built-in functions, bound functions
+and programs assembled without source text report `function () { [native code] }`.
+
+Global declarations follow GlobalDeclarationInstantiation and
+EvalDeclarationInstantiation: every function declared by a script or a sloppy
+eval at global scope is admitted before any binding is created (a
+non-configurable property must be writable, enumerable data), a rejected
+declaration is a TypeError and leaves no earlier declaration behind, and an
+admitted function redefines a configurable property as writable and enumerable
+data. A new var name on a non-extensible global object is a TypeError. Eval
+declarations may reuse the name of a simple catch parameter. `for-in` does not
+visit a key that was deleted after the keys were collected, and sloppy `super`
+property assignment ignores a rejected assignment where strict code throws.
 Large ordinary-array setup and typed-array construction can still exhaust the
 unchanged active-time budget; no bulk-operation speed guarantee is established.
 
@@ -838,8 +858,10 @@ and can yield or collect through ordinary VM frames. Copied properties become
 writable, enumerable, configurable own data properties without invoking inherited
 setters. Symbol keys retain their identities, and string sources expose UTF-16
 code units, including lone surrogates. Null and undefined sources are empty.
-A copied `__proto__` key is ordinary data; colon-form prototype initializers
-remain unsupported. Native host objects and functions are explicitly unsupported
+A copied `__proto__` key is ordinary data. A colon-form `__proto__: value` entry
+sets the new object's prototype when the value is an object or null and is
+otherwise ignored; it defines no property and does not name an anonymous
+function value. Native host objects and functions are explicitly unsupported
 spread/rest sources until their own-property
 descriptor interface is implemented.
 
@@ -1091,9 +1113,8 @@ Finally handlers preserve pending normal, return, throw and labeled loop-exit
 completions. Cleanup can replace a pending completion through its own abrupt exit;
 fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
-The supported language is incomplete: colon-form object-literal `__proto__`
-initializers and explicit resource-management declarations (`using`/`await using`)
-are explicit compilation errors. Nullish coalescing, logical assignment and
+The supported language is incomplete: explicit resource-management declarations
+(`using`/`await using`) are explicit compilation errors. Nullish coalescing, logical assignment and
 optional chains lower to ordinary strict comparisons and jumps: an optional link
 on undefined or null leaves its whole chain, `(a?.b)()` keeps `a` as receiver,
 `delete a?.b` yields true when short-circuited, and `eval?.()` is an indirect

@@ -197,9 +197,7 @@ fn yielding_function_strings_preserve_intrinsics_and_synchronous_is_nan_guards()
         var result=isNaN(parseInt) && isNaN(isNaN) && isNaN(bound) &&
             String.prototype.trim.call(parseInt)===Function.prototype.toString.call(parseInt) &&
             String.prototype.trim.call(bound)===Function.prototype.toString.call(bound);
-        try{String.prototype.trim.call(function guest(){});}
-        catch(e){sourceBoundary=e instanceof TypeError &&
-            e.message==='original guest function source is not yet retained for Function.prototype.toString';}
+        sourceBoundary=String.prototype.trim.call(function guest(){})==='function guest(){}';
         bound.toString=function(){calls++;receiver=this===bound;return ' 42 ';};
         result=result && String.prototype.trim.call(bound)==='42' && receiver && calls===1;
         try{isNaN(bound);}catch(e){if(e.name==='UnsupportedError')rejected++;}

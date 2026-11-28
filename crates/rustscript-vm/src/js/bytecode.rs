@@ -7,6 +7,16 @@ pub struct JsProgram {
     pub source_url: String,
     pub functions: Vec<JsFunction>,
     pub entry: u32,
+    /// The text this program was compiled from, for Function.prototype.toString.
+    /// Programs assembled without source text leave it empty.
+    pub source: Option<JsProgramSource>,
+}
+/// Retained source text and the part of it that defines each function.
+#[derive(Clone, Debug)]
+pub struct JsProgramSource {
+    pub text: Arc<str>,
+    /// UTF-8 byte range per function, indexed like `JsProgram::functions`.
+    pub spans: Vec<Option<(u32, u32)>>,
 }
 /// A separately admitted Function-constructor body. The wrapper entry is never
 /// executed: the VM creates this function directly in the realm's global scope.
@@ -199,6 +209,13 @@ pub enum JsInstruction {
         name: String,
     },
     SetName {
+        name: String,
+        src: u16,
+    },
+    /// Initialize a body-level function declaration. In global code this is
+    /// CreateGlobalFunctionBinding, which redefines a configurable property;
+    /// elsewhere it assigns like `SetName`.
+    DeclareFunction {
         name: String,
         src: u16,
     },
@@ -428,6 +445,12 @@ pub enum JsInstruction {
         function: u16,
         home: u16,
     },
+    /// An object literal's `__proto__: value` entry: an Object or null value
+    /// becomes the new object's prototype and any other value is ignored.
+    LiteralPrototype {
+        object: u16,
+        value: u16,
+    },
     SetFunctionName {
         function: u16,
         key: u16,
@@ -611,6 +634,13 @@ pub enum JsInstruction {
         dst: u16,
         object: u16,
     },
+    /// Whether a key collected by `ForInKeys` is still a property of the
+    /// object or its prototypes, so keys deleted mid-loop are skipped.
+    ForInPresent {
+        dst: u16,
+        object: u16,
+        key: u16,
+    },
 }
 
 /// Reject malformed control flow and register references before execution.
@@ -622,6 +652,18 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
         || program.entry as usize >= program.functions.len()
     {
         return Err(fail("invalid function table"));
+    }
+    if let Some(source) = &program.source {
+        let valid = |&(start, end): &(u32, u32)| {
+            start <= end
+                && source.text.is_char_boundary(start as usize)
+                && source.text.is_char_boundary(end as usize)
+        };
+        if source.spans.len() != program.functions.len()
+            || !source.spans.iter().flatten().all(valid)
+        {
+            return Err(fail("function source ranges do not match the program"));
+        }
     }
     let mut total = 0usize;
     for function in &program.functions {
@@ -932,6 +974,7 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     registers.extend([*src, *enabled]);
                 }
                 JsInstruction::SetName { src, .. }
+                | JsInstruction::DeclareFunction { src, .. }
                 | JsInstruction::RequireObjectCoercible { value: src }
                 | JsInstruction::AsyncIteratorClose { iterator: src }
                 | JsInstruction::IteratorClose { iterator: src }
@@ -970,6 +1013,9 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 }
                 JsInstruction::MakeMethod { function, home } => {
                     registers.extend([*function, *home])
+                }
+                JsInstruction::LiteralPrototype { object, value } => {
+                    registers.extend([*object, *value])
                 }
                 JsInstruction::SetFunctionName { function, key, .. } => {
                     registers.extend([*function, *key])
@@ -1057,6 +1103,9 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     }
                 }
                 JsInstruction::ForInKeys { dst, object } => registers.extend([*dst, *object]),
+                JsInstruction::ForInPresent { dst, object, key } => {
+                    registers.extend([*dst, *object, *key])
+                }
             }
             if registers.iter().any(|r| *r >= function.register_count) {
                 return Err(fail("register out of range"));

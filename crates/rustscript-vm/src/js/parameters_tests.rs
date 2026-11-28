@@ -32,6 +32,7 @@ fn frame(vm: &mut JsRuntime, function: JsFunction, args: Vec<JsValue>) {
     script.code = vec![I::Return { value: 0 }];
     let program = vm
         .add_program(JsProgram {
+            source: None,
             source_url: "fixture:parameter-storage.js".into(),
             functions: vec![script, function],
             entry: 0,

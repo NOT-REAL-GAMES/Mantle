@@ -138,6 +138,7 @@ impl Compiler<'_> {
         let constructor = if let Some(constructor) = constructor {
             let strict = f.function.strict;
             f.function.strict = true;
+            self.source_override = Some(class.span);
             let result = self.function(f, &constructor.value);
             f.function.strict = strict;
             result?
@@ -148,6 +149,7 @@ impl Compiler<'_> {
             let index = self.functions.len() as u32;
             self.functions
                 .push(Self::empty(String::new(), vec![], true));
+            self.spans.push(Some((class.span.start, class.span.end)));
             let mut builder = FunctionBuilder {
                 function: Self::empty(String::new(), vec![], true),
                 await_allowed: false,
@@ -231,6 +233,7 @@ impl Compiler<'_> {
                     };
                     let strict = f.function.strict;
                     f.function.strict = true;
+                    self.source_override = Some(self.method_source(method));
                     let result = self.function(f, &method.value);
                     f.function.strict = strict;
                     let function = result?;
@@ -307,6 +310,33 @@ impl Compiler<'_> {
         Ok(dst)
     }
 
+    /// A method's source text starts after any `static` keyword.
+    fn method_source(&self, method: &MethodDefinition<'_>) -> Span {
+        let mut span = method.span;
+        if method.r#static {
+            let text = &self.source[span.start as usize..span.end as usize];
+            let rest = text.strip_prefix("static").unwrap_or(text);
+            let mut skipped = text.len() - rest.len();
+            loop {
+                let rest = &text[skipped..];
+                let trimmed = rest.trim_start();
+                skipped += rest.len() - trimmed.len();
+                let rest = &text[skipped..];
+                if rest.starts_with("//") {
+                    skipped += rest
+                        .find(['\n', '\r', '\u{2028}', '\u{2029}'])
+                        .unwrap_or(rest.len());
+                } else if let Some(comment) = rest.strip_prefix("/*") {
+                    skipped += comment.find("*/").map_or(rest.len(), |end| end + 4);
+                } else {
+                    break;
+                }
+            }
+            span.start += skipped as u32;
+        }
+        span
+    }
+
     fn field_initializer(&mut self, expression: &Expression<'_>) -> R<u32> {
         let span = expression.span();
         if self.functions.len() >= self.limits.functions {
@@ -316,6 +346,7 @@ impl Compiler<'_> {
         let params = vec!["[[fieldKey]]".into()];
         self.functions
             .push(Self::empty(String::new(), params.clone(), true));
+        self.spans.push(None);
         let mut builder = FunctionBuilder {
             function: Self::empty(String::new(), params, true),
             await_allowed: false,

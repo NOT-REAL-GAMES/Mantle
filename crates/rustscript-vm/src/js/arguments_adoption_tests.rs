@@ -242,6 +242,7 @@ fn bound_transfer_from_old_heap_list_preserves_payload_without_debt_underflow() 
 fn old_list_receipt_promotes_into_forwarding_frame_without_fresh_payload_debt() {
     let mut vm = JsRuntime::new(JsLimits::default());
     let program = JsProgram {
+        source: None,
         source_url: "fixture:old-argument-receipt.js".into(),
         entry: 0,
         functions: vec![JsFunction {

@@ -318,16 +318,21 @@ fn compiler_worker_reports_active_time_for_success_and_rejected_input() {
 }
 
 #[test]
-fn unsupported_prototype_syntax_is_not_silently_reinterpreted() {
-    for source in ["var o={__proto__:null};", "var o={'__proto__':null};"] {
-        let error = compile(
-            "fixture:unsupported.js",
-            source,
-            SourceTrust::UntrustedDocument,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, rustscript_js::DiagnosticKind::Unsupported);
-    }
+fn literal_prototype_entries_set_the_prototype_without_defining_a_property() {
+    number(
+        "var p={x:42},a={__proto__:p},b={'__proto__':null},c={__proto__:7,y:1};\
+         var result=Object.getPrototypeOf(a)===p&&Object.getPrototypeOf(b)===null&&\
+         Object.getPrototypeOf(c)===Object.prototype&&Object.keys(a).length===0&&\
+         Object.keys(c).join()==='y'&&({__proto__:function(){}}).__proto__.name===''?a.x:0;",
+        42.0,
+    );
+    let error = compile(
+        "fixture:duplicate-proto.js",
+        "var o={__proto__:null,'__proto__':null};",
+        SourceTrust::UntrustedDocument,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, rustscript_js::DiagnosticKind::Syntax);
     // Computed keys and shorthand use ordinary data-property semantics.
     number("var __proto__=42;var result=({__proto__}).__proto__;", 42.0);
     number("var result=({['__proto__']:42}).__proto__;", 42.0);

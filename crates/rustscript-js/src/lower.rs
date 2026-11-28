@@ -3,7 +3,7 @@ use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 use rustscript_vm::js::{
     JsBinaryOp as B, JsClassMethodKind, JsConstant as C, JsFunction, JsInstruction as I,
-    JsLexicalBinding, JsLocation, JsParameterPlan, JsProgram, JsUnaryOp as U,
+    JsLexicalBinding, JsLocation, JsParameterPlan, JsProgram, JsProgramSource, JsUnaryOp as U,
 };
 
 #[path = "bindings.rs"]
@@ -59,6 +59,12 @@ struct Compiler<'s> {
     /// Enclosing `with` statements, counted through nested functions. Direct
     /// eval code starts at one when its caller is inside a `with` statement.
     with_depth: usize,
+    /// Source range per function, indexed like `functions`; internal helper
+    /// functions have none.
+    spans: Vec<Option<(u32, u32)>>,
+    /// Replaces the next function's own span: a method reports its whole
+    /// definition and a class constructor reports the class.
+    source_override: Option<Span>,
 }
 enum Arguments {
     Fixed(Vec<u16>),
@@ -136,6 +142,8 @@ pub(crate) fn compile(
             )
         }),
         with_depth: usize::from(in_with),
+        spans: vec![],
+        source_override: None,
     };
     let strict = inherited_strict
         || ast.source_type.is_module()
@@ -148,6 +156,10 @@ pub(crate) fn compile(
         source_url: url.into(),
         functions: c.functions,
         entry,
+        source: Some(JsProgramSource {
+            text: source.into(),
+            spans: c.spans,
+        }),
     })
 }
 impl Compiler<'_> {
@@ -259,6 +271,11 @@ impl Compiler<'_> {
         let index = self.functions.len() as u32;
         self.functions
             .push(Self::empty(name.clone(), params.clone(), strict));
+        let source = self
+            .source_override
+            .take()
+            .or(parameters.is_some().then_some(span));
+        self.spans.push(source.map(|span| (span.start, span.end)));
         let mut f = FunctionBuilder {
             function: Self::empty(name, params, strict),
             await_allowed: async_function,
@@ -510,6 +527,7 @@ impl Compiler<'_> {
             params.clone(),
             parent.function.strict,
         ));
+        self.spans.push(Some((arrow.span.start, arrow.span.end)));
         let mut builder = FunctionBuilder {
             function: Self::empty(String::new(), params, parent.function.strict),
             await_allowed: arrow.r#async,
@@ -560,7 +578,7 @@ impl Compiler<'_> {
                     let function = self.function(f, fun)?;
                     let dst = self.reg(f, fun.span)?;
                     self.emit(f, I::Closure { dst, function }, fun.span)?;
-                    self.emit(f, I::SetName { name, src: dst }, fun.span)?;
+                    self.emit(f, I::DeclareFunction { name, src: dst }, fun.span)?;
                 } else {
                     self.annex_declaration(f, fun)?;
                 }
@@ -968,6 +986,25 @@ impl Compiler<'_> {
                     },
                     span,
                 )?;
+                // A key deleted since the keys were collected is not visited.
+                let present = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::ForInPresent {
+                        dst: present,
+                        object,
+                        key,
+                    },
+                    span,
+                )?;
+                let skip = self.emit(
+                    f,
+                    I::JumpIfFalse {
+                        condition: present,
+                        target: 0,
+                    },
+                    span,
+                )?;
                 let iteration = self.enter_lexicals(f, bindings.clone(), span)?;
                 match &v.left {
                     ForStatementLeft::VariableDeclaration(d) if d.declarations.len() == 1 => {
@@ -988,6 +1025,7 @@ impl Compiler<'_> {
                 self.statement(f, &v.body, &[])?;
                 self.leave_lexicals(f, iteration, span)?;
                 let next = f.function.code.len();
+                Self::patch(f, skip, next);
                 self.emit(
                     f,
                     I::Binary {
@@ -1697,6 +1735,7 @@ impl Compiler<'_> {
         let index = self.functions.len() as u32;
         self.functions
             .push(Self::empty(String::new(), vec![], true));
+        self.spans.push(None);
         let mut builder = FunctionBuilder {
             function: Self::empty(String::new(), vec![], true),
             await_allowed: f.await_allowed,
@@ -2183,10 +2222,11 @@ impl Compiler<'_> {
                         && !p.method
                         && p.key.is_specific_static_name("__proto__")
                     {
-                        return Err(self.err(
-                            p.span,
-                            "object-literal __proto__ initializers are not supported yet",
-                        ));
+                        // Sets the prototype without defining a property, and
+                        // without naming an anonymous function value.
+                        let value = self.expr(f, &p.value)?;
+                        self.emit(f, I::LiteralPrototype { object: dst, value }, p.span)?;
+                        continue;
                     }
                     let key = self.key(f, &p.key)?;
                     let value = if let Expression::ClassExpression(class) =
@@ -2195,6 +2235,9 @@ impl Compiler<'_> {
                     {
                         self.class_expression_key(f, class, Some(key))?
                     } else {
+                        if p.method || p.kind != PropertyKind::Init {
+                            self.source_override = Some(p.span);
+                        }
                         self.expr(f, &p.value)?
                     };
                     if p.method || p.kind != PropertyKind::Init {
