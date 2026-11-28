@@ -61,6 +61,17 @@ rejected for insertion. Queries with primitive or registered-Symbol keys return
 false/undefined without conversion. Native host-object keys remain explicitly
 unsupported until their host lifetime has a weak-ownership contract.
 
+WeakRef and FinalizationRegistry accept the same targets. The collector never
+traces an object target or unregister token: after marking it clears a WeakRef
+whose target is unreachable and moves the held value of each dead registry cell
+to that registry's ready queue, without allocating. A target returned by `deref`
+or passed to `new WeakRef` is a root until the running job and its microtasks
+finish (KeptObjects). When a job ends, one cleanup job is queued per registry
+with ready values and calls its callback once per held value; a full job queue
+defers this to a later job end instead of failing. Symbol targets keep their
+Symbol alive, so they are never reported dead, and an unreachable registry
+never runs cleanup. `cleanupSome` is not part of ES2025 and is absent.
+
 The collector treats a WeakMap value as reachable only if both the map and key
 are reachable. Its incidence index handles chains across maps without repeated
 whole-heap scans, including Symbol keys retained by properties, suspended frames
@@ -679,7 +690,7 @@ and retained capacity is charged to the heap. Live iterators track monotonic
 insertion identities, so deletion, reinsertion and `clear` preserve traversal
 semantics without retaining a growing list of deleted entries. Exhausted
 iterators release their collection root and cannot resume after later insertion.
-Weak collections require separate weak ownership semantics and remain absent.
+WeakMap and WeakSet are described above with the collector.
 
 Collection constructors preserve `newTarget`, capture the mutable adder before
 acquiring an input iterator, and retain the specified IteratorClose boundaries.
