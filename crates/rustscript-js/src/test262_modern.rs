@@ -1472,11 +1472,11 @@ mod tests {
     }
     #[test]
     fn unsupported_lowering_and_dynamic_compilation_are_not_syntax_passes() {
-        let mut request = input("var value = object?.property;", "sloppy");
+        let mut request = input("var value = @decorator class {};", "sloppy");
         request["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
         category(&case(request), "unsupported");
         let report = case(input(
-            "try{eval('var value = object?.property;');}catch(e){}",
+            "try{eval('var value = @decorator class {};');}catch(e){}",
             "sloppy",
         ));
         category(&report, "unsupported");

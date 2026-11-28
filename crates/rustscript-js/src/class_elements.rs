@@ -8,10 +8,10 @@ impl Compiler<'_> {
         f: &mut FunctionBuilder,
         member: &PrivateFieldExpression<'_>,
     ) -> R<Place> {
-        if member.optional {
-            return Err(self.err(member.span, "optional chaining is unsupported"));
-        }
         let object = self.expr(f, &member.object)?;
+        if member.optional {
+            self.chain_guard(f, object, member.span)?;
+        }
         Ok(Place::Private {
             object,
             name: member.field.name.to_string(),
@@ -158,6 +158,7 @@ impl Compiler<'_> {
                 annex_blocked: BTreeMap::new(),
                 annex_names: BTreeMap::new(),
                 annex_declarations: BTreeMap::new(),
+                chain_exits: Vec::new(),
             };
             let value = self.reg(&mut builder, class.span)?;
             if superclass.is_some() {
@@ -324,6 +325,7 @@ impl Compiler<'_> {
             annex_blocked: BTreeMap::new(),
             annex_names: BTreeMap::new(),
             annex_declarations: BTreeMap::new(),
+            chain_exits: Vec::new(),
         };
         let key = self.reg(&mut builder, span)?;
         self.emit(

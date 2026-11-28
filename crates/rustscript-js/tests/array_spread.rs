@@ -1,4 +1,4 @@
-use rustscript_js::{DiagnosticKind, SourceTrust, compile};
+use rustscript_js::{SourceTrust, compile};
 use rustscript_vm::js::{JsEmptyHost, JsError, JsLimits, JsRunResult, JsRuntime, JsValue};
 
 fn runtime_at(url: &str, source: &str, limits: JsLimits) -> JsRuntime {
@@ -200,7 +200,7 @@ fn retained_spread_values_cannot_bypass_accounted_heap_limit() {
 }
 
 #[test]
-fn async_spread_and_async_generators_run_while_optional_calls_stay_explicit() {
+fn async_spread_async_generators_and_optional_call_spread_run() {
     result(
         "var result=false;async function f(){return [0,...await [1,2],3];}f().then(function(values){result=values.length===4&&values.join(',')==='0,1,2,3';});",
         JsValue::Boolean(true),
@@ -209,15 +209,8 @@ fn async_spread_and_async_generators_run_while_optional_calls_stay_explicit() {
         "var result=false;async function* f(){yield [0,...await [1,2],3];}f().next().then(function(step){result=!step.done&&step.value.join(',')==='0,1,2,3';});",
         JsValue::Boolean(true),
     );
-    let diagnostic = compile(
-        "fixture:other-spread.js",
-        "function f(){}f?.(...[1]);",
-        SourceTrust::TrustedFixture,
-    )
-    .unwrap_err();
-    assert_eq!(
-        diagnostic.kind,
-        DiagnosticKind::Unsupported,
-        "{diagnostic:?}"
+    result(
+        "var seen;function f(){seen=[...arguments].join(',');}var none=null;none?.(...[9]);f?.(...[1,2]);var result=seen==='1,2';",
+        JsValue::Boolean(true),
     );
 }

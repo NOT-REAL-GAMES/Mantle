@@ -38,6 +38,8 @@ struct FunctionBuilder {
     annex_blocked: BTreeMap<String, usize>,
     annex_names: BTreeMap<String, u16>,
     annex_declarations: BTreeMap<u32, u16>,
+    /// Short-circuit jumps of the optional chains being lowered, innermost last.
+    chain_exits: Vec<Vec<usize>>,
 }
 struct Compiler<'s> {
     url: &'s str,
@@ -249,6 +251,7 @@ impl Compiler<'_> {
             annex_blocked: BTreeMap::new(),
             annex_names: BTreeMap::new(),
             annex_declarations: BTreeMap::new(),
+            chain_exits: Vec::new(),
         };
         f.function.arrow = arrow;
         f.function.generator = generator;
@@ -490,6 +493,7 @@ impl Compiler<'_> {
             annex_blocked: BTreeMap::new(),
             annex_names: BTreeMap::new(),
             annex_declarations: BTreeMap::new(),
+            chain_exits: Vec::new(),
         };
         builder.function.arrow = true;
         builder.function.async_function = arrow.r#async;
@@ -1450,14 +1454,15 @@ impl Compiler<'_> {
             AssignmentTarget::AssignmentTargetIdentifier(v) => Ok(Place::Name(v.name.to_string())),
             AssignmentTarget::PrivateFieldExpression(v) => self.private_place(f, v),
             AssignmentTarget::StaticMemberExpression(v) => {
-                let (place, _) = self.member_place(f, &v.object, false, |c, f| {
+                let (place, _) = self.member_place(f, &v.object, v.optional, false, |c, f| {
                     c.text(f, v.property.name.as_str(), v.span)
                 })?;
                 Ok(place)
             }
             AssignmentTarget::ComputedMemberExpression(v) => {
-                let (place, _) =
-                    self.member_place(f, &v.object, true, |c, f| c.expr(f, &v.expression))?;
+                let (place, _) = self.member_place(f, &v.object, v.optional, true, |c, f| {
+                    c.expr(f, &v.expression)
+                })?;
                 Ok(place)
             }
             _ => Err(self.err(target.span(), "unsupported assignment target")),
@@ -1474,14 +1479,15 @@ impl Compiler<'_> {
             }
             SimpleAssignmentTarget::PrivateFieldExpression(v) => self.private_place(f, v),
             SimpleAssignmentTarget::StaticMemberExpression(v) => {
-                let (place, _) = self.member_place(f, &v.object, false, |c, f| {
+                let (place, _) = self.member_place(f, &v.object, v.optional, false, |c, f| {
                     c.text(f, v.property.name.as_str(), v.span)
                 })?;
                 Ok(place)
             }
             SimpleAssignmentTarget::ComputedMemberExpression(v) => {
-                let (place, _) =
-                    self.member_place(f, &v.object, true, |c, f| c.expr(f, &v.expression))?;
+                let (place, _) = self.member_place(f, &v.object, v.optional, true, |c, f| {
+                    c.expr(f, &v.expression)
+                })?;
                 Ok(place)
             }
             _ => Err(self.err(target.span(), "unsupported update target")),
@@ -1508,6 +1514,7 @@ impl Compiler<'_> {
         &mut self,
         f: &mut FunctionBuilder,
         object: &Expression<'_>,
+        optional: bool,
         computed: bool,
         key: impl FnOnce(&mut Self, &mut FunctionBuilder) -> R<u16>,
     ) -> R<(Place, u16)> {
@@ -1528,7 +1535,11 @@ impl Compiler<'_> {
                 receiver,
             ))
         } else {
+            let span = object.span();
             let object = self.expr(f, object)?;
+            if optional {
+                self.chain_guard(f, object, span)?;
+            }
             let key = key(self, f)?;
             Ok((
                 Place::Property {
@@ -1568,6 +1579,27 @@ impl Compiler<'_> {
                 )?;
             }
             Ok(value)
+        }
+    }
+    /// Evaluates the right operand of `=`, `&&=`, `||=` or `??=`. An anonymous
+    /// function or class assigned to an unparenthesized identifier takes its name.
+    fn assigned_value(
+        &mut self,
+        f: &mut FunctionBuilder,
+        target: &AssignmentTarget<'_>,
+        expression: &Expression<'_>,
+        assignment: Span,
+    ) -> R<u16> {
+        match target {
+            // The parser keeps no node for a parenthesized target such as
+            // `(fn) = function() {}`, which must stay anonymous. Its identifier
+            // then starts after the assignment expression does.
+            AssignmentTarget::AssignmentTargetIdentifier(id)
+                if id.span.start == assignment.start =>
+            {
+                self.named_initializer(f, expression, id.name.as_str())
+            }
+            _ => self.expr(f, expression),
         }
     }
     fn class_key(
@@ -1610,6 +1642,7 @@ impl Compiler<'_> {
             annex_blocked: BTreeMap::new(),
             annex_names: BTreeMap::new(),
             annex_declarations: BTreeMap::new(),
+            chain_exits: Vec::new(),
         };
         // Computed names are strict class code but retain the surrounding this,
         // arguments, super and new.target through an internal lexical arrow.
@@ -2150,9 +2183,20 @@ impl Compiler<'_> {
                 }
                 Ok(dst)
             }
-            Expression::PrivateFieldExpression(v) => {
-                let mut place = self.private_place(f, v)?;
-                self.load(f, &mut place, span)
+            Expression::PrivateFieldExpression(v) => self.private_member(f, v, span),
+            Expression::ChainExpression(v) => {
+                f.chain_exits.push(Vec::new());
+                let value = match &v.expression {
+                    ChainElement::CallExpression(call) => self.call_expression(f, call, span),
+                    ChainElement::StaticMemberExpression(m) => self.static_member(f, m, span),
+                    ChainElement::ComputedMemberExpression(m) => self.computed_member(f, m, span),
+                    ChainElement::PrivateFieldExpression(m) => self.private_member(f, m, span),
+                    ChainElement::TSNonNullExpression(_) => {
+                        Err(self.err(span, "unsupported JavaScript expression"))
+                    }
+                };
+                let exits = f.chain_exits.pop().unwrap_or_default();
+                self.chain_finish(f, value?, exits, C::Undefined, span)
             }
             Expression::PrivateInExpression(v) => {
                 let object = self.expr(f, &v.right)?;
@@ -2168,64 +2212,9 @@ impl Compiler<'_> {
                 )?;
                 Ok(dst)
             }
-            Expression::StaticMemberExpression(v) => {
-                if v.optional {
-                    return Err(self.err(span, "optional chaining is unsupported"));
-                }
-                let (mut place, _) = self.member_place(f, &v.object, false, |c, f| {
-                    c.text(f, v.property.name.as_str(), span)
-                })?;
-                self.load(f, &mut place, span)
-            }
-            Expression::ComputedMemberExpression(v) => {
-                if v.optional {
-                    return Err(self.err(span, "optional chaining is unsupported"));
-                }
-                let (mut place, _) =
-                    self.member_place(f, &v.object, true, |c, f| c.expr(f, &v.expression))?;
-                self.load(f, &mut place, span)
-            }
-            Expression::CallExpression(v) => {
-                if v.optional {
-                    return Err(self.err(span, "optional calls are unsupported"));
-                }
-                let is_super = matches!(v.callee.get_inner_expression(), Expression::Super(_));
-                let (callee, this) = if is_super {
-                    let callee = self.reg(f, span)?;
-                    self.emit(f, I::SuperConstructor { dst: callee }, span)?;
-                    let this = self.constant(f, C::Undefined, span)?;
-                    (callee, this)
-                } else {
-                    self.callee(f, &v.callee)?
-                };
-                let arguments = self.arguments(f, &v.arguments, span)?;
-                let dst = self.reg(f, span)?;
-                let direct_eval = matches!(v.callee.get_inner_expression(), Expression::Identifier(id) if id.name.as_str() == "eval");
-                let instruction = match arguments {
-                    Arguments::Fixed(args) if is_super => I::SuperCall { dst, callee, args },
-                    Arguments::Fixed(args) if direct_eval => I::DirectEval { dst, callee, args },
-                    Arguments::Fixed(args) => I::Call {
-                        dst,
-                        callee,
-                        this,
-                        args,
-                    },
-                    Arguments::Dynamic(list) if is_super => {
-                        I::SuperCallArguments { dst, callee, list }
-                    }
-                    Arguments::Dynamic(list) if direct_eval => {
-                        I::DirectEvalArguments { dst, callee, list }
-                    }
-                    Arguments::Dynamic(list) => I::CallArguments {
-                        dst,
-                        callee,
-                        this,
-                        list,
-                    },
-                };
-                self.emit(f, instruction, span)?;
-                Ok(dst)
-            }
+            Expression::StaticMemberExpression(v) => self.static_member(f, v, span),
+            Expression::ComputedMemberExpression(v) => self.computed_member(f, v, span),
+            Expression::CallExpression(v) => self.call_expression(f, v, span),
             Expression::NewExpression(v) => {
                 let callee = self.expr(f, &v.callee)?;
                 let arguments = self.arguments(f, &v.arguments, span)?;
@@ -2277,53 +2266,7 @@ impl Compiler<'_> {
                     return Ok(dst);
                 }
                 if v.operator.as_str() == "delete" {
-                    let mut place = match v.argument.get_inner_expression() {
-                        Expression::StaticMemberExpression(m) => {
-                            self.member_place(f, &m.object, false, |c, f| {
-                                c.text(f, m.property.name.as_str(), span)
-                            })?
-                            .0
-                        }
-                        Expression::ComputedMemberExpression(m) => {
-                            self.member_place(f, &m.object, true, |c, f| c.expr(f, &m.expression))?
-                                .0
-                        }
-                        Expression::Identifier(id) => {
-                            let dst = self.reg(f, span)?;
-                            self.emit(
-                                f,
-                                I::DeleteName {
-                                    dst,
-                                    name: id.name.to_string(),
-                                },
-                                span,
-                            )?;
-                            return Ok(dst);
-                        }
-                        e => {
-                            self.expr(f, e)?;
-                            return self.constant(f, C::Boolean(true), span);
-                        }
-                    };
-                    if matches!(place, Place::Super { .. }) {
-                        // ES2025 delete rejects a super reference after key
-                        // expression evaluation, before ToObject/ToPropertyKey.
-                        self.emit(
-                            f,
-                            I::ThrowReferenceError {
-                                message: "cannot delete a super property".into(),
-                            },
-                            span,
-                        )?;
-                        return self.constant(f, C::Undefined, span);
-                    }
-                    self.prepare_reference(f, &mut place, span)?;
-                    let Place::Property { object, key, .. } = place else {
-                        unreachable!()
-                    };
-                    let dst = self.reg(f, span)?;
-                    self.emit(f, I::DeleteProperty { dst, object, key }, span)?;
-                    return Ok(dst);
+                    return self.delete(f, v.argument.get_inner_expression(), span);
                 }
                 let op = match v.operator.as_str() {
                     "!" => U::Not,
@@ -2360,6 +2303,15 @@ impl Compiler<'_> {
                 let left = self.expr(f, &v.left)?;
                 let dst = self.reg(f, span)?;
                 self.emit(f, I::Move { dst, src: left }, span)?;
+                if v.operator.as_str() == "??" {
+                    // Only undefined and null select the right operand. Strict
+                    // comparison keeps IsHTMLDDA objects non-nullish.
+                    let end = self.nullish_skip(f, left, span)?;
+                    let right = self.expr(f, &v.right)?;
+                    self.emit(f, I::Move { dst, src: right }, span)?;
+                    Self::patch(f, end, f.function.code.len());
+                    return Ok(dst);
+                }
                 let branch = self.emit(
                     f,
                     I::JumpIfFalse {
@@ -2381,7 +2333,7 @@ impl Compiler<'_> {
                         self.emit(f, I::Move { dst, src: right }, span)?;
                         Self::patch(f, end, f.function.code.len());
                     }
-                    _ => return Err(self.err(span, "nullish coalescing is unsupported")),
+                    _ => return Err(self.err(span, "unsupported logical operator")),
                 }
                 Ok(dst)
             }
@@ -2416,12 +2368,52 @@ impl Compiler<'_> {
                     return Ok(value);
                 }
                 let mut place = self.assignment_place(f, &v.left)?;
+                if matches!(v.operator.as_str(), "&&=" | "||=" | "??=") {
+                    // Logical assignment evaluates and stores the right operand only
+                    // when the current value does not short-circuit.
+                    let left = self.load(f, &mut place, span)?;
+                    let dst = self.reg(f, span)?;
+                    self.emit(f, I::Move { dst, src: left }, span)?;
+                    let end = match v.operator.as_str() {
+                        "&&=" => self.emit(
+                            f,
+                            I::JumpIfFalse {
+                                condition: left,
+                                target: 0,
+                            },
+                            span,
+                        )?,
+                        "||=" => {
+                            let assign = self.emit(
+                                f,
+                                I::JumpIfFalse {
+                                    condition: left,
+                                    target: 0,
+                                },
+                                span,
+                            )?;
+                            let end = self.emit(f, I::Jump { target: 0 }, span)?;
+                            Self::patch(f, assign, f.function.code.len());
+                            end
+                        }
+                        _ => self.nullish_skip(f, left, span)?,
+                    };
+                    let right = self.assigned_value(f, &v.left, &v.right, v.span)?;
+                    self.emit(f, I::Move { dst, src: right }, span)?;
+                    self.store(f, place, right, span)?;
+                    Self::patch(f, end, f.function.code.len());
+                    return Ok(dst);
+                }
                 let left = if v.operator.as_str() != "=" {
                     Some(self.load(f, &mut place, span)?)
                 } else {
                     None
                 };
-                let right = self.expr(f, &v.right)?;
+                let right = if left.is_none() {
+                    self.assigned_value(f, &v.left, &v.right, v.span)?
+                } else {
+                    self.expr(f, &v.right)?
+                };
                 let value = if let Some(left) = left {
                     let op = self.binary(v.operator.as_str().trim_end_matches('='), span)?;
                     let dst = self.reg(f, span)?;
@@ -2476,29 +2468,252 @@ impl Compiler<'_> {
             _ => Err(self.err(span, "unsupported JavaScript expression")),
         }
     }
+    fn delete(&mut self, f: &mut FunctionBuilder, argument: &Expression<'_>, span: Span) -> R<u16> {
+        match argument {
+            Expression::StaticMemberExpression(m) => self.delete_static(f, m, span),
+            Expression::ComputedMemberExpression(m) => self.delete_computed(f, m, span),
+            Expression::ChainExpression(chain) => {
+                // A short-circuited chain deletes nothing and yields true.
+                f.chain_exits.push(Vec::new());
+                let value = match &chain.expression {
+                    ChainElement::StaticMemberExpression(m) => self.delete_static(f, m, span),
+                    ChainElement::ComputedMemberExpression(m) => self.delete_computed(f, m, span),
+                    ChainElement::CallExpression(call) => self
+                        .call_expression(f, call, span)
+                        .and_then(|_| self.constant(f, C::Boolean(true), span)),
+                    _ => Err(self.err(span, "unsupported JavaScript expression")),
+                };
+                let exits = f.chain_exits.pop().unwrap_or_default();
+                self.chain_finish(f, value?, exits, C::Boolean(true), span)
+            }
+            Expression::Identifier(id) => {
+                let dst = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::DeleteName {
+                        dst,
+                        name: id.name.to_string(),
+                    },
+                    span,
+                )?;
+                Ok(dst)
+            }
+            e => {
+                self.expr(f, e)?;
+                self.constant(f, C::Boolean(true), span)
+            }
+        }
+    }
+    fn delete_static(
+        &mut self,
+        f: &mut FunctionBuilder,
+        m: &StaticMemberExpression<'_>,
+        span: Span,
+    ) -> R<u16> {
+        let (place, _) = self.member_place(f, &m.object, m.optional, false, |c, f| {
+            c.text(f, m.property.name.as_str(), span)
+        })?;
+        self.delete_place(f, place, span)
+    }
+    fn delete_computed(
+        &mut self,
+        f: &mut FunctionBuilder,
+        m: &ComputedMemberExpression<'_>,
+        span: Span,
+    ) -> R<u16> {
+        let (place, _) = self.member_place(f, &m.object, m.optional, true, |c, f| {
+            c.expr(f, &m.expression)
+        })?;
+        self.delete_place(f, place, span)
+    }
+    fn delete_place(&mut self, f: &mut FunctionBuilder, mut place: Place, span: Span) -> R<u16> {
+        if matches!(place, Place::Super { .. }) {
+            // ES2025 delete rejects a super reference after key
+            // expression evaluation, before ToObject/ToPropertyKey.
+            self.emit(
+                f,
+                I::ThrowReferenceError {
+                    message: "cannot delete a super property".into(),
+                },
+                span,
+            )?;
+            return self.constant(f, C::Undefined, span);
+        }
+        self.prepare_reference(f, &mut place, span)?;
+        let Place::Property { object, key, .. } = place else {
+            unreachable!()
+        };
+        let dst = self.reg(f, span)?;
+        self.emit(f, I::DeleteProperty { dst, object, key }, span)?;
+        Ok(dst)
+    }
+    fn static_member(
+        &mut self,
+        f: &mut FunctionBuilder,
+        v: &StaticMemberExpression<'_>,
+        span: Span,
+    ) -> R<u16> {
+        let (mut place, _) = self.member_place(f, &v.object, v.optional, false, |c, f| {
+            c.text(f, v.property.name.as_str(), span)
+        })?;
+        self.load(f, &mut place, span)
+    }
+    fn computed_member(
+        &mut self,
+        f: &mut FunctionBuilder,
+        v: &ComputedMemberExpression<'_>,
+        span: Span,
+    ) -> R<u16> {
+        let (mut place, _) = self.member_place(f, &v.object, v.optional, true, |c, f| {
+            c.expr(f, &v.expression)
+        })?;
+        self.load(f, &mut place, span)
+    }
+    fn private_member(
+        &mut self,
+        f: &mut FunctionBuilder,
+        v: &PrivateFieldExpression<'_>,
+        span: Span,
+    ) -> R<u16> {
+        let mut place = self.private_place(f, v)?;
+        self.load(f, &mut place, span)
+    }
+    fn call_expression(
+        &mut self,
+        f: &mut FunctionBuilder,
+        v: &CallExpression<'_>,
+        span: Span,
+    ) -> R<u16> {
+        let is_super = matches!(v.callee.get_inner_expression(), Expression::Super(_));
+        let (callee, this) = if is_super {
+            let callee = self.reg(f, span)?;
+            self.emit(f, I::SuperConstructor { dst: callee }, span)?;
+            let this = self.constant(f, C::Undefined, span)?;
+            (callee, this)
+        } else {
+            self.callee(f, &v.callee)?
+        };
+        if v.optional {
+            self.chain_guard(f, callee, span)?;
+        }
+        let arguments = self.arguments(f, &v.arguments, span)?;
+        let dst = self.reg(f, span)?;
+        // `eval?.(source)` is an indirect eval.
+        let direct_eval = !v.optional
+            && matches!(v.callee.get_inner_expression(), Expression::Identifier(id) if id.name.as_str() == "eval");
+        let instruction = match arguments {
+            Arguments::Fixed(args) if is_super => I::SuperCall { dst, callee, args },
+            Arguments::Fixed(args) if direct_eval => I::DirectEval { dst, callee, args },
+            Arguments::Fixed(args) => I::Call {
+                dst,
+                callee,
+                this,
+                args,
+            },
+            Arguments::Dynamic(list) if is_super => I::SuperCallArguments { dst, callee, list },
+            Arguments::Dynamic(list) if direct_eval => I::DirectEvalArguments { dst, callee, list },
+            Arguments::Dynamic(list) => I::CallArguments {
+                dst,
+                callee,
+                this,
+                list,
+            },
+        };
+        self.emit(f, instruction, span)?;
+        Ok(dst)
+    }
+    /// Leaves the innermost optional chain when `value` is undefined or null.
+    pub(super) fn chain_guard(&mut self, f: &mut FunctionBuilder, value: u16, span: Span) -> R<()> {
+        let proceed = self.nullish_skip(f, value, span)?;
+        let exit = self.emit(f, I::Jump { target: 0 }, span)?;
+        let Some(exits) = f.chain_exits.last_mut() else {
+            return Err(self.err(span, "optional link outside an optional chain"));
+        };
+        exits.push(exit);
+        Self::patch(f, proceed, f.function.code.len());
+        Ok(())
+    }
+    /// Joins a completed optional chain with its short-circuit result.
+    fn chain_finish(
+        &mut self,
+        f: &mut FunctionBuilder,
+        value: u16,
+        exits: Vec<usize>,
+        short_circuit: C,
+        span: Span,
+    ) -> R<u16> {
+        let dst = self.reg(f, span)?;
+        self.emit(f, I::Move { dst, src: value }, span)?;
+        if exits.is_empty() {
+            return Ok(dst);
+        }
+        let end = self.emit(f, I::Jump { target: 0 }, span)?;
+        for exit in exits {
+            Self::patch(f, exit, f.function.code.len());
+        }
+        let fallback = self.constant(f, short_circuit, span)?;
+        self.emit(f, I::Move { dst, src: fallback }, span)?;
+        Self::patch(f, end, f.function.code.len());
+        Ok(dst)
+    }
     fn callee(&mut self, f: &mut FunctionBuilder, e: &Expression<'_>) -> R<(u16, u16)> {
         let span = e.span();
         match e.get_inner_expression() {
-            Expression::PrivateFieldExpression(v) => {
-                let mut place = self.private_place(f, v)?;
-                let Place::Private { object, .. } = &place else {
-                    unreachable!()
+            Expression::PrivateFieldExpression(v) => self.private_callee(f, v, span),
+            Expression::StaticMemberExpression(v) => self.static_callee(f, v, span),
+            Expression::ComputedMemberExpression(v) => self.computed_callee(f, v, span),
+            Expression::ChainExpression(chain) => {
+                // `(a?.b)()` ends the chain but still calls with `a` as receiver.
+                f.chain_exits.push(Vec::new());
+                let reference = match &chain.expression {
+                    ChainElement::PrivateFieldExpression(v) => self.private_callee(f, v, span),
+                    ChainElement::StaticMemberExpression(v) => self.static_callee(f, v, span),
+                    ChainElement::ComputedMemberExpression(v) => self.computed_callee(f, v, span),
+                    ChainElement::CallExpression(v) => self
+                        .call_expression(f, v, span)
+                        .and_then(|callee| Ok((callee, self.constant(f, C::Undefined, span)?))),
+                    ChainElement::TSNonNullExpression(_) => {
+                        Err(self.err(span, "unsupported JavaScript expression"))
+                    }
                 };
-                let receiver = *object;
-                let callee = self.load(f, &mut place, span)?;
-                Ok((callee, receiver))
-            }
-            Expression::StaticMemberExpression(v) => {
-                let (mut place, receiver) = self.member_place(f, &v.object, false, |c, f| {
-                    c.text(f, v.property.name.as_str(), span)
-                })?;
-                let callee = self.load(f, &mut place, span)?;
-                Ok((callee, receiver))
-            }
-            Expression::ComputedMemberExpression(v) => {
-                let (mut place, receiver) =
-                    self.member_place(f, &v.object, true, |c, f| c.expr(f, &v.expression))?;
-                let callee = self.load(f, &mut place, span)?;
+                let exits = f.chain_exits.pop().unwrap_or_default();
+                let (value, this) = reference?;
+                let callee = self.reg(f, span)?;
+                let receiver = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::Move {
+                        dst: callee,
+                        src: value,
+                    },
+                    span,
+                )?;
+                self.emit(
+                    f,
+                    I::Move {
+                        dst: receiver,
+                        src: this,
+                    },
+                    span,
+                )?;
+                if !exits.is_empty() {
+                    let end = self.emit(f, I::Jump { target: 0 }, span)?;
+                    for exit in exits {
+                        Self::patch(f, exit, f.function.code.len());
+                    }
+                    let undefined = self.constant(f, C::Undefined, span)?;
+                    for dst in [callee, receiver] {
+                        self.emit(
+                            f,
+                            I::Move {
+                                dst,
+                                src: undefined,
+                            },
+                            span,
+                        )?;
+                    }
+                    Self::patch(f, end, f.function.code.len());
+                }
                 Ok((callee, receiver))
             }
             _ => {
@@ -2507,6 +2722,77 @@ impl Compiler<'_> {
                 Ok((callee, this))
             }
         }
+    }
+    fn private_callee(
+        &mut self,
+        f: &mut FunctionBuilder,
+        v: &PrivateFieldExpression<'_>,
+        span: Span,
+    ) -> R<(u16, u16)> {
+        let mut place = self.private_place(f, v)?;
+        let Place::Private { object, .. } = &place else {
+            unreachable!()
+        };
+        let receiver = *object;
+        let callee = self.load(f, &mut place, span)?;
+        Ok((callee, receiver))
+    }
+    fn static_callee(
+        &mut self,
+        f: &mut FunctionBuilder,
+        v: &StaticMemberExpression<'_>,
+        span: Span,
+    ) -> R<(u16, u16)> {
+        let (mut place, receiver) =
+            self.member_place(f, &v.object, v.optional, false, |c, f| {
+                c.text(f, v.property.name.as_str(), span)
+            })?;
+        let callee = self.load(f, &mut place, span)?;
+        Ok((callee, receiver))
+    }
+    fn computed_callee(
+        &mut self,
+        f: &mut FunctionBuilder,
+        v: &ComputedMemberExpression<'_>,
+        span: Span,
+    ) -> R<(u16, u16)> {
+        let (mut place, receiver) = self.member_place(f, &v.object, v.optional, true, |c, f| {
+            c.expr(f, &v.expression)
+        })?;
+        let callee = self.load(f, &mut place, span)?;
+        Ok((callee, receiver))
+    }
+    /// Emits the nullish test for `value` and falls through when it is
+    /// undefined or null. Returns the jump taken for every other value.
+    fn nullish_skip(&mut self, f: &mut FunctionBuilder, value: u16, span: Span) -> R<usize> {
+        let mut nullish = Vec::new();
+        for constant in [C::Undefined, C::Null] {
+            let right = self.constant(f, constant, span)?;
+            let condition = self.reg(f, span)?;
+            self.emit(
+                f,
+                I::Binary {
+                    dst: condition,
+                    op: B::StrictNotEqual,
+                    left: value,
+                    right,
+                },
+                span,
+            )?;
+            nullish.push(self.emit(
+                f,
+                I::JumpIfFalse {
+                    condition,
+                    target: 0,
+                },
+                span,
+            )?);
+        }
+        let end = self.emit(f, I::Jump { target: 0 }, span)?;
+        for jump in nullish {
+            Self::patch(f, jump, f.function.code.len());
+        }
+        Ok(end)
     }
     fn binary(&self, op: &str, span: Span) -> R<B> {
         Ok(match op {
