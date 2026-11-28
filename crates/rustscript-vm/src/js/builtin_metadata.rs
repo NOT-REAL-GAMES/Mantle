@@ -76,7 +76,12 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Iterator.prototype.find"
         | "set Iterator.prototype.constructor"
         | "set Iterator.prototype.[Symbol.toStringTag]" => 1,
-        "Map.groupBy" | "Map.prototype.set" | "WeakMap.prototype.set" => 2,
+        "Map.groupBy"
+        | "Object.groupBy"
+        | "Object.prototype.__defineGetter__"
+        | "Object.prototype.__defineSetter__"
+        | "Map.prototype.set"
+        | "WeakMap.prototype.set" => 2,
         "AggregateError" | "Promise.prototype.then" => 2,
         "Promise.withResolvers" | "get Promise[Symbol.species]" => 0,
         "Promise"
@@ -184,6 +189,10 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "String.prototype.trim"
         | "String.prototype.trimStart"
         | "String.prototype.trimEnd"
+        | "String.prototype.isWellFormed"
+        | "String.prototype.toWellFormed"
+        | "String.prototype.toLocaleLowerCase"
+        | "String.prototype.toLocaleUpperCase"
         | "String.prototype.big"
         | "String.prototype.blink"
         | "String.prototype.bold"
@@ -219,6 +228,11 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Date.prototype.getTimezoneOffset"
         | "Date.prototype.valueOf"
         | "Date.prototype.toString"
+        | "Date.prototype.toDateString"
+        | "Date.prototype.toTimeString"
+        | "Date.prototype.toLocaleString"
+        | "Date.prototype.toLocaleDateString"
+        | "Date.prototype.toLocaleTimeString"
         | "Date.prototype.toISOString"
         | "Date.prototype.toUTCString"
         | "RegExp.prototype.toString"
@@ -340,6 +354,12 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "String.prototype.endsWith"
         | "String.prototype.includes"
         | "String.prototype.repeat"
+        | "String.prototype.at"
+        | "RegExp.escape"
+        | "Function.prototype.[Symbol.hasInstance]"
+        | "Object.prototype.__lookupGetter__"
+        | "Object.prototype.__lookupSetter__"
+        | "String.prototype.localeCompare"
         | "String.prototype.padStart"
         | "String.prototype.padEnd"
         | "String.prototype.match"
@@ -532,6 +552,7 @@ impl JsRuntime {
             "Symbol.prototype.@@toPrimitive" | "Date.prototype.[Symbol.toPrimitive]" => {
                 "[Symbol.toPrimitive]"
             }
+            "Function.prototype.[Symbol.hasInstance]" => "[Symbol.hasInstance]",
             "[[content.legacyProtoGet]]" => "get __proto__",
             "[[content.legacyProtoSet]]" => "set __proto__",
             _ => builtin.rsplit('.').next().expect("nonempty builtin name"),

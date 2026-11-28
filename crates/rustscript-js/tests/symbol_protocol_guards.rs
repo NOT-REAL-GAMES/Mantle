@@ -60,14 +60,14 @@ fn nullish_getmethod_values_and_ordinary_inputs_keep_existing_behavior() {
 }
 
 #[test]
-fn custom_instanceof_is_checked_before_callable_rejection() {
+fn custom_instanceof_runs_before_callable_rejection() {
     let vm = run(r#"
-        var rhs={},called=false,result=false;
-        rhs[Symbol.hasInstance]=function(){called=true;return true;};
-        try{({}) instanceof rhs;}catch(e){result=e.name==='UnsupportedError' && !called;}
+        var rhs={},called=false,value={};
+        rhs[Symbol.hasInstance]=function(v){called=this===rhs && v===value;return 1;};
+        var result=(value instanceof rhs)===true && called;
     "#);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
-    assert_eq!(vm.unsupported_operations(), 1);
+    assert_eq!(vm.unsupported_operations(), 0);
 }
 
 #[test]

@@ -68,28 +68,6 @@ impl JsRuntime {
         Ok(())
     }
 
-    /// Must precede the current callable-only instanceof fallback. A plain
-    /// object may legally define @@hasInstance; reporting TypeError would hide
-    /// the missing custom protocol behind an unrelated exception.
-    pub(super) fn guard_symbol_instanceof(
-        &mut self,
-        right: &JsValue,
-        host: &mut impl JsHost,
-    ) -> Result<(), Fault> {
-        let mut value = right.clone();
-        for _ in 0..128 {
-            self.guard_symbol_method(&value, JsWellKnownSymbol::HasInstance, "instanceof", host)?;
-            let JsValue::Object(id) = value else {
-                return Ok(());
-            };
-            match &self.get_object(id)?.kind {
-                ObjectKind::Bound { target, .. } => value = target.clone(),
-                _ => return Ok(()),
-            }
-        }
-        Err(JsError::Resource("bound instanceof protocol depth exceeded".into()).into())
-    }
-
     fn guard_is_regexp_hook(
         &mut self,
         value: &JsValue,
