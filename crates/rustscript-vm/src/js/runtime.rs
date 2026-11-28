@@ -222,6 +222,9 @@ pub struct JsEvalContext {
     pub allow_super_call: bool,
     pub allow_new_target: bool,
     pub in_class_initializer: bool,
+    /// The eval call is lexically inside a `with` statement, so identifier
+    /// references in the evaluated code must consult its binding object.
+    pub in_with: bool,
 }
 pub trait JsHost {
     /// Work done since the last drain, excluding fixed dispatch cost. Hosts
@@ -326,6 +329,7 @@ pub trait JsHost {
             || context.allow_super_call
             || context.allow_new_target
             || context.in_class_initializer
+            || context.in_with
         {
             return Err(JsException::unsupported(
                 "host compiler does not support lexical eval context",
@@ -2419,6 +2423,14 @@ impl JsRuntime {
                 let frame = self.frames.last_mut().expect("frame");
                 frame.scopes.push(parent);
                 frame.environment = env;
+            }
+            JsInstruction::EnterWith { object } => self.enter_with(self.reg(object))?,
+            JsInstruction::WithObject { dst, depth, name } => {
+                let value = self.with_object(&self.reg(depth), &name)?;
+                self.put(dst, value)?;
+            }
+            JsInstruction::WithReference { dst, base, name } => {
+                self.with_reference(dst, self.reg(base), name)?;
             }
             JsInstruction::ExitScope => {
                 let frame = self.frames.last_mut().expect("frame");
@@ -7583,6 +7595,8 @@ fn program_bytes(program: &JsProgram) -> usize {
                 JsInstruction::GetName { name, .. }
                 | JsInstruction::ResolveNameReference { name, .. }
                 | JsInstruction::DeleteName { name, .. }
+                | JsInstruction::WithObject { name, .. }
+                | JsInstruction::WithReference { name, .. }
                 | JsInstruction::TypeOfName { name, .. }
                 | JsInstruction::SetName { name, .. }
                 | JsInstruction::InitializeName { name, .. }
@@ -7646,6 +7660,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::RequireObjectCoercible { .. }
                 | JsInstruction::WellKnownSymbol { .. }
                 | JsInstruction::ExitScope
+                | JsInstruction::EnterWith { .. }
                 | JsInstruction::Object { .. }
                 | JsInstruction::Closure { .. }
                 | JsInstruction::MakeMethod { .. }

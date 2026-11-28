@@ -495,7 +495,7 @@ fn compile_inner(
             )?;
             if pass == 2 {
                 phase.next(&mut profile, CompilePhase::Lowering);
-                let program = lower::compile(url, &source, &parsed, limits, false)?;
+                let program = lower::compile(url, &source, &parsed, limits, false, false)?;
                 let mut closures = program.functions[program.entry as usize]
                     .code
                     .iter()

@@ -563,7 +563,14 @@ fn compile_inner(
             &mut ast_nodes,
         )?;
         phase.next(&mut profile, CompilePhase::Lowering);
-        lower::compile(source_url, source, &program, limits, inherited_strict)
+        lower::compile(
+            source_url,
+            source,
+            &program,
+            limits,
+            inherited_strict,
+            eval_context.is_some_and(|context| context.in_with),
+        )
     }));
     let result = match attempt {
         Ok(result) => result,

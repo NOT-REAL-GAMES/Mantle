@@ -729,7 +729,8 @@ impl JsRuntime {
         };
         if direct {
             if let Some(JsValue::String(source)) = args.first() {
-                let eval_context = self.eval_context()?;
+                let mut eval_context = self.eval_context()?;
+                eval_context.in_with = self.inside_with();
                 let caller_context = self.frames.last().expect("frame").context;
                 self.charge(source.len() as u64)?;
                 let result = host.compile_eval_context(source, "<eval>", &eval_context);
