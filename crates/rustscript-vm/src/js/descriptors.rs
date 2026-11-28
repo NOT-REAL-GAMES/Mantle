@@ -310,7 +310,7 @@ impl JsRuntime {
         self.charge_bytes(name.owned_bytes().saturating_mul(2).saturating_add(2))
     }
 
-    fn apply_normalized_descriptor(
+    pub(super) fn apply_normalized_descriptor(
         &mut self,
         target: JsValue,
         name: Key,
@@ -325,6 +325,18 @@ impl JsRuntime {
             )
             .into());
         };
+        if self.is_proxy(&target) {
+            return self.proxy_run(
+                if reflect {
+                    "defineOwnProperty"
+                } else {
+                    "defineOrThrow"
+                },
+                vec![target, name.to_value(), descriptor],
+                destination,
+                host,
+            );
+        }
         if !reflect {
             if let Some(result) = self.typed_define_descriptor(
                 target.clone(),
@@ -480,7 +492,7 @@ impl JsRuntime {
         )
     }
 
-    fn normalize_descriptor_helper(&mut self) -> Result<JsValue, JsError> {
+    pub(super) fn normalize_descriptor_helper(&mut self) -> Result<JsValue, JsError> {
         let name = "[[ToPropertyDescriptor]]";
         if let Some(value) = self.cached_helper(name) {
             return Ok(value);

@@ -72,6 +72,21 @@ defers this to a later job end instead of failing. Symbol targets keep their
 Symbol alive, so they are never reported dead, and an unreachable registry
 never runs cleanup. `cleanupSome` is not part of ES2025 and is absent.
 
+Proxy and `Proxy.revocable` implement the thirteen internal methods of ECMA-262
+§10.5 as verified bytecode helpers, so traps, their argument lists and the target
+invariant checks keep ordinary yielding, exception and quota behavior. A missing
+trap forwards to the target, which may itself be a Proxy. Property reads and
+writes, `in`, `delete`, `instanceof`, `for-in`, calls, `new`, class heritage and
+fields, object spread and rest, every `Reflect` method, the `Object` reflection
+and integrity functions, `Object.assign`, `Object.prototype` queries,
+`Array.isArray`, species and concat-spreadable checks, generic Array methods and
+both JSON functions run the traps, including for a Proxy on a prototype chain or
+as the receiver of an ordinary set. A realm that never creates a Proxy only pays
+one counter comparison at these points. Remaining synchronous native builtins
+that would need a trap report an explicit unsupported operation rather than
+treating the Proxy as an empty object. Native host objects cannot be a target or
+handler, and cross-realm cases depend on the missing `$262.createRealm`.
+
 The collector treats a WeakMap value as reachable only if both the map and key
 are reachable. Its incidence index handles chains across maps without repeated
 whole-heap scans, including Symbol keys retained by properties, suspended frames
@@ -80,8 +95,7 @@ pre-admits its GC index/event queues; lookup and arena-scan work is charged to a
 active job without resetting its budget. Post-cancellation collection executes no
 guest code and records work separately from the ended job's budget. Constructors
 use ordinary yielding iterator and adder calls, including specified IteratorClose
-ordering. WeakRef, FinalizationRegistry and post-ES2025 upsert methods remain
-separate work. STATUS.md distinguishes this implementation from its verification.
+ordering. Post-ES2025 upsert methods remain separate work. STATUS.md distinguishes this implementation from its verification.
 
 Verified JavaScript string constants share immutable UTF-16 slices with runtime
 values, including NUL and lone surrogates. Repeated instruction execution retains
@@ -485,8 +499,8 @@ ECMA-262 non-Intl algorithms: Array elements receive no locales/options argument
 and separators are commas. This does not establish ECMA-402 localization or Date
 locale formatting. Array.prototype[Symbol.unscopables] has the standard null
 prototype and sixteen data flags; the reserved name `with` is excluded.
-This does not complete all Array conformance: `Array.fromAsync`, Proxy-backed
-operations, cross-realm behavior and `with` name resolution remain unsupported.
+This does not complete all Array conformance: `Array.fromAsync`, cross-realm
+behavior and `with` name resolution remain unsupported.
 Large ordinary-array setup and typed-array construction can still exhaust the
 unchanged active-time budget; no bulk-operation speed guarantee is established.
 
@@ -535,7 +549,7 @@ Array subclasses preserve `newTarget` and read its prototype before argument
 validation. ArrayBuffer, DataView, typed arrays, Object, primitive wrappers,
 Date, RegExp and native Error constructors also preserve `newTarget`, including
 default derived constructors. Symbol, BigInt and abstract TypedArray can be
-superclasses, but their own construction throws as specified. Proxy, native-function
+superclasses, but their own construction throws as specified. Native-function
 superclasses, custom superclass prototype accessors and cross-realm object transfer
 remain explicit limitations. Ordinary guest functions have readonly,
 configurable name/length properties and writable, nonconfigurable prototypes.
@@ -557,7 +571,7 @@ Existing call and `newTarget` forwarding remain shared with the argument-list
 implementation. Opaque `HostFunction` values lack the required own-descriptor and
 prototype contract: binding them now reports explicit unsupported evidence before
 native invocation, replacing the earlier metadata-free admission. Heap-backed VM
-intrinsics remain bindable. Proxy, cross-realm transfer and inherited restricted
+intrinsics remain bindable. Cross-realm transfer and inherited restricted
 Function `caller`/`arguments` accessors remain separate missing capabilities.
 
 Short global identifier lookups convert names into fixed stack storage instead
@@ -588,7 +602,7 @@ remain outside this subset. Exposing a well-known Symbol does not implement its
 consuming protocol.
 
 All thirteen ES2025 `Reflect` methods have implementations for the VM's supported
-object types. Proxy, module namespace objects and native objects without exact
+object types. Module namespace objects and native objects without exact
 internal-method capabilities remain explicit limitations. Get and set perform
 yielding property-key conversion and preserve an explicitly supplied receiver,
 including undefined. They consult actual descriptors and exotic array, string,

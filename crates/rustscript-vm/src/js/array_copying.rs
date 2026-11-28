@@ -562,10 +562,7 @@ impl JsRuntime {
                 }
                 JsValue::Undefined
             }
-            "isArray" => JsValue::Boolean(match arg(1) {
-                JsValue::Object(id) => matches!(self.get_object(id)?.kind, ObjectKind::Array(_)),
-                _ => false,
-            }),
+            "isArray" => self.proxy_is_array(arg(1))?,
             "present" => {
                 let JsValue::Object(id) = arg(1) else {
                     return Err(JsException::unsupported(
@@ -576,6 +573,9 @@ impl JsRuntime {
                 let at = index(&arg(2))?;
                 self.charge(16)?;
                 self.charge_bytes(32)?;
+                if self.chain_has_proxy(&arg(1)) {
+                    return self.internal_has(id, pkey(&at.to_string()), destination, host);
+                }
                 JsValue::Boolean(self.reflect_has(id, &pkey(&at.to_string()))?)
             }
             "scratch" => self.copy_scratch_new()?,

@@ -114,10 +114,7 @@ impl JsRuntime {
         let result = match operation.as_str() {
             "species" => return self.array_species_create(arg(1), arg(2), destination, host),
             "spreadable" => return self.array_concat_spreadable(arg(1), destination, host),
-            "isArray" => JsValue::Boolean(match arg(1) {
-                JsValue::Object(id) => matches!(self.get_object(id)?.kind, ObjectKind::Array(_)),
-                _ => false,
-            }),
+            "isArray" => self.proxy_is_array(arg(1))?,
             "isObject" => JsValue::Boolean(is_object(&arg(1))),
             "isConstructor" => JsValue::Boolean(self.array_from_is_constructor(arg(1))?),
             "create" => self.species_default_array(arg(1))?,

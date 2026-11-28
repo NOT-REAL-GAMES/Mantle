@@ -371,6 +371,18 @@ impl JsRuntime {
         let JsValue::Object(source) = self.box_value(source)? else {
             return Err(invalid().into());
         };
+        if self.is_proxy(&JsValue::Object(source)) {
+            let mut keys = Vec::with_capacity(excluded.len());
+            for register in excluded {
+                keys.push(self.coerce_property_key(&self.reg(*register))?.to_value());
+            }
+            return self.proxy_copy_data(
+                JsValue::Object(target),
+                JsValue::Object(source),
+                keys,
+                host,
+            );
+        }
         if matches!(
             self.get_object(source)?.kind,
             ObjectKind::ArgumentList(_)
