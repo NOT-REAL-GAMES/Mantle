@@ -188,8 +188,11 @@ loops, switch, exceptions and finally cleanup, regular-expression literals,
 direct eval and Function construction. Supported dynamic compilation follows the same bounded frontend.
 Untagged template literals preserve cooked escapes and UTF-16 code units. Each
 substitution is converted immediately with a string hint through resumable VM
-frames, independently of the mutable global `String` function. Tagged templates
-remain explicitly unsupported. Failures created inside shared builtin helpers
+frames, independently of the mutable global `String` function. A tagged template
+evaluates its tag as a call target, so a member tag keeps its receiver, and
+passes one frozen strings array with a frozen `raw` array per site and realm;
+an invalid escape has an undefined cooked value. `String.raw` reads `raw` and
+converts each element through the same resumable frames. Failures created inside shared builtin helpers
 identify the nearest authored callsite; guest-thrown exceptions retain their
 guest source location through yields and `finally` cleanup. Internal provenance
 is recorded privately rather than inferred from script URLs.
