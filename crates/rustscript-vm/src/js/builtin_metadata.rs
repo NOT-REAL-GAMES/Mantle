@@ -329,6 +329,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Array.prototype.sort"
         | "String.fromCharCode"
         | "String.fromCodePoint"
+        | "String.raw"
         | "String.prototype.charAt"
         | "String.prototype.charCodeAt"
         | "String.prototype.codePointAt"

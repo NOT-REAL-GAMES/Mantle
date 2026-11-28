@@ -172,6 +172,15 @@ pub enum JsInstruction {
         source: Vec<u16>,
         flags: Vec<u16>,
     },
+    /// Tagged-template site object. `site` is unique within its program, so
+    /// every evaluation of one site in a realm yields the same frozen array.
+    /// An invalid escape sequence has no cooked value.
+    TemplateObject {
+        dst: u16,
+        site: u32,
+        cooked: Vec<Option<Arc<[u16]>>>,
+        raw: Vec<Arc<[u16]>>,
+    },
     Move {
         dst: u16,
         src: u16,
@@ -661,6 +670,14 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     result,
                 } => registers.extend([*mode, *value, *result]),
                 JsInstruction::GeneratorReturn { value } => registers.push(*value),
+                JsInstruction::TemplateObject {
+                    dst, cooked, raw, ..
+                } => {
+                    registers.push(*dst);
+                    if raw.is_empty() || cooked.len() != raw.len() {
+                        return Err(fail("template site strings do not match"));
+                    }
+                }
                 JsInstruction::RegExp { dst, source, flags } => {
                     registers.push(*dst);
                     super::validate_regex_literal(source, flags).map_err(|error| {

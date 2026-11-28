@@ -233,6 +233,60 @@ impl JsRuntime {
             host,
         )
     }
+    /// String.raw ignores its receiver; Gets and ToString run as VM instructions.
+    pub(super) fn call_string_raw(
+        &mut self,
+        args: Vec<JsValue>,
+        destination: Option<u16>,
+        host: &mut impl JsHost,
+    ) -> Result<InvocationResult, Fault> {
+        let helper = self.array_like_helper("String.raw")?;
+        let arguments = self.fresh_array_values(args.into_iter().map(Some))?;
+        let intrinsic = self.array_like_function()?;
+        self.invoke(
+            helper,
+            JsValue::Undefined,
+            vec![JsValue::Undefined, arguments, intrinsic],
+            destination,
+            false,
+            host,
+        )
+    }
+    // https://262.ecma-international.org/16.0/#sec-string.raw
+    fn build_string_raw(c: &mut Code) {
+        c.arg(10, 0);
+        c.native(10, "toObject", &[10]);
+        c.constant(11, C::String(key("raw").into()));
+        c.get(11, 10, 11);
+        c.native(11, "toObject", &[11]);
+        c.get(8, 11, 4);
+        c.number(8, 8);
+        c.native(8, "length", &[8]);
+        c.constant(12, C::String(key("").into()));
+        c.binary(40, B::Less, 5, 8);
+        let empty = c.unless(40);
+        c.mov(13, 5);
+        let start = c.at();
+        c.get(14, 11, 13);
+        c.emit(I::ToString { dst: 14, value: 14 });
+        c.binary(12, B::Add, 12, 14);
+        c.binary(15, B::Add, 13, 6);
+        c.binary(40, B::StrictEqual, 15, 8);
+        let more = c.unless(40);
+        c.ret(12);
+        c.patch(more, c.at());
+        // Substitution i is actual argument i + 1; absent ones add nothing.
+        c.binary(40, B::Less, 15, 9);
+        let absent = c.unless(40);
+        c.get(14, 1, 15);
+        c.emit(I::ToString { dst: 14, value: 14 });
+        c.binary(12, B::Add, 12, 14);
+        c.patch(absent, c.at());
+        c.mov(13, 15);
+        c.back(start);
+        c.patch(empty, c.at());
+        c.ret(12);
+    }
     pub(super) fn call_array_like_intrinsic(
         &mut self,
         args: Vec<JsValue>,
@@ -311,6 +365,15 @@ impl JsRuntime {
                 )
             }
             "callable" => JsValue::Boolean(self.is_callable(&arg(1))),
+            "toObject" => {
+                if matches!(arg(1), JsValue::Null | JsValue::Undefined) {
+                    return Err(JsException::type_error(
+                        "cannot convert null or undefined to an object",
+                    )
+                    .into());
+                }
+                self.box_value(arg(1))?
+            }
             "object" => {
                 if !is_object(&arg(1)) {
                     return Err(
@@ -387,6 +450,7 @@ impl JsRuntime {
                 c.native(12, "objectString", &[0]);
                 c.ret(12);
             }
+            "String.raw" => Self::build_string_raw(&mut c),
             "Function.prototype.apply" => self.build_apply(&mut c),
             "Array.prototype.concat" => self.build_concat(&mut c),
             _ => {

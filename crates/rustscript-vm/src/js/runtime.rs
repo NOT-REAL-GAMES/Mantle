@@ -640,6 +640,8 @@ pub struct JsRuntime {
     global_env: u64,
     global_object: u64,
     module_environments: Vec<u64>,
+    // Template site objects live as long as their realm: (program, site) -> array.
+    template_objects: BTreeMap<(u32, u32), u64>,
     object_prototype: u64,
     function_prototype: u64,
     generator_constructor: u64,
@@ -753,6 +755,7 @@ impl JsRuntime {
             global_env: 0,
             global_object: 0,
             module_environments: Vec::new(),
+            template_objects: BTreeMap::new(),
             object_prototype: 0,
             function_prototype: 0,
             generator_constructor: 0,
@@ -2082,6 +2085,15 @@ impl JsRuntime {
             }
             JsInstruction::RegExp { dst, source, flags } => {
                 let value = self.new_regex(source, flags)?;
+                self.put(dst, value)?;
+            }
+            JsInstruction::TemplateObject {
+                dst,
+                site,
+                cooked,
+                raw,
+            } => {
+                let value = self.template_object(site, cooked, raw)?;
                 self.put(dst, value)?;
             }
             JsInstruction::Move { dst, src } => self.put(dst, self.reg(src))?,
@@ -4877,7 +4889,7 @@ impl JsRuntime {
                 ][..],
             ),
             ("Array", &["isArray", "from", "of"][..]),
-            ("String", &["fromCharCode", "fromCodePoint"][..]),
+            ("String", &["fromCharCode", "fromCodePoint", "raw"][..]),
             (
                 "Number",
                 &["isNaN", "isFinite", "isInteger", "isSafeInteger"][..],
@@ -5730,6 +5742,7 @@ impl JsRuntime {
                     .collect::<Result<Vec<_>, _>>()?;
                 JsValue::utf16(text)
             }
+            "String.raw" => return self.call_string_raw(args, destination, host),
             "String.fromCodePoint" => {
                 let mut text = Vec::new();
                 for arg in &args {
@@ -6824,6 +6837,7 @@ impl JsRuntime {
             .filter(|id| *id != 0),
         );
         pending.extend(self.module_environments.iter().copied());
+        pending.extend(self.template_objects.values().copied());
         pending.extend(self.promise_unhandled.iter().copied());
         let mut bytes = self.frames.capacity() * std::mem::size_of::<Frame>()
             + 16 * std::mem::size_of::<u64>()
@@ -6862,7 +6876,8 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.reflect_operations_intrinsic)
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
-            + self.module_environments.len() * std::mem::size_of::<u64>();
+            + self.module_environments.len() * std::mem::size_of::<u64>()
+            + self.template_objects.len() * TEMPLATE_SITE_BYTES;
         let visit = |value: &JsValue, pending: &mut GcTrace, bytes: &mut usize| {
             *bytes = bytes.saturating_add(value_bytes(value));
             pending.value(value);
@@ -7088,6 +7103,8 @@ mod parameters_tests;
 #[path = "program_accounting_tests.rs"]
 mod program_accounting_tests;
 
+/// Conservative retained size of one template-site registry entry.
+const TEMPLATE_SITE_BYTES: usize = 64;
 fn constant_string_bytes(units: usize) -> usize {
     // Arc<[u16]> has no retained Vec spare capacity. Account its two reference
     // counters and round the slice allocation outward to their alignment.
@@ -7141,6 +7158,16 @@ fn program_bytes(program: &JsProgram) -> usize {
                 JsInstruction::BigIntLiteral { value, .. } => constant_string_bytes(value.len()),
                 JsInstruction::RegExp { source, flags, .. } => {
                     (source.capacity() + flags.capacity()) * 2
+                }
+                JsInstruction::TemplateObject { cooked, raw, .. } => {
+                    cooked.capacity() * std::mem::size_of::<Option<Arc<[u16]>>>()
+                        + raw.capacity() * std::mem::size_of::<Arc<[u16]>>()
+                        + cooked
+                            .iter()
+                            .flatten()
+                            .chain(raw)
+                            .map(|text| constant_string_bytes(text.len()))
+                            .sum::<usize>()
                 }
                 JsInstruction::GetName { name, .. }
                 | JsInstruction::ResolveNameReference { name, .. }
@@ -7529,6 +7556,46 @@ fn clamped_index(number: f64, length: usize) -> usize {
 }
 
 impl JsRuntime {
+    /// GetTemplateObject: one frozen strings array with a frozen `raw` array per
+    /// site and realm, created on first evaluation.
+    fn template_object(
+        &mut self,
+        site: u32,
+        cooked: Vec<Option<Arc<[u16]>>>,
+        raw: Vec<Arc<[u16]>>,
+    ) -> ResultValue {
+        let program = self.frames.last().expect("executing frame").program;
+        if let Some(id) = self.template_objects.get(&(program, site)) {
+            return Ok(JsValue::Object(*id));
+        }
+        let raw = self.array(
+            raw.into_iter()
+                .map(|text| Some(JsValue::String(text)))
+                .collect(),
+        )?;
+        let template = self.array(
+            cooked
+                .into_iter()
+                .map(|text| Some(text.map_or(JsValue::Undefined, JsValue::String)))
+                .collect(),
+        )?;
+        let (JsValue::Object(raw_id), JsValue::Object(id)) = (&raw, &template) else {
+            unreachable!("fresh template arrays")
+        };
+        let (raw_id, id) = (*raw_id, *id);
+        self.hidden(id, "raw", raw)?;
+        for object in [raw_id, id] {
+            let object = self.get_object_mut(object)?;
+            object.extensible = false;
+            for property in &mut object.properties {
+                property.writable = false;
+                property.configurable = false;
+            }
+        }
+        self.charge_bytes(TEMPLATE_SITE_BYTES)?;
+        self.template_objects.insert((program, site), id);
+        Ok(template)
+    }
     fn new_regex(&mut self, source: Vec<u16>, flags: Vec<u16>) -> ResultValue {
         let regex = Regex::new(source, &flags)?;
         self.charge_category(regex.source.len() as u64, ChargeKind::Regex)?;

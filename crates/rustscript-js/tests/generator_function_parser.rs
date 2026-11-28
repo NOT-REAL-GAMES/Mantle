@@ -223,7 +223,7 @@ fn generator_goal_admits_nested_async_but_keeps_deferred_grammar_explicit() {
                 .any(|function| function.async_function)
         );
     }
-    let (result, profile) = compile(&[], "yield tag`x`;", CompileLimits::default());
+    let (result, profile) = compile(&[], "yield @decorator class {};", CompileLimits::default());
     assert_eq!(result.unwrap_err().kind, DiagnosticKind::Unsupported);
     assert_eq!(profile.phases.last().unwrap().phase, CompilePhase::Lowering);
 }

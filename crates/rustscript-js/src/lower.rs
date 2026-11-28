@@ -47,6 +47,7 @@ struct Compiler<'s> {
     limits: CompileLimits,
     functions: Vec<JsFunction>,
     count: usize,
+    template_sites: u32,
     depth: usize,
     lines: Vec<usize>,
     utf16_corrections: Vec<(usize, usize)>,
@@ -106,6 +107,7 @@ pub(crate) fn compile(
         limits,
         functions: vec![],
         count: 0,
+        template_sites: 0,
         depth: 0,
         lines,
         utf16_corrections,
@@ -2019,8 +2021,54 @@ impl Compiler<'_> {
                 }
                 Ok(result)
             }
-            Expression::TaggedTemplateExpression(_) => {
-                Err(self.err(span, "tagged templates are not implemented"))
+            Expression::TaggedTemplateExpression(v) => {
+                // The tag is evaluated as a call target first, keeping a member
+                // tag's receiver; the site object precedes the substitutions.
+                let (callee, this) = self.callee(f, &v.tag)?;
+                let mut cooked = Vec::with_capacity(v.quasi.quasis.len());
+                let mut raw = Vec::with_capacity(v.quasi.quasis.len());
+                for quasi in &v.quasi.quasis {
+                    cooked.push(
+                        quasi.value.cooked.as_ref().map(|value| {
+                            string_units(value.as_str(), quasi.lone_surrogates).into()
+                        }),
+                    );
+                    // Template raw values normalize CRLF and CR to LF.
+                    let text = quasi.value.raw.as_str().replace("\r\n", "\n");
+                    let text = text.replace('\r', "\n");
+                    raw.push(text.encode_utf16().collect::<Vec<_>>().into());
+                }
+                let site = self.template_sites;
+                self.template_sites = site
+                    .checked_add(1)
+                    .ok_or_else(|| self.err(span, "JavaScript template site limit exceeded"))?;
+                let template = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::TemplateObject {
+                        dst: template,
+                        site,
+                        cooked,
+                        raw,
+                    },
+                    v.quasi.span,
+                )?;
+                let mut args = vec![template];
+                for expression in &v.quasi.expressions {
+                    args.push(self.expr(f, expression)?);
+                }
+                let dst = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::Call {
+                        dst,
+                        callee,
+                        this,
+                        args,
+                    },
+                    span,
+                )?;
+                Ok(dst)
             }
             Expression::Identifier(v) => self.load(f, &mut Place::Name(v.name.to_string()), span),
             Expression::ThisExpression(_) => {
