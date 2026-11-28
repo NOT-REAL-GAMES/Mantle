@@ -96,6 +96,8 @@ mod number_builtins;
 mod number_format;
 #[path = "object_builtins.rs"]
 mod object_builtins;
+#[path = "object_legacy.rs"]
+mod object_legacy;
 #[path = "object_spread.rs"]
 mod object_spread;
 #[path = "parameters.rs"]
@@ -2796,6 +2798,14 @@ impl JsRuntime {
                     }
                     return Ok(());
                 }
+                if matches!(op, JsBinaryOp::InstanceOf) && !self.instance_of_is_ordinary(&right)? {
+                    if let InvocationResult::Value(value) =
+                        self.instance_of(left, right, true, Some(dst), host)?
+                    {
+                        self.put(dst, value)?;
+                    }
+                    return Ok(());
+                }
                 let convert = match op {
                     JsBinaryOp::StrictEqual
                     | JsBinaryOp::StrictNotEqual
@@ -3954,12 +3964,15 @@ impl JsRuntime {
                 return boolean(self.has(&right, &name, host)?);
             }
             O::InstanceOf => {
-                self.guard_symbol_instanceof(&right, host)?;
+                // Reached only for targets instance_of_is_ordinary admitted.
                 if !self.is_callable(&right) {
                     return Err(JsException::type_error(
                         "right side of instanceof is not callable",
                     )
                     .into());
+                }
+                if !is_object(&left) {
+                    return boolean(false);
                 }
                 let JsValue::Object(prototype) = self.get(&right, &pkey("prototype"), host)? else {
                     return Err(
@@ -4796,6 +4809,12 @@ impl JsRuntime {
                     "padEnd",
                     "match",
                     "search",
+                    "at",
+                    "isWellFormed",
+                    "toWellFormed",
+                    "toLocaleLowerCase",
+                    "toLocaleUpperCase",
+                    "localeCompare",
                 ][..],
                 "String.prototype",
             ),
@@ -4822,6 +4841,11 @@ impl JsRuntime {
                     "getTime",
                     "valueOf",
                     "toString",
+                    "toDateString",
+                    "toTimeString",
+                    "toLocaleString",
+                    "toLocaleDateString",
+                    "toLocaleTimeString",
                     "toISOString",
                     "getFullYear",
                     "getUTCFullYear",
@@ -4895,6 +4919,7 @@ impl JsRuntime {
                     "seal",
                     "isFrozen",
                     "isSealed",
+                    "groupBy",
                 ][..],
             ),
             ("Array", &["isArray", "from", "of"][..]),
@@ -4904,6 +4929,7 @@ impl JsRuntime {
                 &["isNaN", "isFinite", "isInteger", "isSafeInteger"][..],
             ),
             ("Date", &["now", "UTC", "parse"][..]),
+            ("RegExp", &["escape"][..]),
         ] {
             let id = as_id(self.get_global(constructor));
             for method in methods {
@@ -4932,6 +4958,7 @@ impl JsRuntime {
         self.define_global("Math", math);
         self.install_json()?;
         self.install_legacy_builtins()?;
+        self.install_object_legacy()?;
         self.install_html_strings()?;
         self.install_content_prototype_accessors()?;
         self.initialize_regexp_properties()?;
@@ -4979,6 +5006,7 @@ impl JsRuntime {
                 | "get Map.prototype.size"
                 | "get Map[Symbol.species]"
                 | "Map.groupBy"
+                | "Object.groupBy"
                 | "Set.prototype.add"
                 | "Set.prototype.clear"
                 | "Set.prototype.delete"
@@ -5213,6 +5241,9 @@ impl JsRuntime {
         }
         if Self::is_legacy_builtin(name) {
             return self.call_legacy_builtin(name, this, args, destination, host);
+        }
+        if Self::is_object_legacy_builtin(name) {
+            return self.call_object_legacy_builtin(name, this, args, destination, host);
         }
         if Self::is_json_builtin(name) {
             return self.call_json_builtin(name, this, args, destination, host);
@@ -5464,10 +5495,11 @@ impl JsRuntime {
                 }
             }
             "Date" => {
-                // Construction is handled by the resumable newTarget path.
-                return Err(
-                    JsException::type_error("Date() string formatting is not implemented").into(),
-                );
+                // Construction is handled by the resumable newTarget path; a
+                // plain call ignores its arguments and formats the current time.
+                let text = super::date::local(now_millis(), super::date::LocalPart::Both)?;
+                self.charge_bytes(text.len() * 2)?;
+                JsValue::string(text)
             }
             "Date.now" => JsValue::Number(now_millis()),
             "Date.UTC" => {
@@ -5492,11 +5524,29 @@ impl JsRuntime {
                 };
                 JsValue::string(super::date::iso(value)?)
             }
-            "Date.prototype.toString" => {
-                return Err(JsException::type_error(
-                    "Date calendar formatting is not yet implemented",
-                )
-                .into());
+            "Date.prototype.toString"
+            | "Date.prototype.toDateString"
+            | "Date.prototype.toTimeString"
+            | "Date.prototype.toLocaleString"
+            | "Date.prototype.toLocaleDateString"
+            | "Date.prototype.toLocaleTimeString" => {
+                let JsValue::Object(id) = this else {
+                    return Err(JsException::type_error("Date receiver required").into());
+                };
+                let ObjectKind::Date(value) = self.get_object(id)?.kind else {
+                    return Err(JsException::type_error("Date receiver required").into());
+                };
+                // Without locale data the locale forms are the default forms.
+                let part = if name.ends_with("DateString") {
+                    super::date::LocalPart::Date
+                } else if name.ends_with("TimeString") {
+                    super::date::LocalPart::Time
+                } else {
+                    super::date::LocalPart::Both
+                };
+                let text = super::date::local(value, part)?;
+                self.charge_bytes(text.len() * 2)?;
+                JsValue::string(text)
             }
             "Date.prototype.getTime" | "Date.prototype.valueOf" => {
                 if let JsValue::Object(id) = this {
@@ -5754,6 +5804,15 @@ impl JsRuntime {
                 JsValue::utf16(text)
             }
             "String.raw" => return self.call_string_raw(args, destination, host),
+            "RegExp.escape" => {
+                let JsValue::String(text) = arg(0) else {
+                    return Err(JsException::type_error("RegExp.escape requires a string").into());
+                };
+                self.charge_category(text.len() as u64, ChargeKind::String)?;
+                let escaped = regexp_escape(&text);
+                self.charge_bytes(escaped.len() * 2)?;
+                JsValue::utf16(escaped)
+            }
             "String.fromCodePoint" => {
                 let mut text = Vec::new();
                 for arg in &args {
@@ -6597,26 +6656,86 @@ impl JsRuntime {
                 }
                 self.array(pieces)?
             }
-            "String.prototype.toLowerCase" | "String.prototype.toUpperCase" => {
-                // Decode scalar runs without replacing lone surrogates.
-                let mut output = Vec::new();
+            "String.prototype.toLowerCase"
+            | "String.prototype.toUpperCase"
+            | "String.prototype.toLocaleLowerCase"
+            | "String.prototype.toLocaleUpperCase" => {
+                // Convert well-formed runs with the full Unicode mappings,
+                // including Final_Sigma. A lone surrogate is neither cased nor
+                // case-ignorable, so it ends the context on both sides and is
+                // copied through unchanged.
+                let lower = name.ends_with("LowerCase");
+                let mut output = Vec::with_capacity(length);
+                let mut run = String::new();
+                let flush = |run: &mut String, output: &mut Vec<u16>| {
+                    if !run.is_empty() {
+                        let converted = if lower {
+                            run.to_lowercase()
+                        } else {
+                            run.to_uppercase()
+                        };
+                        output.extend(converted.encode_utf16());
+                        run.clear();
+                    }
+                };
                 for unit in char::decode_utf16(text.iter().copied()) {
                     match unit {
-                        Ok(ch) => {
-                            if name.ends_with("toLowerCase") {
-                                for ch in ch.to_lowercase() {
-                                    output.extend(ch.encode_utf16(&mut [0; 2]).iter().copied())
-                                }
-                            } else {
-                                for ch in ch.to_uppercase() {
-                                    output.extend(ch.encode_utf16(&mut [0; 2]).iter().copied())
-                                }
-                            }
+                        Ok(ch) => run.push(ch),
+                        Err(error) => {
+                            flush(&mut run, &mut output);
+                            output.push(error.unpaired_surrogate())
                         }
-                        Err(error) => output.push(error.unpaired_surrogate()),
                     }
                 }
+                flush(&mut run, &mut output);
+                self.charge_bytes(output.len() * 2)?;
                 JsValue::utf16(output)
+            }
+            "String.prototype.at" => {
+                let index = self.number_value(&arg(0))?;
+                let index = if index.is_nan() { 0.0 } else { index.trunc() };
+                let index = if index < 0.0 {
+                    index + length as f64
+                } else {
+                    index
+                };
+                if index < 0.0 || index >= length as f64 {
+                    JsValue::Undefined
+                } else {
+                    JsValue::utf16(vec![text[index as usize]])
+                }
+            }
+            "String.prototype.isWellFormed" => {
+                JsValue::Boolean(char::decode_utf16(text.iter().copied()).all(|unit| unit.is_ok()))
+            }
+            "String.prototype.toWellFormed" => {
+                self.charge_bytes(length * 2)?;
+                JsValue::utf16(
+                    char::decode_utf16(text.iter().copied())
+                        .flat_map(|unit| {
+                            let mut buffer = [0; 2];
+                            unit.unwrap_or(char::REPLACEMENT_CHARACTER)
+                                .encode_utf16(&mut buffer)
+                                .to_vec()
+                        })
+                        .collect::<Vec<_>>(),
+                )
+            }
+            "String.prototype.localeCompare" => {
+                // Without locale data the host-defined order is the code
+                // point order, which is consistent and total as required.
+                let that = self.coerce_string_key(&arg(0))?;
+                self.charge_category(that.len() as u64, ChargeKind::String)?;
+                let order = char::decode_utf16(text.iter().copied())
+                    .map(|unit| unit.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from))
+                    .cmp(char::decode_utf16(that.iter().copied()).map(|unit| {
+                        unit.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from)
+                    }));
+                JsValue::Number(match order {
+                    std::cmp::Ordering::Less => -1.0,
+                    std::cmp::Ordering::Equal => 0.0,
+                    std::cmp::Ordering::Greater => 1.0,
+                })
             }
             "String.prototype.trim" | "String.prototype.trimStart" | "String.prototype.trimEnd" => {
                 let whitespace = |unit: &u16| {
@@ -6648,8 +6767,12 @@ impl JsRuntime {
             }
             "String.prototype.repeat" => {
                 let count = self.number_value(&arg(0))?;
-                if !count.is_finite() || count < 0.0 {
+                let count = if count.is_nan() { 0.0 } else { count.trunc() };
+                if count.is_infinite() || count < 0.0 {
                     return Err(JsException::new("RangeError", "invalid repeat count").into());
+                }
+                if length == 0 {
+                    return Ok(JsValue::utf16(Vec::new()));
                 }
                 let count = count as usize;
                 let size = text
@@ -7609,6 +7732,63 @@ fn number_string(value: f64) -> String {
     } else {
         value.to_string()
     }
+}
+// https://262.ecma-international.org/16.0/#sec-regexp.escape
+fn regexp_escape(text: &[u16]) -> Vec<u16> {
+    fn hex(output: &mut Vec<u16>, prefix: u8, value: u32, width: usize) {
+        output.push(u16::from(b'\\'));
+        output.push(u16::from(prefix));
+        output.extend(format!("{value:0width$x}").encode_utf16());
+    }
+    let mut output = Vec::with_capacity(text.len());
+    for unit in char::decode_utf16(text.iter().copied()) {
+        let ch = match unit {
+            Ok(ch) => ch,
+            Err(error) => {
+                hex(&mut output, b'u', u32::from(error.unpaired_surrogate()), 4);
+                continue;
+            }
+        };
+        if output.is_empty() && ch.is_ascii_alphanumeric() {
+            hex(&mut output, b'x', ch as u32, 2);
+            continue;
+        }
+        let control = match ch {
+            '\t' => Some('t'),
+            '\n' => Some('n'),
+            '\u{b}' => Some('v'),
+            '\u{c}' => Some('f'),
+            '\r' => Some('r'),
+            _ => None,
+        };
+        if let Some(letter) = control {
+            output.extend([u16::from(b'\\'), letter as u16]);
+        } else if "^$\\.*+?()[]{}|/".contains(ch) {
+            output.extend([u16::from(b'\\'), ch as u16]);
+        } else if ",-=<>#&!%:;@~'`\"".contains(ch)
+            || ch == '\u{feff}'
+            || ch == '\u{2028}'
+            || ch == '\u{2029}'
+            || matches!(
+                ch,
+                ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'
+                    ..='\u{200a}' | '\u{202f}' | '\u{205f}' | '\u{3000}'
+            )
+        {
+            if (ch as u32) <= 0xff {
+                hex(&mut output, b'x', ch as u32, 2);
+            } else {
+                let mut buffer = [0; 2];
+                for unit in ch.encode_utf16(&mut buffer) {
+                    hex(&mut output, b'u', u32::from(*unit), 4);
+                }
+            }
+        } else {
+            let mut buffer = [0; 2];
+            output.extend(ch.encode_utf16(&mut buffer).iter().copied());
+        }
+    }
+    output
 }
 fn now_millis() -> f64 {
     SystemTime::now()

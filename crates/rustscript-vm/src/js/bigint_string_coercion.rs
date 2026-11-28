@@ -12,6 +12,7 @@ enum Mode {
     Index,
     Range,
     Search,
+    Compare,
     Input,
     Exec,
     Test,
@@ -24,6 +25,7 @@ impl Mode {
             Self::Index => "[[StringNormalize.index]]",
             Self::Range => "[[StringNormalize.range]]",
             Self::Search => "[[StringNormalize.search]]",
+            Self::Compare => "[[StringNormalize.compare]]",
             Self::Input => "[[StringNormalize.input]]",
             Self::Exec => "[[StringNormalize.exec]]",
             Self::Test => "[[StringNormalize.test]]",
@@ -36,7 +38,8 @@ fn mode(name: &str) -> Option<Mode> {
         "String.prototype.charAt"
         | "String.prototype.charCodeAt"
         | "String.prototype.codePointAt"
-        | "String.prototype.repeat" => Mode::Index,
+        | "String.prototype.repeat"
+        | "String.prototype.at" => Mode::Index,
         "String.prototype.slice" | "String.prototype.substring" | "String.prototype.substr" => {
             Mode::Range
         }
@@ -45,8 +48,13 @@ fn mode(name: &str) -> Option<Mode> {
         | "String.prototype.includes"
         | "String.prototype.startsWith"
         | "String.prototype.endsWith" => Mode::Search,
+        "String.prototype.localeCompare" => Mode::Compare,
         "String.prototype.toLowerCase"
         | "String.prototype.toUpperCase"
+        | "String.prototype.toLocaleLowerCase"
+        | "String.prototype.toLocaleUpperCase"
+        | "String.prototype.isWellFormed"
+        | "String.prototype.toWellFormed"
         | "String.prototype.trim"
         | "String.prototype.trimStart"
         | "String.prototype.trimEnd" => Mode::Receiver,
@@ -99,6 +107,9 @@ impl JsRuntime {
             Some(Mode::Index) => !matches!(this, JsValue::String(_)) || is_object(a),
             Some(Mode::Range) => {
                 !matches!(this, JsValue::String(_)) || is_object(a) || is_object(b)
+            }
+            Some(Mode::Compare) => {
+                !matches!(this, JsValue::String(_)) || !matches!(a, JsValue::String(_))
             }
             Some(Mode::Search) => {
                 !matches!(this, JsValue::String(_))
@@ -484,6 +495,8 @@ impl JsRuntime {
                     c.text(1);
                 } else if matches!(mode, Mode::Index | Mode::Range) {
                     c.number(1);
+                } else if mode == Mode::Compare {
+                    c.text(1);
                 }
                 if matches!(mode, Mode::Range | Mode::Search) {
                     c.0.push(I::Binary {

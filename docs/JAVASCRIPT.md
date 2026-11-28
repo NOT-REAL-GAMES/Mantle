@@ -192,7 +192,12 @@ frames, independently of the mutable global `String` function. A tagged template
 evaluates its tag as a call target, so a member tag keeps its receiver, and
 passes one frozen strings array with a frozen `raw` array per site and realm;
 an invalid escape has an undefined cooked value. `String.raw` reads `raw` and
-converts each element through the same resumable frames. Failures created inside shared builtin helpers
+converts each element through the same resumable frames. String additions
+`at`, `isWellFormed`, `toWellFormed`, `toLocaleLowerCase`, `toLocaleUpperCase`
+and `localeCompare` convert the receiver and arguments in VM frames; case
+conversion uses the full Unicode mappings including Final_Sigma, and without
+locale data `localeCompare` orders by code point. `String.prototype.normalize`
+is absent. `RegExp.escape` accepts only strings. Failures created inside shared builtin helpers
 identify the nearest authored callsite; guest-thrown exceptions retain their
 guest source location through yields and `finally` cleanup. Internal provenance
 is recorded privately rather than inferred from script URLs.
@@ -553,9 +558,16 @@ Component helpers include `Object.entries`, `Object.values`, `Object.assign`,
 `String.padStart`/`padEnd`, and `String.replaceAll`. Guest accessors, coercions and
 replacement callbacks execute through resumable VM frames. Strings retain UTF-16
 positions and lone surrogates. The ordinary legacy `__proto__` accessor uses the
-same checked prototype mutation rules as `Object.setPrototypeOf`. Custom
-`Symbol.hasInstance` and regex match/matchAll/search/replace/split protocols,
-including their species behavior, remain deferred. ArrayBuffer slicing and
+same checked prototype mutation rules as `Object.setPrototypeOf`. `instanceof`
+implements InstanceofOperator: a target whose `Symbol.hasInstance` is the
+intrinsic `Function.prototype[Symbol.hasInstance]` and whose `prototype` is a
+data property takes a direct prototype-chain walk, and every other target runs
+its hook, bound-target unwrapping and `prototype` getter through resumable VM
+frames. The Annex B `__defineGetter__`, `__defineSetter__`, `__lookupGetter__`
+and `__lookupSetter__` methods convert their key in VM frames and then use the
+ordinary property definition and prototype-chain lookup. Custom regex
+match/matchAll/search/replace/split protocols, including their species
+behavior, remain deferred. ArrayBuffer slicing and
 typed-array map/filter/slice/subarray implement their own species construction.
 Consulted custom hooks in the guarded builtin paths produce sticky unsupported
 evidence instead of silently using an ordinary fallback. Some older synchronous
@@ -599,7 +611,11 @@ the specified inherited cause presence check. Native options without exact
 HasProperty support produce sticky unsupported evidence after message conversion.
 Native-object descriptor operations and native data receivers likewise require
 capabilities the current bridge does not provide. Date construction is supported;
-Date's ordinary calendar-string call remains unimplemented.
+`Date()` called as a function and `Date.prototype.toString`, `toDateString`
+and `toTimeString` produce the ECMA-262 English local forms with a numeric
+`GMT+hhmm` offset and no zone name; `Date.parse` accepts exactly that output.
+Without locale data, `toLocaleString`, `toLocaleDateString` and
+`toLocaleTimeString` return the same strings.
 
 The Object statics also include `is`, `hasOwn`, `fromEntries`, and
 `getOwnPropertyDescriptors`, with their standard names, arities and
@@ -669,7 +685,9 @@ Collection constructors preserve `newTarget`, capture the mutable adder before
 acquiring an input iterator, and retain the specified IteratorClose boundaries.
 `forEach` observes live mutations and invokes callbacks through ordinary yielding
 VM frames. `Map.groupBy` groups by key identity, bypassing public `set` and custom
-constructor receivers. Set `union`, `intersection`, `difference`,
+constructor receivers. `Object.groupBy` shares that helper, converts each
+callback result with ToPropertyKey inside the iterator-closing region and
+returns a null-prototype object. Set `union`, `intersection`, `difference`,
 `symmetricDifference`, `isSubsetOf`, `isSupersetOf` and `isDisjointFrom` accept
 set-like objects with observable `size`, `has` and `keys` access. Snapshot and
 live-membership ordering remain distinct for each algorithm. Results use the

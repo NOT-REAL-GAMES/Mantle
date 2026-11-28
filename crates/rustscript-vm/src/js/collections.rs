@@ -360,6 +360,23 @@ impl JsRuntime {
         let mut args = args.into_iter();
         let first = args.next().unwrap_or(JsValue::Undefined);
         let second = args.next().unwrap_or(JsValue::Undefined);
+        if name == "Object.groupBy" {
+            let helper = self.collection_helper("groupByObject")?;
+            return self.invoke(
+                helper,
+                JsValue::Undefined,
+                vec![
+                    this,
+                    first,
+                    JsValue::Object(self.collection_intrinsics[6]),
+                    second,
+                    JsValue::Boolean(false),
+                ],
+                destination,
+                false,
+                host,
+            );
+        }
         let map = name.starts_with("Map.") || name.starts_with("get Map.");
         if name != "Map.groupBy" {
             self.collection_brand(&this, map)?;
@@ -507,6 +524,31 @@ impl JsRuntime {
             } else {
                 return Err(invalid().into());
             }
+            JsValue::Undefined
+        } else if is("groupTarget") {
+            self.object(ObjectKind::Ordinary, None)?
+        } else if is("groupProperty") {
+            let id = object_id(&a)?;
+            let name = self.reflect_converted_key(b)?;
+            self.charge(self.get_object(id)?.properties.len() as u64 + 1)?;
+            let existing = self
+                .get_object(id)?
+                .properties
+                .iter()
+                .find(|property| property.key == name)
+                .map(|property| property.value.clone());
+            let array = if let Some(array) = existing {
+                array
+            } else {
+                let array = self.array(Vec::new())?;
+                self.array_from_define(a, name, array.clone())?;
+                array
+            };
+            let length = match self.get_object(object_id(&array)?)?.kind {
+                ObjectKind::Array(n) => n,
+                _ => return Err(invalid().into()),
+            };
+            self.array_from_define(array, pkey(&length.to_string()), c)?;
             JsValue::Undefined
         } else if is("group") {
             let id = object_id(&a)?;

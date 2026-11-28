@@ -125,12 +125,17 @@ impl JsRuntime {
                 c.patch(done, c.at());
                 c.ret(3);
             }
-            "groupBy" => {
+            "groupBy" | "groupByObject" => {
+                let object = operation == "groupByObject";
                 c.native(1, "coercible", &[1]);
                 c.native(10, "callable", &[10]);
                 c.emit(I::GetIterator { dst: 7, value: 1 });
-                c.constant(11, C::Boolean(true));
-                c.native(0, "new", &[11, 3]);
+                if object {
+                    c.native(0, "groupTarget", &[]);
+                } else {
+                    c.constant(11, C::Boolean(true));
+                    c.native(0, "new", &[11, 3]);
+                }
                 c.mov(8, 5);
                 let start = c.at();
                 let limit = c.emit(I::PushFinally { target: 0 });
@@ -147,7 +152,12 @@ impl JsRuntime {
                 });
                 let callback = c.emit(I::PushFinally { target: 0 });
                 c.call(13, 10, 3, &[12, 8]);
-                c.native(44, "group", &[0, 13, 12]);
+                if object {
+                    c.emit(I::ToPropertyKey { dst: 13, value: 13 });
+                    c.native(44, "groupProperty", &[0, 13, 12]);
+                } else {
+                    c.native(44, "group", &[0, 13, 12]);
+                }
                 c.emit(I::PopFinally);
                 c.increment(8);
                 c.back(start);
