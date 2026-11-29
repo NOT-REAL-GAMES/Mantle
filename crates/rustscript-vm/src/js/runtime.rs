@@ -4684,6 +4684,7 @@ impl JsRuntime {
                 "typed-array elements cannot contain literal accessors".into(),
             ));
         }
+        let index = property_index(&name);
         if let Some(property) = object
             .properties
             .iter_mut()
@@ -4709,6 +4710,21 @@ impl JsRuntime {
                 enumerable: true,
                 configurable: true,
             });
+            // An Array's length stays above every index it owns, here as in
+            // `own_set`: an absent index is recognized by the length alone.
+            if let ObjectKind::Array(length) = &mut object.kind
+                && let Some(index) = index
+                && index >= *length
+            {
+                *length = index + 1;
+                let value = JsValue::Number(f64::from(*length));
+                object
+                    .properties
+                    .iter_mut()
+                    .find(|p| key_is(&p.key, "length"))
+                    .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
+                    .value = value;
+            }
         }
         Ok(())
     }

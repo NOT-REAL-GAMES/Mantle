@@ -699,7 +699,11 @@ unchanged active-time budget; no bulk-operation speed guarantee is established.
 
 Actual Array own-property lookup first probes a checked dense-slot hint and
 requires exact current key equality; a miss performs the complete prior search.
-It does not infer absence or bypass descriptors, and adds no per-object cache.
+The one inferred absence is an index at or past the Array's current length:
+every own index is below the length, so such an index is absent without a
+search, and an append costs the same whatever the Array's size. A `length`
+assignment that does not shrink the Array inspects no element and is charged one
+unit. The lookup bypasses no descriptor and adds no per-object cache.
 `fill` keeps captured length and ordered argument coercions. A private native
 operation writes at most 1,024 indices only after proving current Array length,
 writable own data and, for holes, extensibility plus safe closest prototype
