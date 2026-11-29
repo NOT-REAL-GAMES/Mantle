@@ -194,7 +194,11 @@ do not expand the core scope. Buffer/agent, collection, Symbol, Intl and Tempora
 helpers have explicit dependency checks where applicable. Helpers that merely
 compare promise records, consume a provided iterator, or construct proxy handler
 objects do not require Promise, iterator constructors or Proxy simply because of
-their filenames.
+their filenames. `temporalHelpers.js` requires `Temporal` only for a test that
+declares the `Temporal` feature (policy v2): the file also defines generic
+observers that three ES2025 `Iterator.from` tests include, and loading it reads
+no Temporal intrinsic. A test that declares the feature is still `unsupported`
+before any source runs.
 
 The audit reviewed all 42 executable files and the nonexecutable `features.yml`
 in the 43-file pinned harness tree. Other catch sites either rethrow, validate

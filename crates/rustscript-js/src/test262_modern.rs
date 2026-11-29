@@ -437,7 +437,9 @@ pub fn classify_result(metadata: &Value, result: &Value) -> Value {
 // Optional branch families are required when their omission could silently
 // reduce coverage. Intl/Temporal additions to the intrinsic inventory remain
 // outside the ES2025 core contract. Sources are neither rewritten nor skipped.
-const HARNESS_CAPABILITY_POLICY: &str = "test262-6a73fa8f-es2025-helper-prerequisites-v1";
+// v2: temporalHelpers.js requires Temporal only for a test that declares the
+// Temporal feature (see feature_prerequisites).
+const HARNESS_CAPABILITY_POLICY: &str = "test262-6a73fa8f-es2025-helper-prerequisites-v2";
 fn harness_prerequisites(name: &str) -> &'static [(&'static str, bool)] {
     // true means callable, false means present non-null data. Inspection never
     // invokes getters. These are trusted intrinsic paths, not authored code.
@@ -562,7 +564,7 @@ fn harness_prerequisites(name: &str) -> &'static [(&'static str, bool)] {
             ("Intl.DateTimeFormat", true),
             ("Symbol.toPrimitive", false),
         ],
-        "temporalHelpers.js" => &[("Temporal", false), ("Symbol", true), ("Proxy", true)],
+        "temporalHelpers.js" => &[("Symbol", true), ("Proxy", true)],
         "sm/non262-TypedArray-shell.js" => &[
             ("Reflect.apply", true),
             ("Reflect.construct", true),
@@ -598,6 +600,22 @@ fn harness_prerequisites(name: &str) -> &'static [(&'static str, bool)] {
         // particular promiseHelper compares records without requiring Promise,
         // compareIterator consumes a supplied iterator without constructing one,
         // and proxyTrapsHelper creates handler objects without requiring Proxy.
+        _ => &[],
+    }
+}
+/// Prerequisites of a helper that hold only for a test declaring a feature.
+/// temporalHelpers.js also defines generic observers (`toPrimitiveObserver`,
+/// `propertyBagObserver`) that tests outside Temporal include, and loading it
+/// touches no Temporal intrinsic. A test that declares the Temporal feature
+/// still needs the global before any source runs.
+fn feature_prerequisites(name: &str, features: &Value) -> &'static [(&'static str, bool)] {
+    let declares = |feature: &str| {
+        features
+            .as_array()
+            .is_some_and(|features| features.iter().any(|f| f == feature))
+    };
+    match name {
+        "temporalHelpers.js" if declares("Temporal") => &[("Temporal", false)],
         _ => &[],
     }
 }
@@ -1279,8 +1297,10 @@ impl ModernTest262Runner {
         let runtime = self.runtime.as_ref().expect("fresh modern realm");
         // Check every actually supplied include before executing any harness.
         // A test or earlier helper cannot repair/shadow a missing intrinsic.
+        let features = &self.request.metadata["features"];
         for name in &self.request.harness_names {
-            for (path, callable) in harness_prerequisites(name) {
+            let conditional = feature_prerequisites(name, features);
+            for (path, callable) in harness_prerequisites(name).iter().chain(conditional) {
                 if !has_harness_intrinsic(runtime, path, *callable) {
                     return Some(json!({"status":"error","phase":"host_setup",
                         "category":"unsupported","missingCapability":path,
@@ -1615,6 +1635,7 @@ mod tests {
             request["harness"][0]["source"] = json!(format!(
                 "var order='a';{repair}print('earlier harness ran');"
             ));
+            request["metadata"]["features"] = json!(["Temporal"]);
             let report = case(request);
             category(&report, "unsupported");
             assert_eq!(report["phase"], "host_setup");
@@ -1694,11 +1715,13 @@ mod tests {
             ("temporalHelpers.js", "Temporal"),
             ("testIntl.js", "Intl.Collator"),
         ] {
-            let report = case(with_include(
+            let mut request = with_include(
                 input("", "sloppy"),
                 name,
                 "throw new Error('must not run');",
-            ));
+            );
+            request["metadata"]["features"] = json!(["Temporal"]);
+            let report = case(request);
             category(&report, "unsupported");
             assert_eq!(report["missingCapability"], missing, "{report}");
             assert_eq!(report["harnessScriptsCompleted"], 0);
@@ -1714,6 +1737,37 @@ mod tests {
                 .iter()
                 .any(|(path, _)| path.starts_with("Intl") || path.starts_with("Temporal"))
         );
+    }
+
+    #[test]
+    fn temporal_helper_needs_temporal_only_for_a_test_that_declares_the_feature() {
+        // Iterator.from tests include the file for its generic observers.
+        let helper = "var TemporalHelpers={propertyBagObserver(){return 7;}};";
+        let source = "if(TemporalHelpers.propertyBagObserver()!==7)throw new Error('helper');";
+        for features in [json!(null), json!([]), json!(["iterator-helpers"])] {
+            let mut request = with_include(input(source, "sloppy"), "temporalHelpers.js", helper);
+            if !features.is_null() {
+                request["metadata"]["features"] = features;
+            }
+            let report = case(request);
+            category(&report, "pass");
+            assert_eq!(report["harnessScriptsCompleted"], 3);
+        }
+        let mut request = with_include(input(source, "sloppy"), "temporalHelpers.js", helper);
+        request["metadata"]["features"] = json!(["iterator-helpers", "Temporal"]);
+        let report = case(request);
+        category(&report, "unsupported");
+        assert_eq!(report["missingCapability"], "Temporal");
+        assert_eq!(report["harnessInclude"], "temporalHelpers.js");
+        assert_eq!(report["harnessScriptsCompleted"], 0);
+        // A test that uses Temporal without declaring it fails by itself.
+        let report = case(with_include(
+            input("Temporal.Now.instant();", "sloppy"),
+            "temporalHelpers.js",
+            helper,
+        ));
+        category(&report, "fail");
+        assert_eq!(report["errorType"], "ReferenceError");
     }
 
     #[test]
