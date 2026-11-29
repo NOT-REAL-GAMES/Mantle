@@ -384,11 +384,127 @@ fn long_runs_need_one_state_and_general_loops_stay_bounded() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("fuel exhausted"), "{error}");
-    assert_eq!(rejected(&"(a)".repeat(33), ""), "resource");
-    assert_eq!(rejected(&"a?".repeat(129), ""), "resource");
+    assert_eq!(rejected(&"(a)".repeat(257), ""), "resource");
+    assert_eq!(rejected(&"a?".repeat(257), ""), "resource");
     assert_eq!(
-        rejected(&format!("{}a{}", "(?:".repeat(40), ")".repeat(40)), ""),
+        rejected(&format!("{}a{}", "(?:".repeat(257), ")".repeat(257)), ""),
         "resource"
     );
     assert_eq!(rejected(&"a".repeat(16_385), ""), "resource");
+}
+
+/// Why a pattern is refused, checked to be a resource failure.
+fn refusal(pattern: &str, flags: &str) -> String {
+    let error = Regex::new(units(pattern), &units(flags)).expect_err(pattern);
+    assert!(error.resource, "{}", error.message);
+    error.message
+}
+fn nested(open: &str, close: &str, depth: usize) -> String {
+    format!("{}a{}", open.repeat(depth), close.repeat(depth))
+}
+
+#[test]
+fn structural_bounds_are_exact() {
+    // 256 capture groups, 256 terms in the whole pattern, and groups or class
+    // sets 256 deep.
+    assert_eq!(rejected(&"()".repeat(256), ""), "accepted");
+    assert_eq!(
+        refusal(&"()".repeat(257), ""),
+        "regular expression capture limit exceeded"
+    );
+    assert_eq!(rejected(&"a?".repeat(256), ""), "accepted");
+    assert_eq!(
+        refusal(&"a?".repeat(257), ""),
+        "regular expression term limit exceeded"
+    );
+    for (open, close, flags) in [("(?:", ")", ""), ("[", "]", "v")] {
+        // One term for each group, and one for the `a`, so 255 is the
+        // deepest group nest the term bound leaves room for.
+        let most = if flags.is_empty() { 255 } else { 256 };
+        assert_eq!(rejected(&nested(open, close, most), flags), "accepted");
+        assert!(matches!(
+            refusal(&nested(open, close, 257), flags).as_str(),
+            "regular expression parse nesting exceeded" | "regular expression term limit exceeded"
+        ));
+    }
+    assert_eq!(
+        refusal(&nested("[", "]", 257), "v"),
+        "regular expression parse nesting exceeded"
+    );
+    // The Test262 shape (`S15.10.2.8_A3_T15`): 200 capture groups, each
+    // inside the one before.
+    let deep = regex(&nested("(", ")", 200), "");
+    let (matched, _) = deep.execute(&units("xa"), 0, 1_000_000).unwrap();
+    assert_eq!(matched.map(|m| (m.start, m.captures.len())), Some((1, 201)));
+    // A search may hold 8,192 live states: `^(?:ab|c)+$` keeps two for each
+    // repetition, and one more.
+    let search = |pairs: usize| {
+        regex("^(?:ab|c)+$", "")
+            .execute(&units(&"ab".repeat(pairs)), 0, 10_000_000)
+            .map(|(matched, _)| matched.is_some())
+            .map_err(|error| error.to_string())
+    };
+    assert_eq!(search(4095), Ok(true));
+    assert!(search(4096).unwrap_err().contains("state limit"));
+}
+
+#[test]
+fn lookarounds_nest_to_32_because_each_runs_a_nested_match() {
+    for open in ["(?=", "(?!", "(?<=", "(?<!"] {
+        let regex = regex(&nested(open, ")", 32), "");
+        regex.execute(&units("aaa"), 0, 1_000_000).unwrap();
+        assert_eq!(
+            refusal(&nested(open, ")", 33), ""),
+            "regular expression parse nesting exceeded"
+        );
+        // The bound counts lookarounds that enclose one another, wherever
+        // they sit in a deeper nest of groups, and not those side by side.
+        let spread = format!("{}{}", "(?:".repeat(100), nested(open, ")", 33));
+        assert_eq!(
+            refusal(&format!("{spread}{}", ")".repeat(100)), ""),
+            "regular expression parse nesting exceeded"
+        );
+        let inside = format!(
+            "{}{}{}",
+            "(?:".repeat(100),
+            nested(open, ")", 32),
+            ")".repeat(100)
+        );
+        assert_eq!(rejected(&inside, ""), "accepted");
+        assert_eq!(rejected(&format!("{open}a)").repeat(100), ""), "accepted");
+    }
+}
+
+#[test]
+fn a_pattern_nested_past_32_is_built_off_the_callers_stack() {
+    // Parsing and compiling recurse once per level. On a thread with a
+    // 512 KiB stack, a debug build has room for 31 levels and not for 255, so
+    // the deepest patterns only build because `Regex::new` moves them to a
+    // stack of their own. Searching them does not recurse.
+    std::thread::Builder::new()
+        .stack_size(512 * 1024)
+        .spawn(|| {
+            for (open, close, flags, depth) in [
+                ("(", ")", "", 31),
+                ("(", ")", "", 255),
+                ("(?:", ")", "", 255),
+                ("[", "]", "v", 256),
+            ] {
+                let regex = regex(&nested(open, close, depth), flags);
+                let (matched, _) = regex.execute(&units("xa"), 0, 1_000_000).unwrap();
+                assert_eq!(matched.map(|m| m.start), Some(1), "{open} {depth}");
+            }
+            // A deep pattern's own errors come back unchanged.
+            assert_eq!(rejected(&format!("{}a", "(".repeat(40)), ""), "syntax");
+            assert_eq!(
+                refusal(
+                    &format!("{}{}", nested("(?:", ")", 40), "(a)".repeat(257)),
+                    ""
+                ),
+                "regular expression capture limit exceeded"
+            );
+        })
+        .unwrap()
+        .join()
+        .unwrap();
 }

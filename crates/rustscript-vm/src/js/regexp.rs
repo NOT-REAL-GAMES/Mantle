@@ -9,12 +9,17 @@ use super::regexp_sets::{self as sets, CodeSet, Folding};
 use super::{JsError, JsException};
 use std::sync::Arc;
 
-/// Live backtracking states one search may hold.
 /// Code units of pattern source one RegExp may have. Generated Unicode
 /// identifier patterns reach 9,114 units (Test262 `nativeFunctionMatcher.js`);
 /// the parse bounds on groups, terms, nesting and program size still apply.
 pub(crate) const MAX_SOURCE_UNITS: usize = 16_384;
-const MAX_STATES: usize = 4096;
+/// Live backtracking states one search may hold. Matching the `RGI_Emoji`
+/// property of strings against its longest sequences holds 7,878 (Test262
+/// `property-escapes/generated/strings/RGI_Emoji.js`).
+const MAX_STATES: usize = 8192;
+/// Stack of the thread that builds a pattern nested deeper than
+/// `parse::INLINE_DEPTH`.
+const DEEP_BUILD_STACK: usize = 8 * 1024 * 1024;
 /// Undo records one search may hold for captures and loop counters.
 const MAX_TRAIL: usize = 65_536;
 const UNSET: u32 = u32::MAX;
@@ -175,6 +180,35 @@ struct Machine<'a> {
     /// Lookaround nesting of the running sub-match.
     depth: usize,
 }
+/// Parse and compile one pattern. Parsing and compiling recurse once per
+/// level of nesting, so a pattern nested no deeper than the bound of the
+/// first engine versions (`INLINE_DEPTH`) is built here, on the stack of the
+/// thread that runs the script, and a deeper one on a thread with a stack of
+/// its own. Building 255 nested groups measured 247 KiB of stack in a release
+/// build and 1.7 MiB in a debug build, against 47 and 375 KiB at 31.
+fn build(source: &[u16], flags: Flags) -> Result<Program, JsException> {
+    if let Some(parsed) = parse::parse(source, flags, parse::INLINE_DEPTH)? {
+        return Compiler::compile(parsed, flags);
+    }
+    let refused = || JsException::resource("regular expression parse nesting exceeded");
+    std::thread::scope(|scope| {
+        std::thread::Builder::new()
+            .name("mantle-regexp-build".into())
+            .stack_size(DEEP_BUILD_STACK)
+            .spawn_scoped(scope, || {
+                match parse::parse(source, flags, parse::MAX_DEPTH)? {
+                    Some(parsed) => Compiler::compile(parsed, flags),
+                    None => Err(refused()),
+                }
+            })
+            // No thread (a target without threads, or none to spare): the
+            // pattern is refused as it was when nesting stopped at 32.
+            .map_err(|_| refused())?
+            .join()
+            .map_err(|_| refused())?
+    })
+}
+
 impl Regex {
     pub fn new(source: Vec<u16>, flags: &[u16]) -> Result<Self, JsException> {
         if source.len() > MAX_SOURCE_UNITS {
@@ -222,8 +256,7 @@ impl Regex {
             unicode: unicode || unicode_sets,
             sets: unicode_sets,
         };
-        let parsed = parse::parse(&source, flags)?;
-        let program = Compiler::compile(parsed, flags)?;
+        let program = build(&source, flags)?;
         Ok(Self {
             source,
             global,
