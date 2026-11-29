@@ -33,9 +33,9 @@ arguments or an empty first string return null; other calls return undefined
 without coercing the argument. This Test262 host contract does not implement
 DOM `document.all` or HTMLAllCollection. Remaining `$262` operations terminate
 explicitly as unsupported even when caught. Modern async tests use the original
-completion-print protocol and drain the VM microtask checkpoint. Module
-linking/evaluation in the test harness, foreign realms, agents and GC host
-capabilities remain blockers.
+completion-print protocol and drain the VM microtask checkpoint. Module tests
+load, link and evaluate real module graphs from the files the runner delivers
+with the case. Foreign realms, agents and GC host capabilities remain blockers.
 Unsupported translation/resource failures cannot satisfy negative expectations.
 The native live fixture uses the same modern runner and all 80,410 primary
 variants from the pinned compressed package. Archived ES5 results remain
@@ -222,6 +222,39 @@ Node 24.19.0 agrees with 16 of the 20 fixed assertions but reads `sticky` before
 `unicodeSets` getter, so local side-effect checks cover this distinction. A
 separate limitation guard retains the intrinsic-subclass declaration's current
 runtime TypeError; passing that guard is not a conformance pass.
+
+Modules follow ES2025 section 16.2. The compiler records each module's
+requests (specifier plus import attributes, in source order), import entries
+and local, indirect and star export entries, and reports duplicate exports,
+unresolvable local exports and the other module early errors as syntax errors.
+A host supplies two hooks: `resolve_module` maps a specifier and its referrer
+to a URL, and `load_module` returns the compiled module or the text of a JSON
+module for that URL. `JsRuntime::prepare_module` loads the whole graph in
+request order and links it without running guest code; missing and ambiguous
+names are SyntaxErrors there. `evaluate_module` then queues evaluation. Import
+bindings are live aliases of the exporting module's binding, read through the
+same temporal dead zone, and assigning to one throws a TypeError. Function
+declarations are instantiated at link time, so cycles can call them before
+their module body runs. A module namespace is an exotic object: sorted string
+keys, `Symbol.toStringTag`, non-extensible, null prototype, writable but
+unassignable data properties, and a ReferenceError for a binding still in its
+dead zone. It is built on the Proxy machinery with internal traps, so every
+generic operation observes it through the ordinary internal methods.
+
+Evaluation implements InnerModuleEvaluation, cycle roots, the
+`[[AsyncEvaluationOrder]]` bookkeeping, AsyncModuleExecutionFulfilled and
+Rejected, and GatherAvailableAncestors as bytecode helpers over native record
+operations, so top-level await suspends only the awaiting module and its
+dependents, siblings run in the specified order, and an evaluation error is
+cached and rethrown to every later importer. Dynamic `import()` converts its
+specifier and options inside the promise, validates `with` attributes, and
+settles through the same load, link and evaluate path; its referrer is the
+module or script that is running, which for code compiled from a string is the
+nearest enclosing script or module rather than the lexical one. JSON modules
+(`with { type: "json" }`) parse once and expose a single `default` export.
+An import attribute key other than `type` is a SyntaxError when the graph
+loads. Phase imports (`import defer`, `import source`) are not supported.
+Namespace keys that are array indices keep ordinary property order.
 
 ## Reproduce
 
@@ -905,8 +938,12 @@ They run after parser-blocking classic scripts and document parsing, before
 DOMContentLoaded. External module URLs are fetched/evaluated once per document;
 module callbacks retain their environment. `nomodule` classics are skipped.
 Apple loaders require JavaScript HTTP MIME types and same-origin module URLs,
-including redirects. Static imports/exports, module graphs, import maps,
-top-level await and parser-inserted async scripts remain explicit blockers.
+including redirects. The engine links and evaluates module graphs, but the
+document loader does not fetch them yet: a document module with a static
+import, or one that uses top-level await, is refused before any of it runs.
+Dynamic `import()` in a document rejects with a TypeError. Export declarations
+in a dependency-free module are accepted. Import maps and parser-inserted
+async scripts remain explicit blockers.
 
 `querySelector`/`querySelectorAll`, `matches` and `closest` share bounded selector
 matching; querySelectorAll returns a static snapshot with stable node identity.

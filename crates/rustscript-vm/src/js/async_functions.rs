@@ -110,6 +110,46 @@ impl JsRuntime {
             }
         }
     }
+    /// Starts a module body that awaits at its top level. Like an async
+    /// function call, the result is the promise of the body's completion.
+    pub(super) fn start_async_module(
+        &mut self,
+        program: u32,
+        function: u32,
+        environment: u64,
+        destination: Option<u16>,
+        host: &mut impl JsHost,
+    ) -> Result<InvocationResult, Fault> {
+        let promise = self.new_intrinsic_promise()?;
+        let state = self.new_async_state(promise)?;
+        self.modules.entering = Some(environment);
+        match self.push_frame(
+            program,
+            function,
+            self.global_env,
+            JsValue::Undefined,
+            Vec::new(),
+            destination,
+            None,
+            FrameKind::Module,
+        ) {
+            Ok(()) => {
+                self.frames.last_mut().ok_or_else(invalid)?.async_state = Some(state);
+                Ok(InvocationResult::Frame)
+            }
+            Err(fault) => {
+                let error = self.fault_value(fault)?;
+                self.async_state_mut(state)?.completed = true;
+                self.forget_async(state)?;
+                self.invoke_promise_helper(
+                    "asyncRejected",
+                    vec![JsValue::Object(promise), error],
+                    destination,
+                    host,
+                )
+            }
+        }
+    }
     fn forget_async(&mut self, id: u64) -> Result<(), JsError> {
         self.charge(self.async_states.len() as u64 + 1)?;
         self.async_states.retain(|entry| *entry != id);

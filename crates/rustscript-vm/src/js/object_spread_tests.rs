@@ -46,6 +46,7 @@ fn id(value: JsValue) -> u64 {
 }
 fn program(code: Vec<I>, registers: u16) -> JsProgram {
     JsProgram {
+        module: None,
         source: None,
         source_url: "fixture:spread-storage.js".into(),
         entry: 0,

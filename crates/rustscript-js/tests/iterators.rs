@@ -1,4 +1,4 @@
-use rustscript_js::{DiagnosticKind, SourceTrust, compile, compile_module};
+use rustscript_js::{SourceTrust, compile, compile_module};
 use rustscript_vm::js::{JsEmptyHost, JsError, JsLimits, JsRunResult, JsRuntime, JsValue};
 
 fn runtime(source: &str, limits: JsLimits) -> JsRuntime {
@@ -244,7 +244,7 @@ fn for_of_completion_values_include_empty_and_abrupt_bodies() {
 }
 
 #[test]
-fn for_of_patterns_and_function_for_await_execute_while_module_await_stays_unsupported() {
+fn for_of_patterns_and_function_and_module_for_await_execute() {
     for source in [
         "var result=0;for(var [x] of [[1]]){result+=x;}",
         "var result=0;for(let {x} of [{x:1}]){result+=x;}",
@@ -258,12 +258,15 @@ fn for_of_patterns_and_function_for_await_execute_while_module_await_stays_unsup
         "var result=0;async function f(){var sum=0;for await(var x of [1,Promise.resolve(2)]){sum+=x;}return sum;}f().then(function(sum){result=sum;});",
         JsValue::Number(3.0),
     );
-    let error = compile_module(
+    let program = compile_module(
         "fixture:async-iterator",
-        "for await(var x of []){}",
+        "var result=0;for await(var x of [1,Promise.resolve(2)]){result+=x;}globalThis.result=result;",
         SourceTrust::TrustedFixture,
     )
-    .unwrap_err();
-    assert_eq!(error.kind, DiagnosticKind::Unsupported);
-    assert!(error.message.contains("for-await-of"), "{error:?}");
+    .unwrap();
+    assert!(program.module.as_ref().unwrap().top_level_await);
+    let mut vm = JsRuntime::new(JsLimits::default());
+    vm.install_module(program).unwrap();
+    finish(&mut vm);
+    assert_eq!(vm.get_global("result"), JsValue::Number(3.0));
 }

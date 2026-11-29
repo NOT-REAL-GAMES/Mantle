@@ -284,6 +284,27 @@ impl Host {
         };
         self.dynamic_result(result)
     }
+    /// Compiles an imported module with the same bounded frontend policy as
+    /// the test itself. Only a grammar or early error is a SyntaxError.
+    pub(super) fn compile_module_source(
+        &mut self,
+        source: &str,
+        url: &str,
+    ) -> Result<JsProgram, JsException> {
+        let (result, profile) = compile_profiled(
+            url,
+            source,
+            SourceTrust::UntrustedDocument,
+            CompileGoal::Module,
+            CompileLimits::default(),
+        );
+        let stage = profile
+            .phases
+            .last()
+            .map_or(CompilePhase::Worker, |phase| phase.phase);
+        self.compiler_time += profile.worker_active_time;
+        self.dynamic_result(result.map_err(|diagnostic| CompileFailure { diagnostic, stage }))
+    }
     fn dynamic_result<T>(&mut self, result: Result<T, CompileFailure>) -> Result<T, JsException> {
         result.map_err(|error| {
             if error.is_genuine_syntax() {

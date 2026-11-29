@@ -3,7 +3,8 @@ use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 use rustscript_vm::js::{
     JsBinaryOp as B, JsClassMethodKind, JsConstant as C, JsFunction, JsInstruction as I,
-    JsLexicalBinding, JsLocation, JsParameterPlan, JsProgram, JsProgramSource, JsUnaryOp as U,
+    JsLexicalBinding, JsLocation, JsModule, JsModuleExport, JsModuleImport, JsModuleRequest,
+    JsParameterPlan, JsProgram, JsProgramSource, JsUnaryOp as U,
 };
 
 #[path = "bindings.rs"]
@@ -12,6 +13,8 @@ mod bindings;
 mod class_elements;
 #[path = "declarations.rs"]
 mod declarations;
+#[path = "module_records.rs"]
+mod module_records;
 #[path = "with_scope.rs"]
 mod with_scope;
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,6 +47,8 @@ struct FunctionBuilder {
     chain_exits: Vec<Vec<usize>>,
     /// Temporaries shared by every `with` reference lowered in this function.
     with_scratch: Option<with_scope::WithScratch>,
+    /// Code that runs as part of a module body, where `await` is top-level.
+    module_top: bool,
 }
 struct Compiler<'s> {
     url: &'s str,
@@ -65,6 +70,9 @@ struct Compiler<'s> {
     /// Replaces the next function's own span: a method reports its whole
     /// definition and a class constructor reports the class.
     source_override: Option<Span>,
+    /// Import and export tables when compiling with the module goal.
+    module: Option<JsModule>,
+    top_level_await: bool,
 }
 enum Arguments {
     Fixed(Vec<u16>),
@@ -144,6 +152,8 @@ pub(crate) fn compile(
         with_depth: usize::from(in_with),
         spans: vec![],
         source_override: None,
+        module: None,
+        top_level_await: false,
     };
     let strict = inherited_strict
         || ast.source_type.is_module()
@@ -151,8 +161,18 @@ pub(crate) fn compile(
             .directives
             .iter()
             .any(|d| d.directive.as_str() == "use strict");
-    let entry = c.body("<script>".into(), vec![], &ast.body, strict, ast.span)?;
+    let name = if ast.source_type.is_module() {
+        c.module = Some(c.module_tables(&ast.body)?);
+        module_records::ENTRY
+    } else {
+        "<script>"
+    };
+    let entry = c.body(name.into(), vec![], &ast.body, strict, ast.span)?;
+    if let Some(module) = &mut c.module {
+        module.top_level_await = c.top_level_await;
+    }
     Ok(JsProgram {
+        module: c.module,
         source_url: url.into(),
         functions: c.functions,
         entry,
@@ -288,10 +308,16 @@ impl Compiler<'_> {
             annex_declarations: BTreeMap::new(),
             chain_exits: Vec::new(),
             with_scratch: None,
+            module_top: false,
         };
         f.function.arrow = arrow;
         f.function.generator = generator;
         f.function.async_function = async_function;
+        let module_entry = self.module.is_some() && f.function.name == module_records::ENTRY;
+        if module_entry {
+            f.await_allowed = true;
+            f.module_top = true;
+        }
         if let Some(parameters) = parameters {
             let (names, plan) = self.parameter_metadata(parameters, body)?;
             f.function.params = names;
@@ -333,6 +359,9 @@ impl Compiler<'_> {
             self.constant(&mut f, C::Undefined, span)?
         };
         self.emit(&mut f, I::Return { value }, span)?;
+        if module_entry {
+            f.function.async_function = self.top_level_await;
+        }
         self.functions[index as usize] = f.function;
         Ok(index)
     }
@@ -463,6 +492,8 @@ impl Compiler<'_> {
                     name: id.name.to_string(),
                     mutable: true,
                 });
+            } else {
+                bindings.extend(self.export_lexicals(statement)?);
             }
         }
         Ok(bindings)
@@ -540,6 +571,7 @@ impl Compiler<'_> {
             annex_declarations: BTreeMap::new(),
             chain_exits: Vec::new(),
             with_scratch: None,
+            module_top: false,
         };
         builder.function.arrow = true;
         builder.function.async_function = arrow.r#async;
@@ -571,6 +603,20 @@ impl Compiler<'_> {
     ) -> R<()> {
         match s {
             Statement::VariableDeclaration(v) => self.variable(f, v, true)?,
+            Statement::FunctionDeclaration(fun) if body_level && f.module_top => {
+                self.module_function(f, fun)?
+            }
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::VariableDeclaration(v) => self.variable(f, v, true)?,
+                Declaration::FunctionDeclaration(fun) => self.module_function(f, fun)?,
+                _ => {}
+            },
+            Statement::ExportDefaultDeclaration(export) => {
+                if let ExportDefaultDeclarationKind::FunctionDeclaration(fun) = &export.declaration
+                {
+                    self.module_function(f, fun)?;
+                }
+            }
             Statement::FunctionDeclaration(fun) => {
                 if body_level {
                     let name = self.function_name(fun)?;
@@ -772,16 +818,28 @@ impl Compiler<'_> {
             )?;
         }
         match s {
-            Statement::ImportDeclaration(_) => {
-                return Err(self.err(
-                    span,
-                    "static import module dependencies are not supported yet",
-                ));
+            // Imports and re-exports are the module's tables; they run no code.
+            Statement::ImportDeclaration(_)
+            | Statement::ExportNamedDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
+            | Statement::ExportAllDeclaration(_)
+                if f.module_top => {}
+            Statement::ExportDeclaration(export) if f.module_top => match &export.declaration {
+                Declaration::VariableDeclaration(v) => self.variable(f, v, false)?,
+                Declaration::FunctionDeclaration(_) => {}
+                Declaration::ClassDeclaration(class) => self.class_declaration(f, class, span)?,
+                _ => return Err(self.err(span, "unsupported export declaration")),
+            },
+            Statement::ExportDefaultDeclaration(export) if f.module_top => {
+                self.export_default(f, export)?
             }
-            Statement::ExportNamedDeclaration(_)
+            Statement::ImportDeclaration(_)
+            | Statement::ExportNamedDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
+            | Statement::ExportDeclaration(_)
             | Statement::ExportDefaultDeclaration(_)
             | Statement::ExportAllDeclaration(_) => {
-                return Err(self.err(span, "module export bindings are not supported yet"));
+                return Err(self.err(span, "module declarations outside a module body"));
             }
             Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
             Statement::FunctionDeclaration(function) => {
@@ -794,16 +852,7 @@ impl Compiler<'_> {
                 }
             }
             Statement::VariableDeclaration(v) => self.variable(f, v, false)?,
-            Statement::ClassDeclaration(class) => {
-                let value = self.class_expression(f, class, None)?;
-                let name = class
-                    .id
-                    .as_ref()
-                    .expect("class declaration name")
-                    .name
-                    .to_string();
-                self.emit(f, I::InitializeName { name, src: value }, span)?;
-            }
+            Statement::ClassDeclaration(class) => self.class_declaration(f, class, span)?,
             Statement::BlockStatement(v) => {
                 if !labels.is_empty() {
                     Self::control(f, labels, false, false);
@@ -1046,6 +1095,9 @@ impl Compiler<'_> {
                         span,
                         "for-await-of outside an async function is unsupported",
                     ));
+                }
+                if v.r#await && f.module_top {
+                    self.top_level_await = true;
                 }
                 let bindings = if let ForStatementLeft::VariableDeclaration(declaration) = &v.left {
                     self.lexical_declaration(declaration)?
@@ -1748,6 +1800,7 @@ impl Compiler<'_> {
             annex_declarations: BTreeMap::new(),
             chain_exits: Vec::new(),
             with_scratch: None,
+            module_top: f.module_top,
         };
         // Computed names are strict class code but retain the surrounding this,
         // arguments, super and new.target through an internal lexical arrow.
@@ -2037,6 +2090,9 @@ impl Compiler<'_> {
                 if !f.await_allowed {
                     return Err(self.err(span, "await outside an async function is unsupported"));
                 }
+                if f.module_top {
+                    self.top_level_await = true;
+                }
                 let value = self.expr(f, &expression.argument)?;
                 let dst = self.reg(f, span)?;
                 self.emit(f, I::Await { dst, value }, span)?;
@@ -2180,6 +2236,35 @@ impl Compiler<'_> {
             Expression::ThisExpression(_) => {
                 let dst = self.reg(f, span)?;
                 self.emit(f, I::This { dst }, span)?;
+                Ok(dst)
+            }
+            Expression::ImportMeta(_) => {
+                if self.module.is_none() {
+                    return Err(self.err(span, "import.meta outside a module"));
+                }
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::ImportMeta { dst }, span)?;
+                Ok(dst)
+            }
+            Expression::ImportExpression(import) => {
+                if import.phase.is_some() {
+                    return Err(self.err(span, "import phases are not supported yet"));
+                }
+                let specifier = self.expr(f, &import.source)?;
+                let options = match &import.options {
+                    Some(options) => self.expr(f, options)?,
+                    None => self.constant(f, C::Undefined, span)?,
+                };
+                let dst = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::ImportCall {
+                        dst,
+                        specifier,
+                        options,
+                    },
+                    span,
+                )?;
                 Ok(dst)
             }
             Expression::NewTarget(_) => {
