@@ -10,6 +10,10 @@ use super::{JsError, JsException};
 use std::sync::Arc;
 
 /// Live backtracking states one search may hold.
+/// Code units of pattern source one RegExp may have. Generated Unicode
+/// identifier patterns reach 9,114 units (Test262 `nativeFunctionMatcher.js`);
+/// the parse bounds on groups, terms, nesting and program size still apply.
+pub(crate) const MAX_SOURCE_UNITS: usize = 16_384;
 const MAX_STATES: usize = 4096;
 /// Undo records one search may hold for captures and loop counters.
 const MAX_TRAIL: usize = 65_536;
@@ -173,7 +177,7 @@ struct Machine<'a> {
 }
 impl Regex {
     pub fn new(source: Vec<u16>, flags: &[u16]) -> Result<Self, JsException> {
-        if source.len() > 4096 {
+        if source.len() > MAX_SOURCE_UNITS {
             return Err(JsException::resource(
                 "regular expression source limit exceeded",
             ));

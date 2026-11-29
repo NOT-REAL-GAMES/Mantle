@@ -201,8 +201,9 @@ still hold their original methods, takes the native matcher path directly,
 because no guest code could observe the difference.
 
 A pattern compiles once into a backtracking program. Parsing keeps the earlier
-admission bounds (4,096 source units, 32 capture groups, 128 terms, nesting depth
-32) and adds a bound of 65,536 program instructions. Matching uses an explicit
+admission bounds (32 capture groups, 128 terms, nesting depth 32) with a source
+bound of 16,384 code units, raised from 4,096 for generated Unicode identifier
+patterns, and adds a bound of 65,536 program instructions. Matching uses an explicit
 choice stack limited to 4,096 live states and an undo trail limited to 65,536
 entries; a quantified single-character atom occupies one state however many
 times it repeats. Every instruction and consumed character charges matcher fuel,

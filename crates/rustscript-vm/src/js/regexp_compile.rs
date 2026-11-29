@@ -27,7 +27,7 @@ impl JsRuntime {
                     JsError::Internal("regexp compile inputs are not strings".into()).into(),
                 );
             };
-            if source.len() > 4096 {
+            if source.len() > crate::js::regexp::MAX_SOURCE_UNITS {
                 return Err(
                     JsError::Resource("regular expression source limit exceeded".into()).into(),
                 );
