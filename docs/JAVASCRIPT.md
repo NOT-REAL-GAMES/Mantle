@@ -200,12 +200,24 @@ writable `lastIndex`, matched while `RegExp.prototype` and `RegExp[Symbol.specie
 still hold their original methods, takes the native matcher path directly,
 because no guest code could observe the difference.
 
-A pattern compiles once into a backtracking program. Parsing keeps the earlier
-admission bounds (32 capture groups, 128 terms, nesting depth 32) with a source
+A pattern compiles once into a backtracking program. Parsing admits 256 capture
+groups, 256 terms and groups or class sets nested 256 deep, with a source
 bound of 16,384 code units, raised from 4,096 for generated Unicode identifier
-patterns, and adds a bound of 65,536 program instructions. Matching uses an explicit
-choice stack limited to 4,096 live states and an undo trail limited to 65,536
-entries; a quantified single-character atom occupies one state however many
+patterns, and a bound of 65,536 program instructions. The earlier admission
+bounds were 32 capture groups, 128 terms and nesting depth 32; six variants of
+the pinned Test262 corpus need 200 groups, 205 terms and 200 nested groups, so
+the bounds rose for every page as well as for tests. Parsing and compiling
+recurse once per level of nesting. A pattern nested no deeper than 32 is built
+on the stack of the thread that runs the script, as before; a deeper one is
+built on a thread with an 8 MiB stack of its own, because 255 nested groups
+measured 247 KiB of stack in a release build and 1.7 MiB in a debug build
+against 47 and 375 KiB at 31, and a page's script may run on a thread with 1 MiB.
+Where no thread can be started, nesting past 32 is refused as it was.
+Lookarounds one inside another stay bounded at 32: the matcher runs each
+lookaround body as a nested call on the script's own stack. Matching uses an
+explicit choice stack limited to 8,192 live states, raised from 4,096 for the
+`RGI_Emoji` property of strings (7,878 states on its longest sequences), and an
+undo trail limited to 65,536 entries; a quantified single-character atom occupies one state however many
 times it repeats. Every instruction and consumed character charges matcher fuel,
 capped at ten million units per execution, and exceeding any bound is a resource
 failure rather than a wrong answer. Invalid regular expression literals are
@@ -1165,11 +1177,19 @@ recorded reference differences do not skip or weaken its assertions.
 ## Bounds and limitations
 
 Parser preparation instruments 470 grammar/helper entry points, lexer token
-consumption and arena allocation attempts. Limits include 1 MiB source, 512
-grammar calls of nesting, 200,000 tokens, one million grammar calls and 32 MiB
-arena allocation attempts. A separately checked AST limits depth to 128 and node
+consumption and arena allocation attempts. Limits include 1 MiB source, 1,024
+grammar calls of nesting, 200,000 tokens, two million grammar calls and 32 MiB
+arena allocation attempts. A separately checked AST limits depth to 256 and node
 count to 200,000 before semantic analysis/lowering. Compilation uses a bounded
-8 MiB worker stack. This is a prototype guard, not a security audit.
+16 MiB worker stack. Nesting, tree depth and grammar calls were 512, 128 and
+one million with an 8 MiB stack until two files of the pinned Test262 corpus
+needed more: 32 function expressions nested as call operands reach 965 grammar
+calls of nesting and tree depth 161, and BigInt literals of several hundred
+digits cost 1,352,215 grammar calls. The stack doubled with the depth bounds,
+and a caller that passes deeper bounds to `compile_with_limits` gets a stack
+scaled to them. The deepest program each of eight nesting shapes admits
+measured the same stack to install and run at the deeper bounds as at the
+earlier ones, because the interpreter does not recurse over program nesting. This is a prototype guard, not a security audit.
 Eight audited constant getters omit redundant guards; their pristine body hashes
 are checked when generating the patch. The opt-in compilation profiler retains
 all 478 stable site IDs, marks those eight as unmetered, and identifies the site

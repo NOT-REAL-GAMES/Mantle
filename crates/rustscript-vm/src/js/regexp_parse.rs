@@ -9,9 +9,19 @@ use super::JsException;
 use super::regexp_sets::{self as sets, CodeSet, Folding, MAX_CODE_POINT, Property};
 
 pub(super) const UNBOUNDED: u32 = u32::MAX;
-const MAX_GROUPS: usize = 32;
-const MAX_TERMS: usize = 128;
-const MAX_DEPTH: usize = 32;
+/// Capture groups, terms and nesting of groups or class sets one pattern may
+/// have. The pinned Test262 ES2025 corpus needs 200 groups, 205 terms and 200
+/// nested groups (`S15.10.2.8_A3_T15`).
+const MAX_GROUPS: usize = 256;
+const MAX_TERMS: usize = 256;
+pub(super) const MAX_DEPTH: usize = 256;
+/// Nesting a pattern may have and still be built on its caller's stack. A
+/// deeper pattern is built on a stack of its own (`Regex::new`).
+pub(super) const INLINE_DEPTH: usize = 32;
+/// Lookarounds one inside another. The matcher runs each lookaround body as
+/// a nested call on the stack of the thread that runs the script, so this
+/// bound stays where the nesting bound was.
+const MAX_LOOK_DEPTH: usize = 32;
 
 #[derive(Clone, Debug)]
 pub(super) enum Node {
@@ -112,6 +122,11 @@ struct Parser {
     path: AlternativePath,
     disjunctions: usize,
     references: Vec<Vec<u16>>,
+    /// Nesting this parse may reach, and whether it stopped there.
+    max_depth: usize,
+    too_deep: bool,
+    /// Lookarounds that enclose the current position.
+    looks: usize,
 }
 
 /// One element of a `v`-mode class: single code points plus longer (or
@@ -200,7 +215,14 @@ fn scan_groups(input: &[u32], class_sets: bool) -> (usize, bool) {
     (count, named)
 }
 
-pub(super) fn parse(source: &[u16], flags: Flags) -> Result<Parsed, JsException> {
+/// Parse `source` with nesting up to `max_depth` (at most `MAX_DEPTH`).
+/// `Ok(None)` means the pattern nests deeper than `max_depth` and that bound
+/// is below `MAX_DEPTH`: the caller may parse again with more stack.
+pub(super) fn parse(
+    source: &[u16],
+    flags: Flags,
+    max_depth: usize,
+) -> Result<Option<Parsed>, JsException> {
     let input: Vec<u32> = if flags.unicode {
         let mut input = Vec::with_capacity(source.len());
         let mut index = 0;
@@ -242,8 +264,15 @@ pub(super) fn parse(source: &[u16], flags: Flags) -> Result<Parsed, JsException>
         path: Vec::new(),
         disjunctions: 0,
         references: Vec::new(),
+        max_depth: max_depth.min(MAX_DEPTH),
+        too_deep: false,
+        looks: 0,
     };
-    let node = parser.disjunction(0)?;
+    let node = match parser.disjunction(0) {
+        Ok(node) => node,
+        Err(_) if parser.too_deep && parser.max_depth < MAX_DEPTH => return Ok(None),
+        Err(error) => return Err(error),
+    };
     if parser.position != parser.input.len() {
         return Err(syntax("unmatched ')' in regular expression"));
     }
@@ -252,13 +281,13 @@ pub(super) fn parse(source: &[u16], flags: Flags) -> Result<Parsed, JsException>
             return Err(syntax("named backreference to an undefined group"));
         }
     }
-    Ok(Parsed {
+    Ok(Some(Parsed {
         node,
         sets: parser.sets,
         strings: parser.strings,
         groups: parser.groups,
         names: parser.names,
-    })
+    }))
 }
 
 impl Parser {
@@ -345,7 +374,8 @@ impl Parser {
     }
 
     fn disjunction(&mut self, depth: usize) -> Result<Node, JsException> {
-        if depth > MAX_DEPTH {
+        if depth > self.max_depth {
+            self.too_deep = true;
             return Err(JsException::resource(
                 "regular expression parse nesting exceeded",
             ));
@@ -614,7 +644,16 @@ impl Parser {
                 *slot = Some(name);
             }
         }
+        if look.is_some() {
+            self.looks += 1;
+            if self.looks > MAX_LOOK_DEPTH {
+                return Err(JsException::resource(
+                    "regular expression parse nesting exceeded",
+                ));
+            }
+        }
         let node = self.disjunction(depth + 1)?;
+        self.looks -= usize::from(look.is_some());
         self.flags = saved;
         if !self.eat(ch(')')) {
             return Err(syntax("unterminated group"));
@@ -1040,7 +1079,8 @@ impl Parser {
 
     /// `ClassSetExpression` through the closing bracket.
     fn class_set(&mut self, depth: usize) -> Result<ClassValue, JsException> {
-        if depth > MAX_DEPTH {
+        if depth > self.max_depth {
+            self.too_deep = true;
             return Err(JsException::resource(
                 "regular expression parse nesting exceeded",
             ));
