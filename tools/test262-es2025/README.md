@@ -136,8 +136,9 @@ harness inputs; the runner is responsible for the one strict prefix and its
 phase-aware evidence. Building the source package is separate from verifying
 that a browser actually ran all selected variants.
 
-The command-line runner has one process per variant and a six-second parent wall
-deadline. `--filter SUBSTRING`, `--feature EXACT_TAG`, `--offset N` and `--limit N`
+The command-line runner has one process per variant and a parent wall deadline
+of 60 seconds under the conformance profile and six under the production one;
+`--timeout-ms` sets another, up to 60,000. `--filter SUBSTRING`, `--feature EXACT_TAG`, `--offset N` and `--limit N`
 select explicitly labeled subsets; omit them for the entire primary inventory.
 The feature selector matches an original metadata tag exactly, intersects with
 the optional ID substring, then applies offset/limit in corpus order. For example,
@@ -148,7 +149,21 @@ rejected. A selected subset
 can finish without `fullRun` becoming true. Reports retain individual metadata,
 source hashes, translation/runtime diagnostics, resource statistics and feature
 counts. Crashes, protocol errors, timeouts and unimplemented capabilities remain
-separate nonpasses. The driver uses the global production VM profile unchanged.
+separate nonpasses.
+
+`--profile conformance|production` chooses the VM limits of every case in the
+run and is sent to the driver as the request's `limitProfile`. `conformance`,
+the default, is `JsLimits::conformance`: 400 million units and 40 seconds of
+active work per job, 128 MiB of heap and 131,072 programs. `production` is the
+unchanged global profile of a page: 10 million units, 2 seconds, 16 MiB and 256
+programs. A request without the member runs under the production profile, which
+is what the native package sends. The choice belongs to the whole run; it never
+depends on a test, its path or an earlier outcome. Every result records
+`limitProfile`, and a conformance result records `withinProductionLimits`: whether
+its largest job, its peak heap and its program count stayed inside the production
+profile. The summary counts those passes as `passesWithinProductionLimits`, so one
+conformance run reports both numbers. A driver that does not echo the requested
+profile is a protocol error, not a result.
 
 `--paths-file FILE` selects exact sources from a UTF-8 JSON array such as
 `["test/built-ins/RegExp/prototype/source/name.js"]`. The regular, nonsymlink file

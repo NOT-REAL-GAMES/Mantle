@@ -6,13 +6,16 @@ import { auditCorpus, defaultCorpus, enumerateCases, manifest, prepareCase, repo
 
 const maximumPathsFileBytes = 1024 * 1024;
 const maximumSelectionPaths = 4096;
+// The VM limits every case of a run gets, and the parent wall deadline that
+// leaves room for them: a conformance job may be active for 40 seconds.
+const profileTimeouts = { conformance: 60000, production: 6000 };
 
 export function parseArguments(args) {
   const result = { corpus: defaultCorpus, driver: join(repositoryRoot, 'target/release/examples/test262_modern'),
-    output: join(repositoryRoot, 'artifacts/test262-es2025/mantle'), timeout: 6000, scope: 'es2025', offset: 0 };
+    output: join(repositoryRoot, 'artifacts/test262-es2025/mantle'), profile: 'conformance', scope: 'es2025', offset: 0 };
   const keys = { '--corpus': 'corpus', '--driver': 'driver', '--output': 'output', '--timeout-ms': 'timeout',
     '--limit': 'limit', '--offset': 'offset', '--filter': 'filter', '--feature': 'feature', '--specification': 'specification',
-    '--paths-file': 'pathsFile' };
+    '--paths-file': 'pathsFile', '--profile': 'profile' };
   const seen = new Set();
   for (let i = 0; i < args.length; i++) {
     const key = keys[args[i]];
@@ -25,6 +28,8 @@ export function parseArguments(args) {
     result[key] = Number(result[key]);
     if (!Number.isSafeInteger(result[key]) || result[key] < (key === 'offset' ? 0 : 1)) throw new Error(`Invalid ${key}`);
   }
+  if (!Object.hasOwn(profileTimeouts, result.profile)) throw new Error('Profile must be conformance or production');
+  result.timeout ??= profileTimeouts[result.profile];
   if (result.timeout > 60000) throw new Error('Deadline must not exceed 60000 ms');
   return result;
 }
@@ -126,10 +131,12 @@ export function runSuite(options) {
     scopeInventory: audit.byScope, driverSHA256,
     runnerSHA256: sha256(readFileSync(fileURLToPath(import.meta.url))),
     engine: 'Mantle Rustscript VM', workers: 1, timezone: 'UTC', parentTimeoutMs: options.timeout,
+    limitProfile: options.profile,
     selection: { scope: 'es2025', filter: options.filter ?? null, feature: options.feature ?? null,
       offset: options.offset, limit: options.limit ?? null, ...(paths === undefined ? {} : { paths }) },
     expectedVariants: all.length, selectedVariants: selected.length, completedVariants: 0,
     fullRun: false, selectionCompleted: false, counts: {}, features: {}, missingCapabilities: {},
+    ...(options.profile === 'conformance' ? { passesWithinProductionLimits: 0 } : {}),
     peakAccountedHeapBytes: 0, started: new Date().toISOString(),
   };
   const save = () => writeFileSync(join(directory, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
@@ -141,8 +148,12 @@ export function runSuite(options) {
   const increment = (map, key) => { map[key] = (map[key] ?? 0) + 1; };
   try {
     for (const item of selected) {
-      const request = prepareCase(item.entry, item.variant, options.corpus);
-      const result = execute(command, request, options.timeout);
+      const request = { ...prepareCase(item.entry, item.variant, options.corpus), limitProfile: options.profile };
+      let result = execute(command, request, options.timeout);
+      // A driver built before profiles existed would run every case under the production limits.
+      if (result.evidence?.verdict && result.evidence.limitProfile !== options.profile) {
+        result = { category: 'protocol', reason: 'Driver did not apply the requested limit profile', evidence: result.evidence };
+      }
       const record = { id: item.id, path: item.entry.path, variant: item.variant,
         sourceSHA256: item.entry.sourceSHA256, metadata: request.metadata, ...result };
       const line = `${JSON.stringify(record)}\n`;
@@ -150,6 +161,7 @@ export function runSuite(options) {
       if (bytes > 256 * 1024 * 1024) throw new Error('Raw report exceeded 256 MiB bound');
       writeSync(output, line);
       increment(summary.counts, result.category);
+      if (result.category === 'pass' && result.evidence?.withinProductionLimits === true) summary.passesWithinProductionLimits++;
       for (const feature of request.metadata.features ?? []) {
         summary.features[feature] ??= {};
         increment(summary.features[feature], result.category);
