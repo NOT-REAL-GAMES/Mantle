@@ -723,7 +723,8 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
         let direct = if let JsValue::Object(id) = &callee {
-            matches!(&self.get_object(*id)?.kind, ObjectKind::Builtin(name) if name == "eval")
+            *id & realms::NAMESPACE_MASK == self.realm
+                && matches!(&self.get_object(*id)?.kind, ObjectKind::Builtin(name) if name == "eval")
         } else {
             false
         };

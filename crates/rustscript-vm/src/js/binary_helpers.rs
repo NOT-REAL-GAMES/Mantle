@@ -168,7 +168,7 @@ impl JsRuntime {
                 c.patch(no_options, c.here());
                 c.native(20, "checkMax", &[7, 8]);
                 c.get(9, 4, "prototype");
-                c.native(13, "newBuffer", &[7, 8, 9]);
+                c.native(13, "newBuffer", &[7, 8, 9, 4]);
                 c.fill(13);
                 c.native(13, "publish", &[13]);
                 c.ret(13);
@@ -186,7 +186,7 @@ impl JsRuntime {
                 c.patch(skip, c.here());
                 c.native(11, "viewLength", &[1, 10, 11, 12]);
                 c.get(9, 4, "prototype");
-                c.native(13, "newView", &[1, 10, 11, 9]);
+                c.native(13, "newView", &[1, 10, 11, 9, 4]);
                 c.ret(13);
             }
             "ArrayBuffer.prototype.resize" => {

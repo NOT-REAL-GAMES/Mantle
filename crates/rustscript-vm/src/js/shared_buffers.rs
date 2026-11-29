@@ -73,6 +73,36 @@ pub(super) struct SharedState {
     pub(super) parked: bool,
 }
 impl SharedState {
+    /// Exchanges what belongs to one realm. The cluster, the waits and the
+    /// agent's [[CanBlock]] belong to the agent.
+    pub(super) fn swap_realm(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.prototype, &mut other.prototype);
+        std::mem::swap(&mut self.constructor, &mut other.constructor);
+        std::mem::swap(&mut self.intrinsic, &mut other.intrinsic);
+        std::mem::swap(&mut self.helpers, &mut other.helpers);
+    }
+    pub(super) fn realm_roots(&self, trace: &mut GcTrace) {
+        trace.extend(
+            [self.prototype, self.constructor, self.intrinsic]
+                .into_iter()
+                .filter(|id| *id != 0),
+        );
+        for (_, helper) in &self.helpers {
+            trace.value(helper);
+        }
+    }
+    /// The identity `other` holds where this realm holds `id`.
+    pub(super) fn realm_counterpart(&self, other: &Self, id: u64) -> Option<u64> {
+        [
+            (self.prototype, other.prototype),
+            (self.constructor, other.constructor),
+        ]
+        .into_iter()
+        .find_map(|(own, theirs)| (own == id).then_some(theirs))
+    }
+    pub(super) fn has_cluster(&self) -> bool {
+        self.cluster.is_some()
+    }
     pub(super) fn bytes(&self) -> usize {
         self.helpers.capacity() * std::mem::size_of::<(&str, JsValue)>()
             + self.async_waits.capacity() * std::mem::size_of::<AsyncWait>()
@@ -255,6 +285,14 @@ impl JsRuntime {
                 "shared memory is already enabled for this realm".into(),
             ));
         }
+        self.install_shared_buffer()?;
+        self.shared.cluster = Some(cluster);
+        self.shared.owner = owner;
+        self.shared.can_block = can_block;
+        Ok(())
+    }
+    /// Defines `SharedArrayBuffer` in the running realm.
+    pub(super) fn install_shared_buffer(&mut self) -> Result<(), JsError> {
         let JsValue::Object(prototype) = self.ordinary()? else {
             return Err(invalid());
         };
@@ -296,9 +334,6 @@ impl JsRuntime {
         self.retain(JsValue::Object(prototype));
         self.shared.prototype = prototype;
         self.shared.constructor = id;
-        self.shared.cluster = Some(cluster);
-        self.shared.owner = owner;
-        self.shared.can_block = can_block;
         Ok(())
     }
     /// A callable that takes a SharedArrayBuffer and returns a one-time token
@@ -670,7 +705,7 @@ impl JsRuntime {
                         "shared backing block exceeds backend addressability",
                     ));
                 }
-                let prototype = self.binary_prototype(c, self.shared.prototype)?;
+                let prototype = self.binary_prototype(c, &d, self.shared.prototype)?;
                 let cluster = self.shared.cluster.clone().ok_or_else(invalid)?;
                 let store = cluster
                     .buffer(max.unwrap_or(length), max.is_some())
@@ -1002,7 +1037,7 @@ impl JsRuntime {
                 a.land(no_options);
                 a.op("checkMax", &[length, max]);
                 let prototype = a.get_named(2, "prototype");
-                let buffer = a.op("allocate", &[length, max, prototype]);
+                let buffer = a.op("allocate", &[length, max, prototype, 2]);
                 let start = a.at();
                 let done = a.op("fill", &[buffer]);
                 let more = a.unless(done);
