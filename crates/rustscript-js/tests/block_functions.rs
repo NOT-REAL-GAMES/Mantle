@@ -74,3 +74,27 @@ fn annex_instructions_are_forbidden_in_strict_bytecode() {
     program.functions[entry].strict = true;
     assert!(matches!(verify_js(&program), Err(JsError::Verification(_))));
 }
+#[test]
+fn block_function_named_arguments_spares_only_a_real_arguments_object() {
+    // A function with an arguments object keeps it: "arguments" counts as a
+    // parameter name, so the block function is not hoisted.
+    let mut vm = JsRuntime::new(JsLimits::default());
+    install(
+        &mut vm,
+        "function g(){{function arguments(){return 42;}}\
+         return typeof arguments+':'+Object.prototype.toString.call(arguments);}var result=g();",
+    );
+    assert_eq!(
+        vm.get_global("result"),
+        JsValue::string("object:[object Arguments]")
+    );
+    // An arrow function has no arguments object, so the bridge gives it a
+    // binding of its own and leaves the enclosing function's object alone.
+    let mut vm = JsRuntime::new(JsLimits::default());
+    install(
+        &mut vm,
+        "function g(){var old=arguments;var value=(()=>{{function arguments(){return 42;}}\
+         return arguments();})();return value+':'+(old===arguments);}var result=g();",
+    );
+    assert_eq!(vm.get_global("result"), JsValue::string("42:true"));
+}

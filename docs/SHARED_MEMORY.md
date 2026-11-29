@@ -1,13 +1,13 @@
 # Shared-memory implementation contract
 
-The ES2025 Atomics work starts with storage, then connects that storage to the
-existing JavaScript VM. This document separates the implemented foundation from
-the remaining integration. Test262 results and build evidence live in STATUS.md.
+ES2025 `SharedArrayBuffer` (section 25.2) and `Atomics` (section 25.4) are
+implemented on top of the storage foundation described first. Test262 results
+and build evidence live in STATUS.md.
 
 ## Fixed-length storage foundation
 
 `rustscript_vm::js::shared_memory` is a trusted Rust API on targets with native
-64-bit atomics. It does not install `SharedArrayBuffer` or `Atomics` in a realm.
+64-bit atomics. It installs nothing in a realm by itself.
 The backing allocation is an immutable-length vector of aligned `AtomicU64`
 cells. All accesses use these cells, including ordinary byte copies. There are
 no overlapping atomic types, plain-byte aliases or unsafe casts. Bytes within a
@@ -37,34 +37,90 @@ must still distinguish typed-array no-tear requirements from DataView accesses,
 and preserve byte-copy overlap order, resizable-buffer revalidation and raw NaN
 payloads. The facade itself does not expose shared memory.
 
-## Remaining integration
+## Agent clusters and shared buffers
 
-1. Connect fixed and growable shared buffers to VM objects, DataView and every
-   typed-array operation, with distinct brands, identities and aggregate memory
-   accounting. Growable storage needs stable atomic pages and bounded publication
-   after zeroing; a large maximum length must not allocate the whole maximum.
-2. Add the ES2025 nonblocking Atomics methods, including correct Number/BigInt
-   conversions, metadata, ordinary-ArrayBuffer support and resumable contention.
-   `isLockFree` must describe the actual backend.
-3. Implement wait/notify/waitAsync with queues keyed by block identity and
-   absolute byte offset, atomic registration, exact notification counts and
-   owner-thread promise delivery. Browser main agents cannot block. Parked
-   execution must remain cancelable without running another job on that agent.
-4. Add real Test262 agents with separate runtimes on bounded native threads.
-   Only shared handles and bounded copied messages cross threads. Start,
-   broadcast, reports and termination need acknowledgements and cancellation;
-   every child must be joined before a case finishes.
+`rustscript_vm::js::shared_cluster` holds what agents share. A `JsSharedCluster`
+is one admission account, one waiter list and a small table of exported blocks.
+The embedding creates it with a byte allowance and joins realms to it with
+`JsRuntime::enable_shared_memory(cluster, owner, can_block)`.
 
-Agent clusters must share fuel, active-work and heap admission instead of
-receiving a fresh global allowance per child. Account shared bytes once and
-local heaps separately. Background pause, navigation, Stop and resource failure
-must wake and terminate waits, sleeps and pending compilations. Guest timeouts
-and a diagnostic watchdog are different mechanisms; never fake a guest timeout
-to finish a case. A future external-event completion policy must retain pending
-waits and agents when the current local job queue becomes empty.
+A shared buffer is a list of 4 KiB pages of the storage foundation. Pages never
+move. A growable buffer allocates and zeroes one page per step and publishes the
+new length only after the pages exist, so a large `maxByteLength` allocates
+nothing up front and a reader never sees unzeroed bytes. Lengths only grow.
+Every page is charged to the cluster's account, once, however many agents hold
+the buffer.
 
-The pinned edition-16 corpus and original scripts stay unchanged. The complete
-Atomics/shared-buffer selection and binary regression controls are selected by
-source, not observed outcomes. Native concurrency tests establish storage
-properties; they do not establish JavaScript semantics, browser Workers,
-cross-origin isolation, iPhone operation or worldwide distribution eligibility.
+The owner's heap limit is the cluster's allowance. The owner publishes its
+local heap to the account, so an allocation by any agent is admitted against the
+owner's local heap and the cluster's shared bytes together. An embedding that
+starts another agent reserves that agent's local heap from the same account
+with `try_reserve`, so a cluster never receives a fresh allowance per agent.
+
+`Atomics` is installed in every realm, as ES2025 requires, and works on
+nonshared integer typed arrays. `SharedArrayBuffer` exists only in a realm the
+embedding joined to a cluster. Browser page realms are not joined, which matches
+a page that is not cross-origin isolated. `SharedArrayBuffer` and `ArrayBuffer`
+are distinct brands: neither answers the other's methods, and a shared buffer is
+never detached.
+
+## Atomics
+
+The observable algorithms (argument validation and conversion order, species
+lookup for `slice`, the wait and notify protocols) are verified bytecode
+helpers over one private intrinsic, like Proxy and the RegExp protocols. The
+intrinsic's native operations run no guest code.
+
+Read-modify-write operations use the foundation's native atomics for whole
+cells and bounded masked compare-and-swap for smaller elements. `isLockFree`
+answers true for 1, 2, 4 and 8, which is what the backend provides.
+
+`Atomics.wait` compares the element and enters the waiter list under the list's
+lock, the same lock `Atomics.notify` takes, so no notification falls between
+the comparison and the registration. Waiters wake oldest first, keyed by block
+identity and absolute byte offset. A parked agent blocks for at most 20 ms per
+`run` call and then ends its slice, so the embedding can always cancel it;
+`JsRuntime::cancel` removes its waiter. An agent whose [[CanBlock]] is false
+throws a TypeError from `Atomics.wait` and can still use `Atomics.waitAsync`.
+
+`Atomics.waitAsync` promises are settled by the agent that owns them, as jobs,
+at the start of a `run` call and before a run reports idle. `next_wait_deadline`
+and `pending_async_waits` tell the embedding whether an idle agent still has a
+wait that a timeout or another agent can finish. Timeouts are real elapsed
+time; nothing reports a timeout that did not happen.
+
+## Test262 agents
+
+The Test262 runner implements `$262.agent` in
+`crates/rustscript-js/src/test262_agents.rs`. Each started agent is a separate
+runtime on its own native thread, joined to the test agent's cluster. Only
+shared block handles and bounded copied values (a Number or BigInt with a
+broadcast, report strings) cross threads. Starting an agent and delivering a
+broadcast are acknowledged, with a five-second bound. At most eight agents run
+per case.
+
+Each agent reserves a 2 MiB local heap from the cluster's allowance. The fuel
+and CPU time agents use are charged to the test agent's running job, so the
+case's ordinary fuel and active-time limits cover the whole cluster. Time spent
+blocked in a wait or a sleep is not active time.
+
+Every agent is stopped and joined before the case reports. An agent that ended
+in an error fails a case that otherwise completed, in the category of its
+error (runtime, resource or unsupported). The report's `agents` member records
+how many agents started and how many failed.
+
+`atomicsHelper.js` replaces a missing `setTimeout` with a promise loop that
+polls `Date.now()`, which would spend the whole active-time allowance waiting.
+Cases that include that helper therefore get a host `setTimeout`, as the helper
+allows. No other case does.
+
+## Limits of this work
+
+Browser Workers, cross-origin isolation and `postMessage` of shared buffers are
+not implemented; only the Test262 runner starts agents today. An embedding
+that does must give each agent its own thread and runtime, reserve its heap
+from the cluster and charge its work, as the runner does.
+
+The pinned edition-16 corpus and original scripts stay unchanged. Native
+concurrency tests establish storage properties; they do not establish browser
+Workers, iPhone operation or worldwide distribution eligibility.

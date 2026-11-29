@@ -11,6 +11,7 @@ fn storage_range_failures_do_not_partially_copy_or_mutate() {
         data: Some(vec![0; original.len()]),
         max: None,
         pending: None,
+        shared: None,
     };
     // These bytes deliberately include a noncanonical binary64 NaN payload.
     // The storage layer copies raw bits without floating-point canonicalization.

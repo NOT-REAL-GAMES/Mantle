@@ -38,7 +38,6 @@ const cases=[
  ["finally block closure overrides pending return", "function g(){try{return 1;}finally{return f();function f(){return 42;}}}var result=g();"],
  ["labelled function at top level remains hoisted", "var result=f();label:function f(){return 42;}"],
  ["labelled function in block remains block scoped", "var result;{result=f();label:function f(){return 42;}}result+=':'+f();"],
- ["normal function arguments bridge", "function g(){{function arguments(){return 42;}}return arguments();}var result=g();"],
  ["arrow arguments bridge remains local", "function g(){var old=arguments;var value=(()=>{{function arguments(){return 42;}}return arguments();})();return value+':'+(old===arguments);}var result=g();"],
  ["eval bridge creates configurable global var", "eval('{function f(){return 42;}}');var d=Object.getOwnPropertyDescriptor(globalThis,'f');var result=f()+':'+d.configurable;"],
  ["direct eval bridge suppresses enclosing lexical", "function g(){let f=7;eval('{function f(){return 42;}}');return f;}var result=g();"],
@@ -60,6 +59,19 @@ for(const [name,source] of cases){test(`JS block function: ${name}`,{skip:!exist
  const actual=spawnSync(binary,['--stdin'],{input:source,encoding:'utf8',timeout:10000,maxBuffer:65536});
  assert.equal(actual.error,undefined);assert.equal(actual.status,0,actual.stdout+actual.stderr);
  assert.deepEqual(JSON.parse(actual.stdout),normalized(context.result));
+});}
+
+// ES2025 and V8 differ here, so this case has a fixed expectation instead of
+// the Node reference. FunctionDeclarationInstantiation appends "arguments" to
+// parameterNames when the function has an arguments object, which excludes a
+// block function of that name from Annex B hoisting. The pinned Test262 file
+// annexB/language/function-code/block-decl-func-skip-arguments.js requires it.
+for(const [name,source,expected] of [
+ ['normal function keeps its arguments object', "function g(){{function arguments(){return 42;}}return typeof arguments+':'+Object.prototype.toString.call(arguments);}var result=g();", 'object:[object Arguments]'],
+]){test(`JS block function ES2025: ${name}`,{skip:!existsSync(binary)?'Build rustscript-js eval example first':false},()=>{
+ const actual=spawnSync(binary,['--stdin'],{input:source,encoding:'utf8',timeout:10000,maxBuffer:65536});
+ assert.equal(actual.error,undefined);assert.equal(actual.status,0,actual.stdout+actual.stderr);
+ assert.deepEqual(JSON.parse(actual.stdout),normalized(expected));
 });}
 
 for(const [name,source] of [

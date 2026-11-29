@@ -314,7 +314,6 @@ fn unrelated_missing_hosts_remain_unsupported_even_when_caught() {
         "try{$262.createRealm();}catch(e){}",
         "try{$262['eval'+'Script'];}catch(e){}",
         "try{$262.gc();}catch(e){}",
-        "try{$262.agent;}catch(e){}",
         "try{$262.AbstractModuleSource;}catch(e){}",
     ] {
         let value = report(request(source, "raw"));
