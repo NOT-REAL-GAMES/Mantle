@@ -179,6 +179,7 @@ pub(crate) fn compile(
         source: Some(JsProgramSource {
             text: source.into(),
             spans: c.spans,
+            lone_surrogates: crate::dynamic_source::active(),
         }),
     })
 }
@@ -247,7 +248,7 @@ impl Compiler<'_> {
     fn text(&mut self, f: &mut FunctionBuilder, value: &str, span: Span) -> R<u16> {
         self.constant(
             f,
-            C::String(value.encode_utf16().collect::<Vec<_>>().into()),
+            C::String(crate::dynamic_source::units(value).into()),
             span,
         )
     }
@@ -2239,7 +2240,7 @@ impl Compiler<'_> {
                     // Template raw values normalize CRLF and CR to LF.
                     let text = quasi.value.raw.as_str().replace("\r\n", "\n");
                     let text = text.replace('\r', "\n");
-                    raw.push(text.encode_utf16().collect::<Vec<_>>().into());
+                    raw.push(crate::dynamic_source::units(&text).into());
                 }
                 let site = self.template_sites;
                 self.template_sites = site
@@ -2514,13 +2515,7 @@ impl Compiler<'_> {
                 Ok(dst)
             }
             Expression::RegExpLiteral(v) => {
-                let source = v
-                    .regex
-                    .pattern
-                    .text
-                    .as_str()
-                    .encode_utf16()
-                    .collect::<Vec<_>>();
+                let source = crate::dynamic_source::units(v.regex.pattern.text.as_str());
                 let flags = v.regex.flags.to_string().encode_utf16().collect::<Vec<_>>();
                 rustscript_vm::js::validate_regex_literal(&source, &flags).map_err(|error| {
                     let mut diagnostic = self.err(span, error.message);

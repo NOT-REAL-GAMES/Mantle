@@ -439,8 +439,22 @@ function prototypes. It converts parameter arguments before the body and compile
 in the global environment. Ordinary Function and GeneratorFunction share the
 bounded worker and three grammar-admission passes: parameters, body, then their
 combined expression. Each selects its own body grammar; the wrapper is never
-executed. Raw unpaired UTF-16 dynamic source remains explicitly unsupported,
-while source escape sequences that produce lone surrogates are supported.
+executed. Raw unpaired UTF-16 Function-constructor source remains explicitly
+unsupported, while source escape sequences that produce lone surrogates are
+supported.
+
+`eval` source may contain raw unpaired surrogates. The parser takes UTF-8, so
+`with_dynamic_source` carries each one through the frontend as one private-use
+code point (U+FD800 to U+FDFFF) and every place where source characters become
+a value turns it back into its code unit: string and template literals, cooked
+and raw, property keys, regular-expression patterns and the text
+`Function.prototype.toString` returns. Anywhere else the stand-in is no
+identifier character, white space or punctuator, so the source is a SyntaxError
+as the surrogate itself would be, including in a RegExp group name. The encoding
+is used only when it is reversible: source that also contains one of those
+code points, or an escape sequence that could spell one, is reported as
+unsupported. A diagnostic column after a stand-in on the same line counts it as
+two code units.
 
 Array patterns consume iterators lazily. Elisions omit the value read, rest
 exhausts the iterator, and ordinary early or abrupt completion closes it according

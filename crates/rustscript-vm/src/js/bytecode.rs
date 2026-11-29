@@ -70,6 +70,9 @@ pub struct JsProgramSource {
     pub text: Arc<str>,
     /// UTF-8 byte range per function, indexed like `JsProgram::functions`.
     pub spans: Vec<Option<(u32, u32)>>,
+    /// The text carries each unpaired surrogate of the original code units
+    /// as the private-use code point 0xF0000 plus that unit.
+    pub lone_surrogates: bool,
 }
 /// A separately admitted Function-constructor body. The wrapper entry is never
 /// executed: the VM creates this function directly in the realm's global scope.

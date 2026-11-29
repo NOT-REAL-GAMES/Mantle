@@ -79,15 +79,18 @@ impl JsHost for Host {
         url: &str,
         context: &rustscript_vm::js::JsEvalContext,
     ) -> Result<JsProgram, JsException> {
-        let text = String::from_utf16(source)
-            .map_err(|_| JsException::syntax_error("source contains a lone surrogate"))?;
-        let (program, profile) = compile_eval_context_profiled(
-            url,
-            &text,
-            SourceTrust::TrustedFixture,
-            context,
-            rustscript_js::CompileLimits::default(),
-        );
+        let (program, profile) = rustscript_js::with_dynamic_source(source, |text| {
+            compile_eval_context_profiled(
+                url,
+                text,
+                SourceTrust::TrustedFixture,
+                context,
+                rustscript_js::CompileLimits::default(),
+            )
+        })
+        .ok_or_else(|| {
+            JsException::unsupported("source mixes unpaired surrogates with their stand-ins")
+        })?;
         self.compiler_time += profile.worker_active_time;
         let phase = profile.phases.last().map(|p| p.phase);
         program.map_err(|e| match e.kind {
