@@ -455,7 +455,7 @@ impl JsRuntime {
                 if !matches!(self.get_object(id)?.kind, ObjectKind::RegExp(_)) {
                     return Err(invalid().into());
                 }
-                if source.len() > 4096 {
+                if source.len() > crate::js::regexp::MAX_SOURCE_UNITS {
                     return Err(JsError::Resource(
                         "regular expression source limit exceeded".into(),
                     )

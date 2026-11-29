@@ -390,5 +390,5 @@ fn long_runs_need_one_state_and_general_loops_stay_bounded() {
         rejected(&format!("{}a{}", "(?:".repeat(40), ")".repeat(40)), ""),
         "resource"
     );
-    assert_eq!(rejected(&"a".repeat(4097), ""), "resource");
+    assert_eq!(rejected(&"a".repeat(16_385), ""), "resource");
 }

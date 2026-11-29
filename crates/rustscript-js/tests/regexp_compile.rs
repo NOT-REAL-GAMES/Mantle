@@ -77,7 +77,7 @@ fn nested_recompile_during_coercion_leaves_outer_result_and_lone_surrogates_inta
 #[test]
 fn compile_source_bound_and_infinite_conversion_remain_uncatchable() {
     for source in [
-        "var caught=false,finalized=false,r=/old/;try{r.compile('x'.repeat(4097));}catch(e){caught=true;}finally{finalized=true;}",
+        "var caught=false,finalized=false,r=/old/;try{r.compile('x'.repeat(16385));}catch(e){caught=true;}finally{finalized=true;}",
         "var caught=false,finalized=false,r=/old/;try{r.compile({toString:function(){while(true){}}});}catch(e){caught=true;}finally{finalized=true;}",
     ] {
         let mut vm = runtime(
@@ -98,4 +98,47 @@ fn compile_source_bound_and_infinite_conversion_remain_uncatchable() {
         assert_eq!(vm.get_global("caught"), JsValue::Boolean(false));
         assert_eq!(vm.get_global("finalized"), JsValue::Boolean(false));
     }
+}
+
+#[test]
+fn generated_identifier_class_patterns_fit_the_source_bound() {
+    // 700 escaped ranges, about 9,100 code units: the size of the Unicode
+    // identifier classes that tools and the Test262 harness spell out.
+    let ranges: String = (0..700)
+        .map(|i| format!("\\u{:04X}-\\u{:04X}", 0x100 + i * 16, 0x107 + i * 16))
+        .collect();
+    let escaped = ranges.replace('\\', "\\\\");
+    boolean(&format!(
+        "var literal=/^[{ranges}]+$/, built=new RegExp('^[{escaped}]+$'), compiled=/x/; compiled.compile('^[{escaped}]+$'); var result=literal.source.length>9000 && literal.test('\\u0100\\u2CB7') && !literal.test('\\u0108') && built.test('\\u0100') && !built.test('\\u0108') && compiled.test('\\u2CB0') && !compiled.test('\\u2CB8');"
+    ));
+    // One unit past the bound is still a resource failure, in every route.
+    for source in [
+        format!("var r=/{}/;", "x".repeat(16_385)),
+        "new RegExp('x'.repeat(16385));".to_owned(),
+    ] {
+        let failed = match compile(
+            "fixture:regexp-bound.js",
+            &source,
+            SourceTrust::TrustedFixture,
+        ) {
+            Err(_) => true,
+            Ok(program) => {
+                let mut vm = JsRuntime::new(JsLimits::default());
+                vm.install(program).unwrap();
+                loop {
+                    match vm.run(&mut JsEmptyHost) {
+                        Err(JsError::Resource(_)) => break true,
+                        Err(error) => panic!("unexpected {error:?}"),
+                        Ok(JsRunResult::Idle) => break false,
+                        Ok(JsRunResult::Yielded) => {}
+                    }
+                }
+            }
+        };
+        assert!(failed, "{}", &source[..40]);
+    }
+    // Exactly at the bound; the term, group and nesting bounds are unchanged.
+    boolean(
+        "var source='^['+'a-z'.repeat(5460)+']$', r=new RegExp(source); var result=source.length===16384 && r.source.length===16384 && r.test('q') && !r.test('Q');",
+    );
 }

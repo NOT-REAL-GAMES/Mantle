@@ -36,7 +36,7 @@ mod tests;
 /// Apply the same bounded grammar to literals during compilation and bytecode
 /// verification; regexp literals never consult the mutable global constructor.
 pub fn validate_regex_literal(source: &[u16], flags: &[u16]) -> Result<(), JsException> {
-    if source.len() > 4096 || flags.len() > 8 {
+    if source.len() > regexp::MAX_SOURCE_UNITS || flags.len() > 8 {
         return Err(JsException::resource(
             "regular expression source/flag limit exceeded",
         ));
