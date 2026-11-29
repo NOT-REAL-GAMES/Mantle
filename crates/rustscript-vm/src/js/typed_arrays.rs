@@ -70,7 +70,7 @@ impl Element {
             _ => return None,
         })
     }
-    fn codec(self) -> ViewElement {
+    pub(super) fn codec(self) -> ViewElement {
         match self {
             Self::Int8 => ViewElement::Int8,
             Self::Uint8 | Self::Uint8Clamped => ViewElement::Uint8,

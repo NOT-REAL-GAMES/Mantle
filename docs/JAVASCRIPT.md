@@ -35,7 +35,8 @@ DOM `document.all` or HTMLAllCollection. Remaining `$262` operations terminate
 explicitly as unsupported even when caught. Modern async tests use the original
 completion-print protocol and drain the VM microtask checkpoint. Module tests
 load, link and evaluate real module graphs from the files the runner delivers
-with the case. Foreign realms, agents and GC host capabilities remain blockers.
+with the case. `$262.agent` starts real agents on their own threads, described
+in SHARED_MEMORY.md. Foreign realms and GC host capabilities remain blockers.
 Unsupported translation/resource failures cannot satisfy negative expectations.
 The native live fixture uses the same modern runner and all 80,410 primary
 variants from the pinned compressed package. Archived ES5 results remain
@@ -255,6 +256,16 @@ nearest enclosing script or module rather than the lexical one. JSON modules
 An import attribute key other than `type` is a SyntaxError when the graph
 loads. Phase imports (`import defer`, `import source`) are not supported.
 Namespace keys that are array indices keep ordinary property order.
+
+Shared memory follows ES2025 sections 25.2 and 25.4. `Atomics` is a global of
+every realm and also works on nonshared integer typed arrays.
+`SharedArrayBuffer` exists only in a realm the embedding joined to an agent
+cluster with `JsRuntime::enable_shared_memory`; page realms are not joined.
+Fixed and growable shared buffers back every typed array and `DataView`
+operation. `Atomics.wait`, `notify` and `waitAsync` work across agents on real
+threads, and a waiting agent stays cancellable. Storage, accounting, waiting
+and the Test262 agents are described in [SHARED_MEMORY.md](SHARED_MEMORY.md).
+Browser Workers are not implemented.
 
 ## Reproduce
 

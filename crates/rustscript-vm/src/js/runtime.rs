@@ -130,6 +130,8 @@ mod regexp_properties;
 mod regexp_protocol;
 #[path = "regexp_results.rs"]
 mod regexp_results;
+#[path = "shared_buffers.rs"]
+mod shared_buffers;
 #[path = "string_html.rs"]
 mod string_html;
 #[path = "strings_exotic.rs"]
@@ -723,6 +725,7 @@ pub struct JsRuntime {
     regexp_protocol: regexp_protocol::RegExpProtocolState,
     /// Module records, their link state and the cached evaluation helpers.
     modules: modules::ModuleState,
+    shared: shared_buffers::SharedState,
     /// Every live WeakRef and FinalizationRegistry object; not a root.
     weak_cells: BTreeSet<u64>,
     /// KeptObjects of the running job: strong roots until it ends.
@@ -847,6 +850,7 @@ impl JsRuntime {
             proxies: proxy::ProxyState::default(),
             regexp_protocol: regexp_protocol::RegExpProtocolState::default(),
             modules: modules::ModuleState::default(),
+            shared: shared_buffers::SharedState::default(),
             weak_cells: BTreeSet::new(),
             kept_objects: BTreeSet::new(),
             finalization_pending: false,
@@ -1147,10 +1151,15 @@ impl JsRuntime {
         self.microtasks.clear();
         self.retained.clear();
         self.cancel_weak_job();
+        self.shared.cancel();
         self.job_active = false;
     }
     pub fn run(&mut self, host: &mut impl JsHost) -> Result<JsRunResult, JsError> {
         if let Some(error) = self.deferred_fault.take() {
+            self.cancel();
+            return Err(error);
+        }
+        if let Err(error) = self.settle_async_waits() {
             self.cancel();
             return Err(error);
         }
@@ -1165,6 +1174,15 @@ impl JsRuntime {
         let result = match self.release_argument_scratch() {
             Ok(()) => result,
             Err(error) => Err(error),
+        };
+        // A job may have notified this agent's own asynchronous waiters.
+        let result = match result {
+            Ok(JsRunResult::Idle) => match self.settle_async_waits() {
+                Ok(()) if self.is_idle() => Ok(JsRunResult::Idle),
+                Ok(()) => Ok(JsRunResult::Yielded),
+                Err(error) => Err(error),
+            },
+            result => result,
         };
         let elapsed = started.elapsed();
         self.stats.active_micros = self
@@ -1238,6 +1256,12 @@ impl JsRuntime {
         started: JsActiveClock,
     ) -> Result<JsRunResult, JsError> {
         for _ in 0..1024 {
+            // A parked agent runs nothing else; return so the embedding can
+            // cancel it or let it keep waiting.
+            if std::mem::take(&mut self.shared.parked) {
+                self.stats.yields += 1;
+                return Ok(JsRunResult::Yielded);
+            }
             // Collection occurs only between instructions, when all temporary
             // guest values are back in registers/frames or host roots.
             if self.bytes_since_collection >= 256 * 1024
@@ -1413,7 +1437,13 @@ impl JsRuntime {
         self.bytes_since_collection = self.bytes_since_collection.saturating_add(bytes);
         self.stats.owned_heap_bytes = self.stats.owned_heap_bytes.saturating_add(bytes);
         self.stats.peak_heap_bytes = self.stats.peak_heap_bytes.max(self.stats.owned_heap_bytes);
-        if self.stats.owned_heap_bytes > self.limits.heap_bytes {
+        self.shared.publish_heap(self.stats.owned_heap_bytes);
+        if self
+            .stats
+            .owned_heap_bytes
+            .saturating_add(self.shared.cluster_bytes())
+            > self.limits.heap_bytes
+        {
             Err(JsError::Resource("accounted heap exhausted".into()))
         } else {
             Ok(())
@@ -3946,6 +3976,9 @@ impl JsRuntime {
                 if construct && let Some(kind) = typed_arrays::Element::from_name(&name) {
                     return self.construct_typed_array(kind, args, new_target, destination, host);
                 }
+                if name == "SharedArrayBuffer" {
+                    return self.construct_shared_buffer(args, new_target, destination, host);
+                }
                 if matches!(name.as_str(), "ArrayBuffer" | "DataView") {
                     return self.call_binary_constructor(
                         &name,
@@ -5269,6 +5302,7 @@ impl JsRuntime {
         self.initialize_number_parsers()?;
         self.initialize_binary_data()?;
         self.initialize_typed_arrays()?;
+        self.initialize_atomics()?;
         self.finish_intrinsic_metadata()?;
         self.initialize_symbols()?;
         self.initialize_symbol_protocols()?;
@@ -5312,6 +5346,9 @@ impl JsRuntime {
         }
         if modules::is_module_builtin(name) {
             return self.call_module_builtin(name, &this, &args, destination, host);
+        }
+        if shared_buffers::is_shared_builtin(name) {
+            return self.call_shared_builtin(name, &this, &args, destination, host);
         }
         if Self::is_regexp_protocol_builtin(name)
             && let Some(result) =
@@ -7512,6 +7549,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>()
             + self.modules.bytes()
+            + self.shared.bytes()
             + self.template_objects.len() * TEMPLATE_SITE_BYTES;
         let visit = |value: &JsValue, pending: &mut GcTrace, bytes: &mut usize| {
             *bytes = bytes.saturating_add(value_bytes(value));
@@ -7724,6 +7762,7 @@ impl JsRuntime {
         self.async_states.retain(|id| self.heap.get(id).is_some());
         bytes = bytes.saturating_add(self.program_owned_bytes);
         self.stats.owned_heap_bytes = bytes;
+        self.shared.publish_heap(bytes);
         self.stats.peak_heap_bytes = self.stats.peak_heap_bytes.max(bytes);
         self.stats.collections += 1;
         self.stats.gc_entries_visited = self.stats.gc_entries_visited.saturating_add(visited);

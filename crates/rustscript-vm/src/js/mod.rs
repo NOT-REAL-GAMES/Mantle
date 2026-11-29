@@ -13,6 +13,10 @@ mod runtime;
 mod unicode_normalize;
 #[rustfmt::skip]
 mod unicode_tables;
+/// Agent clusters: the shared admission account, paged shared buffers and
+/// the waiter list behind Atomics.wait and Atomics.notify.
+#[cfg(target_has_atomic = "64")]
+pub mod shared_cluster;
 /// Low-level shared-storage foundation; no JavaScript intrinsics are exposed.
 #[cfg(target_has_atomic = "64")]
 pub mod shared_memory;
@@ -22,6 +26,8 @@ pub use bigint::JsBigInt;
 pub use bytecode::*;
 pub use clock::JsActiveClock;
 pub use runtime::*;
+#[cfg(target_has_atomic = "64")]
+pub use shared_cluster::{JsSharedBufferHandle, JsSharedCluster};
 pub use value::*;
 
 #[cfg(test)]
