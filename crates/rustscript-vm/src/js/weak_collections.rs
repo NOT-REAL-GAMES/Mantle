@@ -240,9 +240,13 @@ impl JsRuntime {
                     )
                     .into());
                 }
-                _ => JsValue::Object(
-                    self.weak_collection_intrinsics[if b.is_truthy() { 1 } else { 3 }],
-                ),
+                _ => {
+                    let target = args.next().unwrap_or(JsValue::Undefined);
+                    JsValue::Object(self.fallback_prototype(
+                        &target,
+                        self.weak_collection_intrinsics[if b.is_truthy() { 1 } else { 3 }],
+                    )?)
+                }
             }
         } else if is("new") {
             let JsValue::Object(prototype) = b else {

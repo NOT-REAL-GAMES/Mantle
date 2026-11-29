@@ -24,10 +24,25 @@ pub(super) struct ProxyData {
 
 #[derive(Default)]
 pub(super) struct ProxyState {
-    /// Proxies created in this realm. Zero keeps every fast path untouched.
+    /// Proxies created in this agent. Zero keeps every fast path untouched.
     pub(super) count: u64,
     pub(super) intrinsic: u64,
     helpers: Vec<(&'static str, JsValue)>,
+}
+impl ProxyState {
+    /// Exchanges what belongs to one realm; the count is the agent's.
+    pub(super) fn swap_realm(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.intrinsic, &mut other.intrinsic);
+        std::mem::swap(&mut self.helpers, &mut other.helpers);
+    }
+    pub(super) fn realm_roots(&self, trace: &mut GcTrace) {
+        if self.intrinsic != 0 {
+            trace.push(self.intrinsic);
+        }
+        for (_, helper) in &self.helpers {
+            trace.value(helper);
+        }
+    }
 }
 
 /// A property descriptor record read from a private record object.

@@ -422,7 +422,14 @@ impl JsRuntime {
             });
         }
     }
-    pub(super) fn binary_prototype(&self, value: JsValue, fallback: u64) -> Result<u64, Fault> {
+    /// GetPrototypeFromConstructor's choice between the `prototype` value
+    /// read from `target` and the fallback intrinsic of `target`'s realm.
+    pub(super) fn binary_prototype(
+        &self,
+        value: JsValue,
+        target: &JsValue,
+        fallback: u64,
+    ) -> Result<u64, Fault> {
         match value {
             JsValue::Object(id) => {
                 self.get_object(id)?;
@@ -432,7 +439,7 @@ impl JsRuntime {
                 "native binary data prototypes are not implemented",
             )
             .into()),
-            _ => Ok(fallback),
+            _ => self.fallback_prototype(target, fallback),
         }
     }
     pub(super) fn copy_buffer_chunk(
@@ -567,7 +574,7 @@ impl JsRuntime {
                 } else {
                     Some(index(arg(2))?)
                 };
-                let proto = self.binary_prototype(arg(3), self.buffer_prototype)?;
+                let proto = self.binary_prototype(arg(3), &arg(4), self.buffer_prototype)?;
                 let value = self.new_buffer(index(arg(1))?, max, proto)?;
                 self.claim_binary_scratch(value)?
             }
@@ -711,7 +718,7 @@ impl JsRuntime {
                 } else {
                     Some(index(arg(3))?)
                 };
-                let proto = self.binary_prototype(arg(4), self.view_prototype)?;
+                let proto = self.binary_prototype(arg(4), &arg(5), self.view_prototype)?;
                 let current = self.attached_length(id)?;
                 if offset > current || length.is_some_and(|n| n > current - offset) {
                     return Err(range("DataView bounds changed during construction"));

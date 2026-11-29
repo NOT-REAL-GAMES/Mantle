@@ -154,7 +154,7 @@ impl JsRuntime {
         }
         let mut c = Code::new(&["target", "native"], 1);
         c.get(2, 0, "prototype");
-        c.op(2, 21, &[2]);
+        c.op(2, 21, &[2, 0]);
         c.ret(2);
         self.save_helper(
             name.into(),

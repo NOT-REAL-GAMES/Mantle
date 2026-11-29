@@ -108,7 +108,7 @@ impl JsRuntime {
                         )
                         .into());
                     }
-                    _ => self.object_prototype,
+                    _ => self.fallback_prototype(&new_target, self.object_prototype)?,
                 };
                 let object = self.object(ObjectKind::Ordinary, Some(prototype))?;
                 return self.invoke_guest_prepared(
@@ -318,7 +318,12 @@ impl JsRuntime {
                     // The fallback comes from GetFunctionRealm(newTarget),
                     // which throws for a revoked Proxy.
                     self.proxy_function_realm(arg(3))?;
-                    arg(2)
+                    match arg(2) {
+                        JsValue::Object(fallback) => {
+                            JsValue::Object(self.fallback_prototype(&arg(3), fallback)?)
+                        }
+                        fallback => fallback,
+                    }
                 }
             },
             "ordinary" | "error" => {

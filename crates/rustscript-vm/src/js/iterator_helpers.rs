@@ -597,7 +597,7 @@ impl JsRuntime {
                         )
                         .into());
                     }
-                    _ => self.iterator_prototype,
+                    _ => self.fallback_prototype(&b, self.iterator_prototype)?,
                 };
                 self.object(ObjectKind::Ordinary, Some(proto))?
             }
