@@ -25,6 +25,7 @@ fn constant_program(units: usize) -> JsProgram {
         locations: Vec::new(),
     });
     JsProgram {
+        module: None,
         source: None,
         source_url: "fixture:accounting.js".into(),
         entry: 0,

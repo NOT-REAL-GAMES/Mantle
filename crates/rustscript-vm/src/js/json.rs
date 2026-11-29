@@ -151,6 +151,25 @@ impl JsRuntime {
             "JSON.parse" | "JSON.stringify" | "Date.prototype.toJSON"
         ) || name.starts_with("[[json.")
     }
+    /// JSON.parse of host-supplied text without a reviver, run to completion.
+    /// No guest code runs; the parser charges its own work.
+    pub(super) fn json_parse_text(
+        &mut self,
+        text: Vec<u16>,
+        host: &mut impl JsHost,
+    ) -> ResultValue {
+        let mut operation = parse::ParseOperation::new(JsValue::utf16(text), JsValue::Undefined);
+        let mut input = JsValue::Undefined;
+        loop {
+            let value = std::mem::replace(&mut input, JsValue::Undefined);
+            match operation.step(self, value, host)? {
+                JsonAction::Done(value) => return Ok(value),
+                JsonAction::String(value) => input = value,
+                JsonAction::Continue => {}
+                _ => return Err(JsError::Internal("JSON text requested guest work".into()).into()),
+            }
+        }
+    }
     pub(super) fn call_json_builtin(
         &mut self,
         name: &str,

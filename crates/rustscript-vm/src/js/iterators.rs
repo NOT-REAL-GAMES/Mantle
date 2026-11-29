@@ -1275,6 +1275,7 @@ mod tests {
 
     fn program(code: Vec<I>, registers: u16) -> JsProgram {
         JsProgram {
+            module: None,
             source: None,
             source_url: "fixture:iterator-vm.js".into(),
             entry: 0,

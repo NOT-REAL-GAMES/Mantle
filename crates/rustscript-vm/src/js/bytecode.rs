@@ -10,6 +10,59 @@ pub struct JsProgram {
     /// The text this program was compiled from, for Function.prototype.toString.
     /// Programs assembled without source text leave it empty.
     pub source: Option<JsProgramSource>,
+    /// Import and export tables when this program is a module body. The entry
+    /// function then runs in the environment created when the module links.
+    pub module: Option<JsModule>,
+}
+/// The static shape of a Source Text Module Record, ECMA-262 §16.2.1.7.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JsModule {
+    /// Distinct module requests in first-occurrence order.
+    pub requests: Vec<JsModuleRequest>,
+    pub imports: Vec<JsModuleImport>,
+    pub exports: Vec<JsModuleExport>,
+    /// Top-level function declarations: binding name and function index. They
+    /// are instantiated when the module links, before any module evaluates.
+    pub functions: Vec<(String, u32)>,
+    /// The body awaits at its top level and runs as an async function.
+    pub top_level_await: bool,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct JsModuleRequest {
+    pub specifier: Vec<u16>,
+    /// Import attributes sorted by key.
+    pub attributes: Vec<(Vec<u16>, Vec<u16>)>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct JsModuleImport {
+    pub request: u32,
+    /// The imported export name, or None for a namespace import.
+    pub name: Option<String>,
+    pub local: String,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum JsModuleExport {
+    Local {
+        name: String,
+        local: String,
+    },
+    /// `export { import as name } from`; `import` is None for `export * as name`.
+    Indirect {
+        name: String,
+        request: u32,
+        import: Option<String>,
+    },
+    Star {
+        request: u32,
+    },
+}
+/// What a host supplies for one resolved module request.
+#[derive(Clone, Debug)]
+pub enum JsModuleSource {
+    /// A program compiled with the module goal.
+    Program(JsProgram),
+    /// The text of a JSON module (`with { type: "json" }`).
+    Json(Vec<u16>),
 }
 /// Retained source text and the part of it that defines each function.
 #[derive(Clone, Debug)]
@@ -641,6 +694,16 @@ pub enum JsInstruction {
         object: u16,
         key: u16,
     },
+    /// `import(specifier, options)`: the promise of the module namespace.
+    ImportCall {
+        dst: u16,
+        specifier: u16,
+        options: u16,
+    },
+    /// `import.meta` of the module that owns the running function.
+    ImportMeta {
+        dst: u16,
+    },
 }
 
 /// Reject malformed control flow and register references before execution.
@@ -663,6 +726,43 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
             || !source.spans.iter().flatten().all(valid)
         {
             return Err(fail("function source ranges do not match the program"));
+        }
+    }
+    if let Some(module) = &program.module {
+        let request = |index: u32| (index as usize) < module.requests.len();
+        let valid = module.requests.len() <= 4096
+            && module.imports.len() <= 65_536
+            && module.exports.len() <= 65_536
+            && module
+                .imports
+                .iter()
+                .all(|import| request(import.request) && !import.local.is_empty())
+            && module.exports.iter().all(|export| match export {
+                JsModuleExport::Local { local, .. } => !local.is_empty(),
+                JsModuleExport::Indirect { request: index, .. }
+                | JsModuleExport::Star { request: index } => request(*index),
+            })
+            && module.functions.iter().all(|(name, function)| {
+                !name.is_empty()
+                    && (*function as usize) < program.functions.len()
+                    && *function != program.entry
+            })
+            && module.requests.iter().all(|request| {
+                request
+                    .attributes
+                    .windows(2)
+                    .all(|pair| pair[0].0 < pair[1].0)
+            });
+        let entry = &program.functions[program.entry as usize];
+        if !valid
+            || !entry.strict
+            || entry.generator
+            || entry.arrow
+            || entry.parameter_plan.is_some()
+            || !entry.params.is_empty()
+            || entry.async_function != module.top_level_await
+        {
+            return Err(fail("invalid module record"));
         }
     }
     let mut total = 0usize;
@@ -1106,6 +1206,12 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 JsInstruction::ForInPresent { dst, object, key } => {
                     registers.extend([*dst, *object, *key])
                 }
+                JsInstruction::ImportCall {
+                    dst,
+                    specifier,
+                    options,
+                } => registers.extend([*dst, *specifier, *options]),
+                JsInstruction::ImportMeta { dst } => registers.push(*dst),
             }
             if registers.iter().any(|r| *r >= function.register_count) {
                 return Err(fail("register out of range"));

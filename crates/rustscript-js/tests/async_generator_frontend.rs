@@ -312,13 +312,15 @@ fn async_iteration_grammar_does_not_leak_into_parameters_fields_or_eval() {
             CompilePhase::Parser | CompilePhase::Semantic
         ));
     }
-    let error = compile_module(
+    // At module top level `for await` is top-level await.
+    let program = compile_module(
         URL,
         "for await(var x of []){}",
         SourceTrust::UntrustedDocument,
     )
-    .unwrap_err();
-    assert_eq!(error.kind, DiagnosticKind::Unsupported);
+    .unwrap();
+    assert!(program.module.as_ref().unwrap().top_level_await);
+    assert!(program.functions[program.entry as usize].async_function);
 }
 
 #[test]

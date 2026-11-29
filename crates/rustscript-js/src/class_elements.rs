@@ -162,6 +162,7 @@ impl Compiler<'_> {
                 annex_declarations: BTreeMap::new(),
                 chain_exits: Vec::new(),
                 with_scratch: None,
+                module_top: false,
             };
             let value = self.reg(&mut builder, class.span)?;
             if superclass.is_some() {
@@ -359,6 +360,7 @@ impl Compiler<'_> {
             annex_declarations: BTreeMap::new(),
             chain_exits: Vec::new(),
             with_scratch: None,
+            module_top: false,
         };
         let key = self.reg(&mut builder, span)?;
         self.emit(

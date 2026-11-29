@@ -559,6 +559,21 @@ impl Javascript {
                             compile(&url, &source, self.host.trust)
                         }
                         .map_err(|e| e.to_string())?;
+                        // The document loader does not fetch module graphs yet.
+                        // Refuse before any code runs instead of failing later
+                        // inside the engine's default host hooks.
+                        if let Some(module) = &program.module {
+                            if !module.requests.is_empty() {
+                                return Err(format!(
+                                    "{url}: static import module dependencies are not supported yet"
+                                ));
+                            }
+                            if module.top_level_await {
+                                return Err(format!(
+                                    "{url}: top-level await is not supported in document modules yet"
+                                ));
+                            }
+                        }
                         if script.module {
                             self.runtime.install_module(program)
                         } else {

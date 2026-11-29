@@ -90,6 +90,8 @@ mod json;
 mod legacy_builtins;
 #[path = "math_coercion.rs"]
 mod math_coercion;
+#[path = "modules.rs"]
+mod modules;
 #[path = "name_references.rs"]
 mod name_references;
 #[path = "number_builtins.rs"]
@@ -298,6 +300,21 @@ pub trait JsHost {
     fn roots(&self) -> Vec<JsValue> {
         Vec::new()
     }
+    /// Resolve an import specifier against the URL of the importing script
+    /// or module. Equal results name the same module.
+    fn resolve_module(
+        &mut self,
+        _referrer: &str,
+        _specifier: &[u16],
+    ) -> Result<String, JsException> {
+        Err(JsException::type_error("module loading is unavailable"))
+    }
+    /// Fetch and compile the module at a resolved URL. `kind` is the value of
+    /// the request's `type` import attribute, empty when there is none. The
+    /// same bounded frontend policy as externally loaded scripts applies.
+    fn load_module(&mut self, _url: &str, _kind: &[u16]) -> Result<JsModuleSource, JsException> {
+        Err(JsException::type_error("module loading is unavailable"))
+    }
     /// Compiler callback for eval: implementations must apply exactly
     /// the same bounded frontend policy as externally loaded scripts.
     fn compile(&mut self, _source: &[u16], _url: &str) -> Result<JsProgram, JsException> {
@@ -484,6 +501,9 @@ struct Binding {
     mutable: bool,
     lexical: bool,
     deletable: bool,
+    /// An import binding: the module record and the name of the binding in
+    /// that module's environment this one reads through.
+    alias: Option<Box<(u32, String)>>,
 }
 impl Binding {
     fn variable(value: JsValue, deletable: bool) -> Self {
@@ -492,6 +512,7 @@ impl Binding {
             mutable: true,
             lexical: false,
             deletable,
+            alias: None,
         }
     }
     fn lexical(mutable: bool) -> Self {
@@ -500,6 +521,7 @@ impl Binding {
             mutable,
             lexical: true,
             deletable: false,
+            alias: None,
         }
     }
 }
@@ -699,6 +721,8 @@ pub struct JsRuntime {
     proxies: proxy::ProxyState,
     /// RegExp symbol protocol intrinsics and cached helpers.
     regexp_protocol: regexp_protocol::RegExpProtocolState,
+    /// Module records, their link state and the cached evaluation helpers.
+    modules: modules::ModuleState,
     /// Every live WeakRef and FinalizationRegistry object; not a root.
     weak_cells: BTreeSet<u64>,
     /// KeptObjects of the running job: strong roots until it ends.
@@ -822,6 +846,7 @@ impl JsRuntime {
             weak_ref_intrinsics: [0; 5],
             proxies: proxy::ProxyState::default(),
             regexp_protocol: regexp_protocol::RegExpProtocolState::default(),
+            modules: modules::ModuleState::default(),
             weak_cells: BTreeSet::new(),
             kept_objects: BTreeSet::new(),
             finalization_pending: false,
@@ -1005,6 +1030,9 @@ impl JsRuntime {
     pub fn install_module(&mut self, mut program: JsProgram) -> Result<u32, JsError> {
         if let Some(entry) = program.functions.get_mut(program.entry as usize) {
             entry.strict = true;
+        }
+        if program.module.is_some() {
+            return self.install_module_program(program);
         }
         self.install_kind(program, true)
     }
@@ -1543,7 +1571,11 @@ impl JsRuntime {
                     parent, bindings, ..
                 }) => {
                     if let Some(value) = bindings.get(name) {
-                        return Some((environment, value.clone()));
+                        let mut binding = value.clone();
+                        if let Some(alias) = &value.alias {
+                            binding.value = self.module_binding(alias.0, &alias.1);
+                        }
+                        return Some((environment, binding));
                     }
                     environment = (*parent)?;
                 }
@@ -1566,6 +1598,9 @@ impl JsRuntime {
         let Some((environment, binding)) = self.lexical_binding(environment, &name) else {
             return Err(JsError::Internal("missing local binding".into()).into());
         };
+        if binding.alias.is_some() {
+            return Err(JsException::type_error(format!("assignment to import {name}")).into());
+        }
         if binding.value.is_none() {
             return Err(
                 JsException::new("ReferenceError", format!("{name} is not initialized")).into(),
@@ -1817,6 +1852,12 @@ impl JsRuntime {
         constructed: Option<JsValue>,
         kind: FrameKind,
     ) -> Result<(), Fault> {
+        // A linked module body runs in the environment its record already owns.
+        let linked = if kind == FrameKind::Module {
+            self.modules.entering.take()
+        } else {
+            None
+        };
         let definition = &self.programs[program as usize].functions[function as usize];
         let strict = definition.strict;
         let forward_arguments = matches!(
@@ -1873,6 +1914,8 @@ impl JsRuntime {
         }
         let mut environment = if kind == FrameKind::Script {
             parent
+        } else if let Some(environment) = linked {
+            environment
         } else {
             self.allocate(HeapEntry::Environment {
                 private_names: None,
@@ -1969,7 +2012,7 @@ impl JsRuntime {
                 }
             }
         }
-        if !non_simple {
+        if !non_simple && linked.is_none() {
             self.declare_lexicals(environment, &lexicals)?;
             for name in locals {
                 self.declare(
@@ -1979,7 +2022,7 @@ impl JsRuntime {
                 )?;
             }
         }
-        if kind == FrameKind::Module {
+        if kind == FrameKind::Module && linked.is_none() {
             self.charge_bytes(std::mem::size_of::<u64>())?;
             self.module_environments.push(environment);
         }
@@ -3270,6 +3313,15 @@ impl JsRuntime {
             }
             JsInstruction::IteratorClose { iterator } => {
                 self.iterator_close(self.reg(iterator), host)?;
+            }
+            JsInstruction::ImportCall {
+                dst,
+                specifier,
+                options,
+            } => self.import_call(dst, self.reg(specifier), self.reg(options), host)?,
+            JsInstruction::ImportMeta { dst } => {
+                let value = self.import_meta()?;
+                self.put(dst, value)?;
             }
             JsInstruction::ForInPresent { dst, object, key } => {
                 // Proxy chains keep the keys their traps reported: asking
@@ -5257,6 +5309,9 @@ impl JsRuntime {
             && let Some(result) = self.proxy_builtin(name, &this, &args, destination, host)?
         {
             return Ok(result);
+        }
+        if modules::is_module_builtin(name) {
+            return self.call_module_builtin(name, &this, &args, destination, host);
         }
         if Self::is_regexp_protocol_builtin(name)
             && let Some(result) =
@@ -7456,6 +7511,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.array_values_function)
             + std::mem::size_of_val(&self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>()
+            + self.modules.bytes()
             + self.template_objects.len() * TEMPLATE_SITE_BYTES;
         let visit = |value: &JsValue, pending: &mut GcTrace, bytes: &mut usize| {
             *bytes = bytes.saturating_add(value_bytes(value));
@@ -7736,7 +7792,8 @@ fn program_bytes(program: &JsProgram) -> usize {
                 .len()
                 .saturating_add(source.spans.capacity() * std::mem::size_of::<Option<(u32, u32)>>())
         }))
-        .saturating_add(program.functions.capacity() * std::mem::size_of::<JsFunction>());
+        .saturating_add(program.functions.capacity() * std::mem::size_of::<JsFunction>())
+        .saturating_add(program.module.as_ref().map_or(0, modules::module_bytes));
     for function in &program.functions {
         bytes = bytes
             .saturating_add(function.name.capacity())
@@ -7880,7 +7937,9 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::IteratorValue { .. }
                 | JsInstruction::IteratorClose { .. }
                 | JsInstruction::ForInKeys { .. }
-                | JsInstruction::ForInPresent { .. } => 0,
+                | JsInstruction::ForInPresent { .. }
+                | JsInstruction::ImportCall { .. }
+                | JsInstruction::ImportMeta { .. } => 0,
             };
             bytes = bytes.saturating_add(owned);
         }
@@ -8573,6 +8632,7 @@ impl JsRuntime {
             locations: Vec::new(),
         };
         let id = self.add_helper_program(JsProgram {
+            module: None,
             source: None,
             source_url: "rustscript:builtin".into(),
             functions: vec![function],
@@ -8720,6 +8780,7 @@ impl JsRuntime {
             locations: Vec::new(),
         };
         let id = self.add_helper_program(JsProgram {
+            module: None,
             source: None,
             source_url: "rustscript:builtin".into(),
             functions: vec![function],

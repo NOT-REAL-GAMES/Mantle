@@ -233,6 +233,22 @@ impl JsRuntime {
         Ok(value)
     }
 
+    /// A Proxy the engine creates for one of its own exotic objects. The
+    /// target and handler are never reachable from guest code.
+    pub(super) fn internal_proxy(&mut self, target: u64, handler: u64) -> Result<JsValue, JsError> {
+        self.charge_bytes(std::mem::size_of::<ProxyData>())?;
+        let value = self.object(
+            ObjectKind::Proxy(Box::new(ProxyData {
+                pair: Some((target, handler)),
+                callable: false,
+                constructor: false,
+            })),
+            None,
+        )?;
+        self.proxies.count += 1;
+        Ok(value)
+    }
+
     pub(super) fn call_proxy_builtin(
         &mut self,
         name: &str,

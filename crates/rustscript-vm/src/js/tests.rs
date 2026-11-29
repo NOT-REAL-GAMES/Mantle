@@ -10,6 +10,7 @@ fn compatibility_profile_keeps_measured_global_bounds() {
 
 fn program(code: Vec<JsInstruction>, registers: u16) -> JsProgram {
     JsProgram {
+        module: None,
         source: None,
         source_url: "test.js".into(),
         entry: 0,
