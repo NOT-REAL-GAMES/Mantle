@@ -132,10 +132,10 @@ ToPrimitive and toStringTag; existing Math methods use yielding numeric
 conversion with the specified consumed arguments. These foundations do not prove
 unchanged-bundle initialization or ES2025 conformance.
 
-Custom hasInstance, concat spreadability, species and regex
-match/matchAll/search/replace/split protocols remain deferred. Their guarded paths report
-sticky unsupported evidence when a custom hook is consulted; some synchronous
-builtins also explicitly reject coercion hooks they cannot yet suspend for.
+The regex match/matchAll/search/replace/split protocols now run custom hooks
+(see [JAVASCRIPT.md](JAVASCRIPT.md)). Some synchronous builtins still explicitly
+reject coercion hooks they cannot yet suspend for and report sticky unsupported
+evidence.
 Exposing well-known Symbols does not provide iterator/async-iterator execution.
 Existing descriptor, ordinary array/string, Date and Math code can be reused
 where its semantics match. Weak references must integrate with GC, not simply

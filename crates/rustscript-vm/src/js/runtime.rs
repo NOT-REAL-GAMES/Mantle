@@ -73,6 +73,8 @@ mod generators;
 #[cfg(test)]
 #[path = "generators_tests.rs"]
 mod generators_tests;
+#[path = "helper_asm.rs"]
+mod helper_asm;
 #[path = "inspection.rs"]
 mod inspection;
 #[cfg(test)]
@@ -122,6 +124,8 @@ mod reflect_properties;
 mod regexp_compile;
 #[path = "regexp_properties.rs"]
 mod regexp_properties;
+#[path = "regexp_protocol.rs"]
+mod regexp_protocol;
 #[path = "regexp_results.rs"]
 mod regexp_results;
 #[path = "string_html.rs"]
@@ -130,8 +134,6 @@ mod string_html;
 mod strings_exotic;
 #[path = "symbol_coercion.rs"]
 mod symbol_coercion;
-#[path = "symbol_protocol_guards.rs"]
-mod symbol_protocol_guards;
 #[path = "symbols.rs"]
 mod symbols;
 #[path = "typed_array_algorithms.rs"]
@@ -420,6 +422,8 @@ enum ObjectKind {
     IteratorRecord(Box<iterators::IteratorRecord>),
     IteratorHelper(Box<iterator_helpers::IteratorHelper>),
     IteratorWrapper(u64),
+    /// The private state array `[R, S, global, fullUnicode, done]`.
+    RegExpStringIterator(u64),
     Collection(Box<collections::Collection>),
     WeakCollection(Box<weak_collections::WeakCollection>),
     /// None once the collector found the target unreachable.
@@ -693,6 +697,8 @@ pub struct JsRuntime {
     weak_ref_intrinsics: [u64; 5],
     /// Proxy creation count, private intrinsic and cached trap helpers.
     proxies: proxy::ProxyState,
+    /// RegExp symbol protocol intrinsics and cached helpers.
+    regexp_protocol: regexp_protocol::RegExpProtocolState,
     /// Every live WeakRef and FinalizationRegistry object; not a root.
     weak_cells: BTreeSet<u64>,
     /// KeptObjects of the running job: strong roots until it ends.
@@ -815,6 +821,7 @@ impl JsRuntime {
             weak_collection_intrinsics: [0; 5],
             weak_ref_intrinsics: [0; 5],
             proxies: proxy::ProxyState::default(),
+            regexp_protocol: regexp_protocol::RegExpProtocolState::default(),
             weak_cells: BTreeSet::new(),
             kept_objects: BTreeSet::new(),
             finalization_pending: false,
@@ -5219,6 +5226,7 @@ impl JsRuntime {
         self.initialize_weak_collections()?;
         self.initialize_weak_refs()?;
         self.initialize_proxy()?;
+        self.initialize_regexp_protocol()?;
         self.initialize_generators()?;
         self.initialize_promises()?;
         self.initialize_async_generators()?;
@@ -5247,6 +5255,12 @@ impl JsRuntime {
         }
         if self.proxies_exist()
             && let Some(result) = self.proxy_builtin(name, &this, &args, destination, host)?
+        {
+            return Ok(result);
+        }
+        if Self::is_regexp_protocol_builtin(name)
+            && let Some(result) =
+                self.call_regexp_protocol(name, &this, &args, destination, host)?
         {
             return Ok(result);
         }
@@ -5366,7 +5380,6 @@ impl JsRuntime {
         if self.needs_bigint_string_coercion(name, &this, &args)? {
             return self.call_bigint_string_coercion(name, this, args, destination, host);
         }
-        self.guard_symbol_builtin(name, &this, &args, host)?;
         if matches!(name, "Reflect.get" | "Reflect.set" | "[[Reflect.property]]") {
             return self.call_reflect_property(name, args, destination, host);
         }
@@ -7283,6 +7296,15 @@ impl JsRuntime {
             pending.push(self.proxies.intrinsic);
         }
         pending.extend(
+            [
+                self.regexp_protocol.intrinsic,
+                self.regexp_protocol.constructor,
+                self.regexp_protocol.iterator_prototype,
+            ]
+            .into_iter()
+            .filter(|id| *id != 0),
+        );
+        pending.extend(
             self.iterator_intrinsics
                 .iter()
                 .copied()
@@ -7580,7 +7602,8 @@ impl JsRuntime {
                         ObjectKind::PromiseCombinator(state) => state.trace(&mut pending),
                         ObjectKind::IteratorRecord(state) => state.trace(&mut pending),
                         ObjectKind::IteratorHelper(state) => state.trace(&mut pending),
-                        ObjectKind::IteratorWrapper(record) => pending.push(*record),
+                        ObjectKind::IteratorWrapper(record)
+                        | ObjectKind::RegExpStringIterator(record) => pending.push(*record),
                         ObjectKind::Collection(state) => state.trace(&mut pending),
                         ObjectKind::WeakCollection(state) => {
                             for (key, value) in state.iter() {
@@ -8018,7 +8041,9 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         ObjectKind::IteratorHelper(state) => {
                             state.heap_bytes() + property_spare_bytes(object)
                         }
-                        ObjectKind::IteratorWrapper(_) => property_spare_bytes(object),
+                        ObjectKind::IteratorWrapper(_) | ObjectKind::RegExpStringIterator(_) => {
+                            property_spare_bytes(object)
+                        }
                         ObjectKind::Collection(state) => {
                             state.heap_bytes() + property_spare_bytes(object)
                         }

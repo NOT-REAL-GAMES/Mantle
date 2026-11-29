@@ -20,29 +20,32 @@ fn run(source: &str) -> JsRuntime {
 }
 
 #[test]
-fn unsupported_custom_string_hooks_are_catchable_and_never_called() {
+fn custom_string_hooks_receive_the_receiver_and_arguments() {
     let vm = run(r#"
-        var symbols=[Symbol.match,Symbol.search,Symbol.replace,Symbol.split],methods=['match','search','replace','split'];
-        var called=0,n=0;
+        var symbols=[Symbol.match,Symbol.search,Symbol.replace,Symbol.split,Symbol.matchAll];
+        var methods=['match','search','replace','split','matchAll'],seen=[];
         for(var i=0;i<symbols.length;i++){
-            var value={};value[symbols[i]]=function(){called++;return 'wrong';};
-            try{'text'[methods[i]](value,'replacement');}catch(e){if(e.name==='UnsupportedError')n++;}
+            var value={};
+            value[symbols[i]]=function(text,extra){
+                seen.push(this===value && text==='text' && arguments.length);return i;
+            };
+            if('text'[methods[i]](value,'replacement')!==i)seen.push('wrong result');
         }
-        var result=n===4 && called===0;
+        var result=seen.join()==='1,1,2,2,1';
     "#);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
-    assert_eq!(vm.unsupported_operations(), 4);
+    assert_eq!(vm.unsupported_operations(), 0);
 }
 
 #[test]
-fn inherited_accessor_hooks_are_explicitly_unsupported_without_getter_execution() {
+fn inherited_accessor_hooks_run_once_and_propagate_their_completion() {
     let vm = run(r#"
         var n=0,parent={};Object.defineProperty(parent,Symbol.replace,{get:function(){n++;throw 'getter';}});
         var result=false;
-        try{'text'.replace(Object.create(parent),'x');}catch(e){result=e.name==='UnsupportedError' && n===0;}
+        try{'text'.replace(Object.create(parent),'x');}catch(e){result=e==='getter' && n===1;}
     "#);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
-    assert_eq!(vm.unsupported_operations(), 1);
+    assert_eq!(vm.unsupported_operations(), 0);
 }
 
 #[test]
@@ -111,27 +114,35 @@ fn array_species_construction_only_applies_to_actual_array_results() {
 }
 
 #[test]
-fn regexp_constructor_honors_classification_while_missing_string_protocols_stay_explicit() {
+fn regexp_classification_follows_symbol_match_in_the_constructor_and_string_methods() {
     let vm = run(r#"
-        var pattern=/a/,result=true,n=0;pattern[Symbol.match]=false;
+        var pattern=/a/,result=true,rejected=0;pattern[Symbol.match]=false;
         var copy=RegExp(pattern);
-        try{'a'.startsWith(pattern);}catch(e){if(e.name==='UnsupportedError')n++;}
-        try{'a'.replaceAll(pattern,'b');}catch(e){if(e.name==='UnsupportedError')n++;}
-        result=copy!==pattern && copy.source==='a' && copy.flags==='' && copy.test('a') && n===2;
+        result=copy!==pattern && copy.source==='a' && copy.flags==='' && copy.test('a') &&
+            '/a/b'.startsWith(pattern) && 'b/a/'.endsWith(pattern) && 'x/a/x'.includes(pattern) &&
+            'aa'.replaceAll(pattern,'b')==='ba';
+        var fake={toString:function(){return 'a';}};fake[Symbol.match]=true;
+        try{'a'.includes(fake);}catch(e){if(e instanceof TypeError)rejected++;}
+        try{'a'.replaceAll(/a/,'b');}catch(e){if(e instanceof TypeError)rejected++;}
+        try{'a'.matchAll(/a/);}catch(e){if(e instanceof TypeError)rejected++;}
+        result=result && rejected===3;
     "#);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
-    assert_eq!(vm.unsupported_operations(), 2);
+    assert_eq!(vm.unsupported_operations(), 0);
 }
 
 #[test]
-fn custom_legacy_conversion_in_synchronous_string_fallback_remains_explicit() {
-    let vm = run(
-        r#"var value={toString:function(){return 'a';}},result=false;
-        value[Symbol.replace]=null;
-        try{'a'.replace(value,'b');}catch(e){result=e.name==='UnsupportedError';}"#,
-    );
+fn object_operands_of_replace_and_split_convert_in_specification_order() {
+    let vm = run(r#"var log=[];
+        function named(name,text){return {toString:function(){log.push(name);return text;}};}
+        var search=named('search','a');search[Symbol.replace]=null;
+        var result=named('receiver','a-a').toString.call===Function.prototype.call &&
+            String.prototype.replace.call(named('receiver','a-a'),search,named('value','b'))==='b-a' &&
+            String.prototype.split.call(named('receiver','a-a'),named('separator','-'),
+                {valueOf:function(){log.push('limit');return 1;}}).join()==='a' &&
+            log.join()==='receiver,search,value,receiver,limit,separator';"#);
     assert_eq!(vm.get_global("result"), JsValue::Boolean(true));
-    assert_eq!(vm.unsupported_operations(), 1);
+    assert_eq!(vm.unsupported_operations(), 0);
 }
 
 #[test]
