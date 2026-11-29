@@ -265,6 +265,13 @@ pub enum JsInstruction {
         name: String,
         src: u16,
     },
+    /// True when the identifier is an unresolvable Reference now. Strict
+    /// assignment asks before its right operand runs, because PutValue
+    /// throws for such a Reference even when the operand created the binding.
+    ProbeUnresolvableName {
+        dst: u16,
+        name: String,
+    },
     /// Initialize a body-level function declaration. In global code this is
     /// CreateGlobalFunctionBinding, which redefines a configurable property;
     /// elsewhere it assigns like `SetName`.
@@ -864,6 +871,7 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 | JsInstruction::GetName { dst, .. }
                 | JsInstruction::ResolveNameReference { dst, .. }
                 | JsInstruction::TypeOfName { dst, .. }
+                | JsInstruction::ProbeUnresolvableName { dst, .. }
                 | JsInstruction::This { dst }
                 | JsInstruction::NewTarget { dst }
                 | JsInstruction::SuperConstructor { dst }

@@ -486,9 +486,21 @@ exponent yields NaN.
 `Number.prototype.toFixed`, `toExponential` and `toPrecision` round the exact
 decimal expansion of the binary64 value, so only an exactly representable tie
 rounds up. Non-decimal `toString` accepts every finite value: the integer part
-is exact and the fraction has the fewest digits that identify the value. Their
-digit-count argument still uses synchronous conversion, so an object argument
-with a user-defined conversion is reported as unsupported.
+is exact and the fraction has the fewest digits that identify the value. The
+receiver is checked first; a digit-count or radix argument with a user-defined
+conversion is then converted in a VM frame.
+
+Builtins whose leading arguments are converted with ToNumber before anything
+else happens (the global `isNaN` and `isFinite`, `Date.UTC`,
+`String.fromCharCode`, `String.fromCodePoint` and the four Number methods
+above) convert them in specification order in a VM frame when an argument is an
+object, so a guest `Symbol.toPrimitive`, `valueOf` or `toString` runs, also when
+it is reached through an element of a nested array. The builtin then runs on the
+resulting numbers. `String.fromCodePoint` rejects an invalid code point before
+it converts the next argument. Assigning an object to an Array's `length`
+converts it through the same resumable Set path as other receivers.
+`Object.getOwnPropertyNames` of a String primitive reports the keys of its
+wrapper, so the list ends with `length`.
 
 Number statics include the immutable `EPSILON`, `MAX_SAFE_INTEGER` and
 `MIN_SAFE_INTEGER` constants, and noncoercing `isFinite`, `isNaN`, `isInteger` and
@@ -641,7 +653,13 @@ is lowered exactly as before and pays nothing. A host whose compiler does not
 accept the lexical eval context reports direct eval inside `with` as unsupported
 instead of resolving names without the binding object. A sloppy assignment whose
 right operand calls `eval` also captures its identifier Reference first, so a
-variable the eval declares cannot redirect the store.
+variable the eval declares cannot redirect the store. A strict assignment to an
+identifier that is unresolvable when the assignment begins throws a
+ReferenceError even when its right operand creates the global property: the
+function's own declarations and operands that run no code are known to be safe,
+and every other strict identifier assignment asks once before its right operand
+runs. The Annex B `for (var name = initializer in object)` form evaluates the
+initializer before the object expression in sloppy code.
 
 `Function.prototype.toString` returns the exact source text of a guest function.
 A compiled program retains its source text together with one byte range per

@@ -986,6 +986,17 @@ impl Compiler<'_> {
                 } else {
                     Vec::new()
                 };
+                // Annex B.3.5: a sloppy `for (var a = init in object)` evaluates
+                // and assigns its initializer once, before the object.
+                if let ForStatementLeft::VariableDeclaration(declaration) = &v.left
+                    && declaration.kind == VariableDeclarationKind::Var
+                    && declaration
+                        .declarations
+                        .iter()
+                        .any(|item| item.init.is_some())
+                {
+                    self.variable(f, declaration, false)?;
+                }
                 let rhs_scope = self.enter_lexicals(f, bindings.clone(), span)?;
                 let object = self.expr(f, &v.right)?;
                 self.leave_lexicals(f, rhs_scope, span)?;
@@ -1738,6 +1749,39 @@ impl Compiler<'_> {
     }
     /// Evaluates the right operand of `=`, `&&=`, `||=` or `??=`. An anonymous
     /// function or class assigned to an unparenthesized identifier takes its name.
+    /// True when the function itself declares `name`, so an identifier
+    /// reference to it from the function's own code always resolves.
+    fn declares(f: &FunctionBuilder, name: &str) -> bool {
+        f.function.params.iter().any(|param| param == name)
+            || f.function.locals.iter().any(|local| local == name)
+            || f.function
+                .lexicals
+                .iter()
+                .any(|lexical| lexical.name == name)
+    }
+    /// True when evaluating the expression runs no guest code and writes no
+    /// property, so it cannot create a binding. A conservative answer of
+    /// false only selects the more careful of two correct lowerings.
+    fn creates_no_binding(f: &FunctionBuilder, expression: &Expression<'_>) -> bool {
+        match expression.get_inner_expression() {
+            Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::RegExpLiteral(_)
+            | Expression::ThisExpression(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ArrowFunctionExpression(_) => true,
+            Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+            Expression::Identifier(id) => Self::declares(f, id.name.as_str()),
+            Expression::UnaryExpression(unary) => {
+                matches!(unary.operator.as_str(), "!" | "typeof" | "void")
+                    && Self::creates_no_binding(f, &unary.argument)
+            }
+            _ => false,
+        }
+    }
     fn assigned_value(
         &mut self,
         f: &mut FunctionBuilder,
@@ -2677,11 +2721,52 @@ impl Compiler<'_> {
                 } else {
                     None
                 };
+                // PutValue throws for a strict Reference that was
+                // unresolvable when the assignment began, even when the right
+                // operand has created the binding since.
+                let unresolvable = if let Place::Name(name) = &place
+                    && left.is_none()
+                    && captured.is_none()
+                    && f.function.strict
+                    && !Self::declares(f, name)
+                    && !Self::creates_no_binding(f, &v.right)
+                {
+                    let dst = self.reg(f, span)?;
+                    self.emit(
+                        f,
+                        I::ProbeUnresolvableName {
+                            dst,
+                            name: name.clone(),
+                        },
+                        span,
+                    )?;
+                    Some((dst, name.clone()))
+                } else {
+                    None
+                };
                 let right = if left.is_none() {
                     self.assigned_value(f, &v.left, &v.right, v.span)?
                 } else {
                     self.expr(f, &v.right)?
                 };
+                if let Some((condition, name)) = unresolvable {
+                    let resolved = self.emit(
+                        f,
+                        I::JumpIfFalse {
+                            condition,
+                            target: 0,
+                        },
+                        span,
+                    )?;
+                    self.emit(
+                        f,
+                        I::ThrowReferenceError {
+                            message: format!("{name} is not defined"),
+                        },
+                        span,
+                    )?;
+                    Self::patch(f, resolved, f.function.code.len());
+                }
                 let value = if let Some(left) = left {
                     let op = self.binary(v.operator.as_str().trim_end_matches('='), span)?;
                     let dst = self.reg(f, span)?;

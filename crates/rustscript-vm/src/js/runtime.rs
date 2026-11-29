@@ -94,6 +94,8 @@ mod math_coercion;
 mod modules;
 #[path = "name_references.rs"]
 mod name_references;
+#[path = "number_arguments.rs"]
+mod number_arguments;
 #[path = "number_builtins.rs"]
 mod number_builtins;
 #[path = "number_format.rs"]
@@ -2427,6 +2429,13 @@ impl JsRuntime {
             JsInstruction::TypeOfName { dst, name } => {
                 self.read_name(dst, &name, true, host)?;
             }
+            JsInstruction::ProbeUnresolvableName { dst, name } => {
+                let environment = self.frames.last().expect("frame").environment;
+                // The same resolution a strict SetName performs.
+                let unresolvable = self.lexical_binding(environment, &name).is_none()
+                    && self.descriptor(self.global_object, &pkey(&name))?.is_none();
+                self.put(dst, JsValue::Boolean(unresolvable))?;
+            }
             JsInstruction::DeleteName { dst, name } => {
                 let removed = self.delete_name(&name, host)?;
                 self.put(dst, JsValue::Boolean(removed))?;
@@ -2928,6 +2937,14 @@ impl JsRuntime {
                 }
                 if let Some((id, index)) = self.typed_numeric(&object, &key)? {
                     self.typed_set_call(id, index, value, None, host)?;
+                } else if self.array_length_needs_frame(&object, &key, &value)? {
+                    // ArraySetLength converts the value twice, and either
+                    // conversion may call guest code.
+                    let strict = self.frames.last().is_some_and(|frame| {
+                        self.programs[frame.program as usize].functions[frame.function as usize]
+                            .strict
+                    });
+                    self.receiver_set(object.clone(), object, key, value, strict, host)?;
                 } else if let Some(setter) = self.property_accessor(&object, &key, false, host)? {
                     self.invoke(setter, object, vec![value], None, false, host)?;
                 } else {
@@ -5424,6 +5441,14 @@ impl JsRuntime {
         if realms::is_realm_builtin(name) {
             return self.call_realm_builtin(name, &args, destination, host);
         }
+        if Self::is_number_arguments_builtin(name) {
+            return self.call_number_arguments_builtin(name, this, args, destination, host);
+        }
+        if let Some(result) =
+            self.convert_number_arguments(name, &this, &args, destination, host)?
+        {
+            return Ok(result);
+        }
         if Self::is_regexp_protocol_builtin(name)
             && let Some(result) =
                 self.call_regexp_protocol(name, &this, &args, destination, host)?
@@ -6179,8 +6204,17 @@ impl JsRuntime {
                     )
                     .into());
                 }
+                // A String primitive has the own keys of its wrapper,
+                // which include the non-enumerable "length".
+                let target = if name.ends_with("getOwnPropertyNames")
+                    && matches!(arg(0), JsValue::String(_))
+                {
+                    self.box_value(arg(0))?
+                } else {
+                    arg(0)
+                };
                 let keys = if name.ends_with("getOwnPropertyNames")
-                    && let JsValue::Object(id) = arg(0)
+                    && let JsValue::Object(id) = target
                 {
                     self.own_keys(id)?
                         .into_iter()
@@ -7946,6 +7980,7 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::WithObject { name, .. }
                 | JsInstruction::WithReference { name, .. }
                 | JsInstruction::TypeOfName { name, .. }
+                | JsInstruction::ProbeUnresolvableName { name, .. }
                 | JsInstruction::SetName { name, .. }
                 | JsInstruction::DeclareFunction { name, .. }
                 | JsInstruction::InitializeName { name, .. }
