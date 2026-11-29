@@ -16,6 +16,21 @@ impl JsRuntime {
         Ok(number as u32)
     }
 
+    /// True when `object.length = value` is an Array's ArraySetLength with an
+    /// object value. Its two numeric conversions may reach guest code, also
+    /// through an element of a nested array, so they run in a frame.
+    pub(super) fn array_length_needs_frame(
+        &self,
+        object: &JsValue,
+        name: &Key,
+        value: &JsValue,
+    ) -> Result<bool, Fault> {
+        let (JsValue::Object(id), JsValue::Object(_)) = (object, value) else {
+            return Ok(false);
+        };
+        Ok(*name == LENGTH && matches!(self.get_object(*id)?.kind, ObjectKind::Array(_)))
+    }
+
     pub(super) fn array_index_writable(
         &self,
         id: u64,

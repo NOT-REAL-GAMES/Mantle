@@ -659,3 +659,58 @@ fn optional_chains_short_circuit_the_whole_chain() {
         42.0,
     );
 }
+#[test]
+fn annex_b_for_in_var_initializer_runs_before_the_object_expression() {
+    number(
+        "var log='';for(var x=(log+='i',40) in (log+='o',{}));var result=log==='io'?x+2:-1;",
+        42.0,
+    );
+    number(
+        "var seen='';for(var key='unused' in {a:1,b:2})seen+=key;var result=seen==='ab'&&key==='b'?42:-1;",
+        42.0,
+    );
+    assert!(
+        compile(
+            "fixture:test.js",
+            "'use strict';for(var x=1 in {});",
+            SourceTrust::TrustedFixture
+        )
+        .is_err()
+    );
+}
+#[test]
+fn strict_assignment_keeps_an_unresolvable_reference_unresolvable() {
+    // PutValue throws although the right operand created the property.
+    number(
+        "'use strict';var result=0;try{undeclared=(this.undeclared=5);}catch(error){result=error instanceof ReferenceError&&this.undeclared===5?42:-1;}",
+        42.0,
+    );
+    number(
+        "'use strict';var result=0;function make(){globalThis.later=1;return 2;}(function(){try{later=make();}catch(error){result=error instanceof ReferenceError&&later===1?42:-1;}})();",
+        42.0,
+    );
+    // Resolvable targets assign as before, and the sloppy form creates the global.
+    number(
+        "'use strict';var outer=0;let lexical=0;globalThis.property=0;function v(){return 14;}(function(){var local;local=v();outer=v();lexical=v();property=v();outer+=local;})();var result=outer+lexical;",
+        42.0,
+    );
+    number("created=(this.created=5,42);var result=created;", 42.0);
+    // Only a strict assignment whose target and operand could differ pays the probe.
+    use rustscript_vm::js::JsInstruction as I;
+    let probes = |source: &str| {
+        compile("fixture:test.js", source, SourceTrust::TrustedFixture)
+            .unwrap()
+            .functions
+            .iter()
+            .flat_map(|function| &function.code)
+            .filter(|op| matches!(op, I::ProbeUnresolvableName { .. }))
+            .count()
+    };
+    assert_eq!(
+        probes(
+            "'use strict';var a;function f(p){var b;let c;a=1;a=p;a=function(){};b=f();c=f();p=f();a=f();}"
+        ),
+        1
+    );
+    assert_eq!(probes("var a;function f(){a=f();}"), 0);
+}
