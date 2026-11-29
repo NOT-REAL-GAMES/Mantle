@@ -2736,4 +2736,37 @@ mod tests {
             assert_eq!(report["category"], "protocol", "{report}");
         }
     }
+
+    #[test]
+    fn the_structural_bounds_admit_the_last_test262_shapes_in_both_profiles() {
+        let functions = format!("{}{}", "(function(){".repeat(32), "})()".repeat(32));
+        let shapes = [
+            // 200 capture groups, each inside the one before.
+            "var p='';for(var i=0;i<200;i++)p+='(';p+='a';for(i=0;i<200;i++)p+=')';\
+             if(new RegExp(p).exec('a').length!==201)throw new Error('groups');"
+                .to_owned(),
+            // Two live matcher states for each of 3,000 repetitions.
+            "if(!/^(?:ab|c)+$/.test('ab'.repeat(3000)))throw new Error('states');".to_owned(),
+            // 32 nested function expressions: the test's own source, source
+            // given to `eval`, and a `Function` body.
+            functions.clone(),
+            format!("eval('{functions}');"),
+            format!("Function('{functions}')();"),
+        ];
+        for source in &shapes {
+            for profile in ["production", "conformance"] {
+                let mut request = input(source, "sloppy");
+                request["limitProfile"] = json!(profile);
+                let report = case(request);
+                category(&report, "pass");
+                if profile == "conformance" {
+                    assert_eq!(report["withinProductionLimits"], true, "{source}");
+                }
+            }
+        }
+        // Past the bounds the outcome is still a resource failure, never a
+        // pass or a syntax error.
+        let literal = format!("/{}/.test('a');", "(a)".repeat(257));
+        category(&case(input(&literal, "sloppy")), "resource");
+    }
 }

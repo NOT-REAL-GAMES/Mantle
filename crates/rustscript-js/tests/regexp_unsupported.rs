@@ -188,7 +188,7 @@ fn literal_and_bytecode_admission_separate_syntax_from_resource_bounds() {
     .unwrap_err();
     assert_eq!(invalid.kind, DiagnosticKind::Syntax, "{invalid:?}");
     // Exceeding an engine bound is not: it must never read as a syntax error.
-    let bounded = format!("var r=/{}/;", "(a)".repeat(33));
+    let bounded = format!("var r=/{}/;", "(a)".repeat(257));
     let bounded = compile("fixture:literal.js", &bounded, SourceTrust::TrustedFixture).unwrap_err();
     assert_ne!(bounded.kind, DiagnosticKind::Syntax, "{bounded:?}");
 
@@ -246,7 +246,7 @@ fn modern_negative_and_optional_probes_cannot_pass_on_missing_regex_features() {
     assert_eq!(valid["verdict"]["category"], "fail", "{valid}");
     let early = modern("/(?<a>.)(?<a>.)/;", parse());
     assert_eq!(early["verdict"]["category"], "pass", "{early}");
-    let bounded = modern(&format!("/{}/;", "(a)".repeat(33)), parse());
+    let bounded = modern(&format!("/{}/;", "(a)".repeat(257)), parse());
     assert_ne!(bounded["verdict"]["category"], "pass", "{bounded}");
 }
 

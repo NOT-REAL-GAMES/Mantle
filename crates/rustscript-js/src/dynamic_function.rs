@@ -238,7 +238,7 @@ fn compile_function_goal(
     std::thread::scope(|scope| {
         let worker = match std::thread::Builder::new()
             .name("mantle-js-compiler".into())
-            .stack_size(8 * 1024 * 1024)
+            .stack_size(limits.worker_stack_bytes())
             .spawn_scoped(scope, || {
                 let clock = JsActiveClock::start();
                 let mut profile = profiling.then(|| CompileProfile::new(CompileGoal::Script, 0));
