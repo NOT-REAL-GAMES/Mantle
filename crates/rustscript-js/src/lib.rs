@@ -1,6 +1,7 @@
 //! JavaScript frontend for Mantle's document-owned compatibility lane.
 //! No JavaScript execution engine is embedded by this crate.
 mod dynamic_function;
+mod dynamic_source;
 mod eval_context;
 mod lower;
 pub use dynamic_function::{
@@ -9,6 +10,7 @@ pub use dynamic_function::{
     compile_function_measured, compile_function_profiled, compile_generator_function_measured,
     compile_generator_function_profiled,
 };
+pub use dynamic_source::with_dynamic_source;
 pub mod test262;
 pub mod test262_modern;
 
@@ -455,11 +457,13 @@ fn compile_goal_context(
         }
     }
     let _ = trust; // Trusted fixtures never bypass quotas.
+    let surrogates = dynamic_source::active();
     std::thread::scope(|scope| {
         let worker = match std::thread::Builder::new()
             .name("mantle-js-compiler".into())
             .stack_size(8 * 1024 * 1024)
             .spawn_scoped(scope, || {
+                let _surrogates = dynamic_source::on_worker(surrogates);
                 let clock = JsActiveClock::start();
                 let mut profile = empty_profile();
                 let result = compile_inner(
@@ -470,7 +474,8 @@ fn compile_goal_context(
                     inherited_strict,
                     eval_context,
                     profile.as_mut(),
-                );
+                )
+                .map_err(dynamic_source::readable);
                 let active = clock.elapsed();
                 if let Some(profile) = &mut profile {
                     profile.worker_active_time = active;
@@ -720,13 +725,7 @@ fn parse_checked<'a>(
             if self.error.is_some() {
                 return;
             }
-            let source = literal
-                .regex
-                .pattern
-                .text
-                .as_str()
-                .encode_utf16()
-                .collect::<Vec<_>>();
+            let source = dynamic_source::units(literal.regex.pattern.text.as_str());
             let flags = literal
                 .regex
                 .flags
@@ -776,7 +775,7 @@ pub(crate) fn diagnostic(url: &str, span: Span, message: impl Into<String>) -> D
 /// Decode Oxc's reversible lone-surrogate representation into JS code units.
 pub(crate) fn string_units(value: &str, lone_surrogates: bool) -> Vec<u16> {
     if !lone_surrogates {
-        return value.encode_utf16().collect();
+        return dynamic_source::units(value);
     }
     let mut result = Vec::new();
     let mut chars = value.chars();
@@ -787,7 +786,7 @@ pub(crate) fn string_units(value: &str, lone_surrogates: bool) -> Vec<u16> {
             // sequences when the lone_surrogates flag is set.
             result.push(u16::from_str_radix(&escaped, 16).expect("Oxc surrogate escape"));
         } else {
-            result.extend_from_slice(ch.encode_utf16(&mut [0; 2]));
+            dynamic_source::push(&mut result, ch);
         }
     }
     result

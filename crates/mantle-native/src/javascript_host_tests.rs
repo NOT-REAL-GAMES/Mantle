@@ -91,9 +91,19 @@ fn run_native(source: &str) -> JsValue {
 fn native_optional_language_probes_distinguish_unsupported_from_syntax() {
     assert_eq!(
         run_native(
-            "var names=[];try{eval('var probe = @decorator class {};');}catch(e){names.push(e.name);}try{eval('var = ;');}catch(e){names.push(e.name);}try{eval('var s=\"'+String.fromCharCode(55296)+'\";');}catch(e){names.push(e.name);}var result=names.join(',');",
+            "var names=[];try{eval('var probe = @decorator class {};');}catch(e){names.push(e.name);}try{eval('var = ;');}catch(e){names.push(e.name);}try{eval('var s=\"'+String.fromCharCode(55296)+String.fromCodePoint(0xFD800)+'\";');}catch(e){names.push(e.name);}var result=names.join(',');",
         ),
         JsValue::string("UnsupportedError,SyntaxError,UnsupportedError")
+    );
+}
+
+#[test]
+fn native_eval_source_keeps_unpaired_surrogates() {
+    assert_eq!(
+        run_native(
+            "var lone=String.fromCharCode(55296);var names=[];try{eval('var probe='+lone+';');}catch(e){names.push(e.name);}var f=eval('(function(){return \"a'+lone+'\";})');var s=f();var result=names.join()==='SyntaxError'&&s.length===2&&s.charCodeAt(1)===55296&&f.toString()==='function(){return \"a'+lone+'\";}';",
+        ),
+        JsValue::Boolean(true)
     );
 }
 
