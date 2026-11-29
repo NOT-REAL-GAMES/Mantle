@@ -58,30 +58,24 @@ fn expanding_replacement_obeys_heap_limit() {
     assert_eq!(vm.get_global("caught"), JsValue::Boolean(false));
 }
 #[test]
-fn custom_regexp_execution_is_an_explicit_unsupported_error() {
+fn replace_all_matches_through_a_custom_regexp_exec() {
     let mut vm = runtime(
-        "var re=/x/g;re.exec=function(){return null;};var result;try{'x'.replaceAll(re,'y');}catch(e){result=e.message;}",
+        "var calls=0,re=/x/g;re.exec=function(){calls++;return null;};var result='x'.replaceAll(re,'y')+calls;",
         JsLimits::default(),
     );
     while vm.run(&mut JsEmptyHost).unwrap() != JsRunResult::Idle {}
-    assert_eq!(
-        vm.get_global("result"),
-        JsValue::string("custom regexp exec in replaceAll is not supported")
-    );
+    assert_eq!(vm.get_global("result"), JsValue::string("x1"));
 }
 
 #[test]
-fn regexp_dispatch_is_checked_after_guest_coercion() {
+fn regexp_dispatch_observes_an_exec_installed_during_guest_coercion() {
     for source in [
-        "var re=/x/g;var receiver={toString:function(){re.exec=function(){return null;};return 'x';}};var result;try{String.prototype.replaceAll.call(receiver,re,'y');}catch(e){result=e.message;}",
-        "var re=/x/g;var replacement={toString:function(){re.exec=function(){return null;};return 'y';}};var result;try{'x'.replaceAll(re,replacement);}catch(e){result=e.message;}",
+        "var re=/x/g;var receiver={toString:function(){re.exec=function(){return null;};return 'x';}};var result=String.prototype.replaceAll.call(receiver,re,'y');",
+        "var re=/x/g;var replacement={toString:function(){re.exec=function(){return null;};return 'y';}};var result='x'.replaceAll(re,replacement);",
     ] {
         let mut vm = runtime(source, JsLimits::default());
         while vm.run(&mut JsEmptyHost).unwrap() != JsRunResult::Idle {}
-        assert_eq!(
-            vm.get_global("result"),
-            JsValue::string("custom regexp exec in replaceAll is not supported")
-        );
+        assert_eq!(vm.get_global("result"), JsValue::string("x"));
     }
 }
 

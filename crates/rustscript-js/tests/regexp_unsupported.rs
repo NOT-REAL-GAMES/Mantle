@@ -40,11 +40,10 @@ fn modern(source: &str, negative: Option<Value>) -> Value {
     panic!("modern regex test did not finish");
 }
 
-/// A matching protocol the engine still does not implement: a guest-defined
-/// `Symbol.replace` hook. It stands in for every remaining unsupported regexp
+/// An operation the engine still does not implement: a guest conversion
+/// inside a synchronous builtin. It stands in for every remaining unsupported
 /// capability in the evidence tests below.
-const PROBE: &str =
-    "var hook={};hook[Symbol.replace]=function(){return 'wrong';};'t'.replace(hook,'x');";
+const PROBE: &str = "isNaN({valueOf:function(){return 1;}});";
 
 #[test]
 fn every_flag_and_modern_syntax_form_constructs_without_unsupported_evidence() {

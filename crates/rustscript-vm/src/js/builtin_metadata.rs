@@ -28,6 +28,8 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Map.prototype.values"
         | "get Map.prototype.size"
         | "get Map[Symbol.species]"
+        | "RegExp.get [Symbol.species]"
+        | "RegExpStringIterator.prototype.next"
         | "Set.prototype.clear"
         | "Set.prototype.entries"
         | "Set.prototype.keys"
@@ -369,7 +371,11 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "String.prototype.padStart"
         | "String.prototype.padEnd"
         | "String.prototype.match"
+        | "String.prototype.matchAll"
         | "String.prototype.search"
+        | "RegExp.prototype.[Symbol.match]"
+        | "RegExp.prototype.[Symbol.matchAll]"
+        | "RegExp.prototype.[Symbol.search]"
         | "String.prototype.anchor"
         | "String.prototype.fontcolor"
         | "String.prototype.fontsize"
@@ -461,6 +467,8 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "String.prototype.substr"
         | "String.prototype.slice"
         | "String.prototype.split"
+        | "RegExp.prototype.[Symbol.split]"
+        | "RegExp.prototype.[Symbol.replace]"
         | "String.prototype.replace"
         | "String.prototype.replaceAll"
         | "Math.pow"
@@ -548,7 +556,13 @@ impl JsRuntime {
             | "TypedArray.get [Symbol.species]"
             | "get Promise[Symbol.species]"
             | "get Map[Symbol.species]"
-            | "get Set[Symbol.species]" => "get [Symbol.species]",
+            | "get Set[Symbol.species]"
+            | "RegExp.get [Symbol.species]" => "get [Symbol.species]",
+            "RegExp.prototype.[Symbol.match]" => "[Symbol.match]",
+            "RegExp.prototype.[Symbol.matchAll]" => "[Symbol.matchAll]",
+            "RegExp.prototype.[Symbol.replace]" => "[Symbol.replace]",
+            "RegExp.prototype.[Symbol.search]" => "[Symbol.search]",
+            "RegExp.prototype.[Symbol.split]" => "[Symbol.split]",
             "get Map.prototype.size" | "get Set.prototype.size" => "get size",
             "get Iterator.prototype.constructor" => "get constructor",
             "set Iterator.prototype.constructor" => "set constructor",

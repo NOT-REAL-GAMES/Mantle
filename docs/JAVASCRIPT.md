@@ -178,9 +178,23 @@ simple case folding under `u` and `v` and one-unit uppercase mapping otherwise;
 character sets are closed over case orbits when the pattern is compiled. `exec`
 results always carry `groups`, and under `d` an `indices` array with its own
 `groups`. Replacement templates and callbacks receive named groups (`$<name>`
-and a trailing groups object). Symbol matching protocols, species construction,
-full constructor IsRegExp/newTarget behavior and the remaining observable
-`exec`/`test` `lastIndex` Get and Set steps are still parity gaps.
+and a trailing groups object).
+
+`RegExp.prototype` carries the `Symbol.match`, `Symbol.matchAll`,
+`Symbol.replace`, `Symbol.search` and `Symbol.split` methods, `RegExp` has the
+`Symbol.species` getter, and `String.prototype.match`, `matchAll`, `search`,
+`replace`, `replaceAll` and `split` look the hook up on an object argument and
+call it. The methods are generic: they read `flags`, `exec`, `lastIndex`,
+`constructor` and the match result's `index`, `length`, captures and `groups`
+as ordinary properties, call a guest `exec` through RegExpExec, build the
+`split` and `matchAll` matcher through SpeciesConstructor, and write
+`lastIndex` with a strict Set, so a read-only `lastIndex` throws a TypeError.
+`matchAll` returns a RegExp String Iterator. `startsWith`, `endsWith` and
+`includes` classify their argument with IsRegExp. All of these steps run in
+resumable VM frames. A RegExp with no own properties besides a numeric,
+writable `lastIndex`, matched while `RegExp.prototype` and `RegExp[Symbol.species]`
+still hold their original methods, takes the native matcher path directly,
+because no guest code could observe the difference.
 
 A pattern compiles once into a backtracking program. Parsing keeps the earlier
 admission bounds (4,096 source units, 32 capture groups, 128 terms, nesting depth
@@ -475,8 +489,8 @@ Generic String receiver, index/range, search-string and concatenation paths use
 yielding conversion, including large BigInts. URI functions and Date.parse
 normalize their input through the same ToString instruction. RegExp.exec checks
 its matcher brand before input conversion; RegExp.test converts its input before
-reading and invoking a live `exec` override. These conversion continuations do
-not implement the remaining Symbol matching protocols or expand the matcher.
+reading and invoking a live `exec` override. Object operands of `replace`,
+`replaceAll` and `split` convert in specification order in VM frames.
 
 The pinned Oxc parser's BigInt normalization is pre-admitted before separator
 removal or nondecimal-to-decimal conversion. The versioned guard charges
@@ -661,13 +675,12 @@ data property takes a direct prototype-chain walk, and every other target runs
 its hook, bound-target unwrapping and `prototype` getter through resumable VM
 frames. The Annex B `__defineGetter__`, `__defineSetter__`, `__lookupGetter__`
 and `__lookupSetter__` methods convert their key in VM frames and then use the
-ordinary property definition and prototype-chain lookup. Custom regex
-match/matchAll/search/replace/split protocols, including their species
-behavior, remain deferred. ArrayBuffer slicing and
+ordinary property definition and prototype-chain lookup. The regex
+match/matchAll/search/replace/split protocols and their species behavior are
+described with the RegExp engine above. ArrayBuffer slicing and
 typed-array map/filter/slice/subarray implement their own species construction.
-Consulted custom hooks in the guarded builtin paths produce sticky unsupported
-evidence instead of silently using an ordinary fallback. Some older synchronous
-builtins likewise explicitly reject guest coercion hooks they cannot yet suspend
+Some older synchronous
+builtins explicitly reject guest coercion hooks they cannot yet suspend
 for. Custom regex execution in `replaceAll` and native-object prototype mutation
 remain outside this subset. Exposing a well-known Symbol does not implement its
 consuming protocol.
