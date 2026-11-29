@@ -6,8 +6,12 @@ import test from 'node:test';
 import { execute, parseArguments, readSelectionPaths, selectCases } from '../tools/test262-es2025/run.mjs';
 
 test('modern suite driver bounds selection and deadlines', () => {
-  assert.equal(parseArguments([]).timeout, 6000);
+  assert.deepEqual([parseArguments([]).profile, parseArguments([]).timeout], ['conformance', 60000]);
+  assert.equal(parseArguments(['--profile', 'production']).timeout, 6000);
+  assert.equal(parseArguments(['--profile', 'production', '--timeout-ms', '9000']).timeout, 9000);
+  assert.equal(parseArguments(['--timeout-ms', '9000']).timeout, 9000);
   for (const args of [['--timeout-ms', '60001'], ['--limit', '0'], ['--offset', '-1'], ['--scope', 'all'],
+    ['--profile'], ['--profile', 'page'], ['--profile', 'production', '--profile', 'conformance'],
     ['--filter'], ['--feature'], ['--feature', ''], ['--feature', 'x', '--feature', 'y'], ['--filter', 'x', '--filter', 'y'],
     ['--paths-file'], ['--paths-file', ''], ['--paths-file', 'one.json', '--paths-file', 'two.json']]) {
     assert.throws(() => parseArguments(args));

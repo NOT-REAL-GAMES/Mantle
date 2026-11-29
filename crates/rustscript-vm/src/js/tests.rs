@@ -6,6 +6,44 @@ fn compatibility_profile_keeps_measured_global_bounds() {
     assert_eq!(limits.fuel, 10_000_000);
     assert_eq!(limits.active_time, std::time::Duration::from_secs(2));
     assert_eq!(limits.heap_bytes, 16 * 1024 * 1024);
+    assert_eq!(limits.programs, 256);
+}
+
+#[test]
+fn conformance_profile_is_the_ceiling_an_embedding_may_ask_for() {
+    let conformance = JsLimits::conformance();
+    assert_eq!(conformance.fuel, 400_000_000);
+    assert_eq!(conformance.active_time, std::time::Duration::from_secs(40));
+    assert_eq!(conformance.heap_bytes, 128 * 1024 * 1024);
+    assert_eq!(conformance.programs, 131_072);
+    // Everything else is the page profile.
+    let page = JsLimits::default();
+    assert_eq!(
+        (
+            conformance.frames,
+            conformance.registers,
+            conformance.pending_jobs
+        ),
+        (page.frames, page.registers, page.pending_jobs)
+    );
+    let runtime = JsRuntime::new(conformance.clone());
+    assert_eq!(runtime.limits().fuel, conformance.fuel);
+    assert_eq!(runtime.limits().active_time, conformance.active_time);
+    assert_eq!(runtime.limits().heap_bytes, conformance.heap_bytes);
+    assert_eq!(runtime.limits().programs, conformance.programs);
+    // A request beyond the profile is clamped to it, and a page realm's
+    // limits do not move.
+    let greedy = JsRuntime::new(JsLimits {
+        fuel: u64::MAX,
+        active_time: std::time::Duration::from_secs(3600),
+        heap_bytes: usize::MAX,
+        programs: usize::MAX,
+        ..JsLimits::default()
+    });
+    assert_eq!(greedy.limits().fuel, conformance.fuel);
+    assert_eq!(greedy.limits().active_time, conformance.active_time);
+    assert_eq!(greedy.limits().heap_bytes, conformance.heap_bytes);
+    assert_eq!(greedy.limits().programs, conformance.programs);
 }
 
 fn program(code: Vec<JsInstruction>, registers: u16) -> JsProgram {
