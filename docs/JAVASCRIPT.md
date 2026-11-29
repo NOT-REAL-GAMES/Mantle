@@ -1200,6 +1200,22 @@ Test262 runner requests it, when its sender names it; the native on-device
 package and every page keep the compatibility profile. A larger budget changes
 no accounting: charges, yields and the matcher's ten million units per execution
 are the same under both.
+
+The conformance profile also widens six structural bounds, which the same
+corpus reaches in six files. `JsLimits::conformance` carries
+`JsRegExpLimits::conformance`: 256 capture groups, 256 terms, nesting depth 256
+and 8,192 live matcher states, against 32, 128, 32 and 4,096 (the corpus needs
+200, 205, 200 and 7,878). They apply to a RegExp built while the script runs
+and to every search; a RegExp literal is still checked against the default
+bounds when its source is compiled and verified. `CompileLimits::conformance`
+allows 1,024 grammar calls of nesting, a tree depth of 256 and two million
+grammar calls, against 512, 128 and one million (the corpus needs 965, 161 and
+1,352,215), and the compiler's worker stack grows in proportion to the depth
+bounds, to 16 MiB. The Test262 runner compiles every source under the default
+bounds first and under the wider ones only when those refuse it, so a case
+that needed them is known and every other case is compiled exactly as a page
+compiles it. The runtime records the largest group count, term count and
+nesting of the patterns it built and the most matcher states one search held.
 The active-job and 4 ms conditions share one clock sample between VM instructions,
 with a final active-time check when returning to the host. On 64-bit macOS and iOS,
 a checked raw-uptime bound can skip a CPU-clock read only when elapsed uptime plus

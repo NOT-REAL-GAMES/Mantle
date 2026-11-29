@@ -847,11 +847,7 @@ impl JsRuntime {
             }
             return Ok(JsValue::Null);
         }
-        let (result, units) = regex.execute(
-            text,
-            start as usize,
-            self.limits.fuel.saturating_sub(self.job_fuel),
-        )?;
+        let (result, units) = self.search_regex(&regex, text, start as usize)?;
         self.charge_category(units, ChargeKind::Regex)?;
         if tracked {
             let end = result.as_ref().map_or(0.0, |matched| matched.end as f64);

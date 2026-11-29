@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use super::regexp::{Match, Regex};
+use super::regexp::{JsRegExpLimits, Match, Regex};
 use super::value::IS_HTML_DDA_BIT;
 use super::*;
 
@@ -185,6 +185,8 @@ pub struct JsLimits {
     /// Every `eval`, `Function` and module source adds one and none is
     /// released, so their storage also counts toward `heap_bytes`.
     pub programs: usize,
+    /// Structural bounds of a RegExp built at run time and of every search.
+    pub regexp: JsRegExpLimits,
 }
 impl JsLimits {
     /// The budget of a conformance run, for a test harness and never a page:
@@ -201,6 +203,7 @@ impl JsLimits {
             active_time: MAX_ACTIVE_TIME,
             heap_bytes: MAX_HEAP,
             programs: MAX_PROGRAMS,
+            regexp: JsRegExpLimits::conformance(),
             ..Self::default()
         }
     }
@@ -218,6 +221,7 @@ impl Default for JsLimits {
             registers: 20_000,
             pending_jobs: 128,
             programs: DEFAULT_PROGRAMS,
+            regexp: JsRegExpLimits::default(),
         }
     }
 }
@@ -243,6 +247,12 @@ pub struct JsStats {
     pub gc_active_micros: u64,
     pub gc_entries_visited: u64,
     pub gc_mark_metadata_bytes: usize,
+    /// The largest capture group count, term count and nesting of any RegExp
+    /// built at run time, and the most backtracking states one search held.
+    pub peak_regexp_groups: usize,
+    pub peak_regexp_terms: usize,
+    pub peak_regexp_nesting: usize,
+    pub peak_regexp_states: usize,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum JsRunResult {
@@ -842,6 +852,7 @@ impl JsRuntime {
             .clamp(Duration::from_micros(1), MAX_ACTIVE_TIME);
         limits.heap_bytes = limits.heap_bytes.clamp(64 * 1024, MAX_HEAP);
         limits.programs = limits.programs.clamp(1, MAX_PROGRAMS);
+        limits.regexp = limits.regexp.clamped();
         limits.frames = limits.frames.clamp(1, 128);
         limits.registers = limits.registers.clamp(1, 100_000);
         limits.pending_jobs = limits.pending_jobs.clamp(1, 1024);
@@ -7116,8 +7127,7 @@ impl JsRuntime {
             let mut regex = self.regex(&pattern).expect("created regex");
             if name.ends_with("search") {
                 regex.global = false;
-                let (matched, units) =
-                    regex.execute(&text, 0, self.limits.fuel.saturating_sub(self.job_fuel))?;
+                let (matched, units) = self.search_regex(&regex, &text, 0)?;
                 self.charge_category(units, ChargeKind::Regex)?;
                 return Ok(JsValue::Number(matched.map_or(-1.0, |m| m.start as f64)));
             }
@@ -7155,11 +7165,7 @@ impl JsRuntime {
                 return self.array(parts).map_err(Into::into);
             }
             while search <= text.len() {
-                let (matched, units) = regex.execute(
-                    &text,
-                    search,
-                    self.limits.fuel.saturating_sub(self.job_fuel),
-                )?;
+                let (matched, units) = self.search_regex(&regex, &text, search)?;
                 self.charge_category(units, ChargeKind::Regex)?;
                 let Some(matched) = matched else { break };
                 if text.is_empty() {
@@ -8730,8 +8736,34 @@ impl JsRuntime {
         self.template_objects.insert((program, site), id);
         Ok(template)
     }
+    /// Builds a pattern under this runtime's bounds and records its shape.
+    pub(super) fn build_regex(
+        &mut self,
+        source: Vec<u16>,
+        flags: &[u16],
+    ) -> Result<Regex, JsException> {
+        let regex = Regex::with_limits(source, flags, self.limits.regexp)?;
+        let [groups, terms, nesting] = regex.structure();
+        let stats = &mut self.stats;
+        stats.peak_regexp_groups = stats.peak_regexp_groups.max(groups);
+        stats.peak_regexp_terms = stats.peak_regexp_terms.max(terms);
+        stats.peak_regexp_nesting = stats.peak_regexp_nesting.max(nesting);
+        Ok(regex)
+    }
+    /// One search with the fuel this job has left; records the states held.
+    pub(super) fn search_regex(
+        &mut self,
+        regex: &Regex,
+        text: &[u16],
+        start: usize,
+    ) -> Result<(Option<Match>, u64), JsError> {
+        let available = self.limits.fuel.saturating_sub(self.job_fuel);
+        let (matched, units, states) = regex.execute_observed(text, start, available)?;
+        self.stats.peak_regexp_states = self.stats.peak_regexp_states.max(states);
+        Ok((matched, units))
+    }
     fn new_regex(&mut self, source: Vec<u16>, flags: Vec<u16>) -> ResultValue {
-        let regex = Regex::new(source, &flags)?;
+        let regex = self.build_regex(source, &flags)?;
         self.charge_category(regex.source.len() as u64, ChargeKind::Regex)?;
         let value = self.object(ObjectKind::RegExp(regex), Some(self.regex_prototype))?;
         let JsValue::Object(id) = value else {
@@ -8777,8 +8809,7 @@ impl JsRuntime {
         } else {
             0
         };
-        let (result, units) =
-            regex.execute(text, start, self.limits.fuel.saturating_sub(self.job_fuel))?;
+        let (result, units) = self.search_regex(&regex, text, start)?;
         self.charge_category(units, ChargeKind::Regex)?;
         if regex.global || regex.sticky {
             self.own_set(

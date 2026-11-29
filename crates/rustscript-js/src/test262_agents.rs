@@ -7,6 +7,7 @@
 //! the test agent's running job through its host accounting. Every agent is
 //! stopped and joined before the case reports.
 use super::*;
+use crate::test262::compile_script;
 use rustscript_vm::js::{JsBigInt, JsSharedBufferHandle};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};

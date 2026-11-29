@@ -3,11 +3,13 @@
 //! A request contains unchanged test source and separately ordered harness
 //! scripts. Only strict variants receive the prefix mandated by INTERPRETING.md;
 //! diagnostics retain that explicit line/byte offset. One fresh realm executes
-//! all harness scripts and the test, with unchanged production compiler limits
-//! and the VM limit profile the request names in `limitProfile`: the production
-//! profile of a page realm unless it asks for `conformance`, the larger budget
-//! of `JsLimits::conformance`. Every report names its profile, and a
-//! conformance report says whether the case stayed within the production one.
+//! all harness scripts and the test, under the limit profile the request names
+//! in `limitProfile`: the production profile of a page realm unless it asks for
+//! `conformance`, the larger budget of `JsLimits::conformance` and the wider
+//! compiler bounds of `CompileLimits::conformance`. Every source is compiled
+//! under the production bounds first, and under the wider ones only when those
+//! refuse it. Every report names its profile, and a conformance report says
+//! whether the case stayed within the production one.
 //! A module test loads its imports from the request's `resources` (the fixtures
 //! of its own directory) and itself; nothing is read from disk. `$262.agent`
 //! starts each agent as a separate runtime on its own thread in the test
@@ -18,10 +20,10 @@
 //! Access to remaining host capabilities
 //! terminates as unsupported even inside try/catch.
 use crate::test262::{
-    CompileFailure, Host, bounded, compile_script, runtime_failure, statistics,
-    unsupported_evidence,
+    CompileFailure, Host, bounded, compile_bounded, compile_script_with_limits, runtime_failure,
+    statistics, unsupported_evidence,
 };
-use crate::{CompileGoal, CompileLimits, CompilePhase, SourceTrust, compile_profiled};
+use crate::{CompileGoal, CompileLimits, SourceTrust, compile_profiled};
 use rustscript_vm::js::{
     JsActiveClock, JsDynamicFunction, JsError, JsException, JsHost, JsLimits, JsModuleSource,
     JsProgram, JsRunResult, JsRuntime, JsSharedCluster, JsValue,
@@ -159,16 +161,26 @@ impl LimitProfile {
             Self::Conformance => JsLimits::conformance(),
         }
     }
+    fn compile_limits(self) -> CompileLimits {
+        match self {
+            Self::Production => CompileLimits::default(),
+            Self::Conformance => CompileLimits::conformance(),
+        }
+    }
 }
 /// Whether a finished case stayed within the production profile, from the
-/// runtime's own peaks. Fuel, heap and programs are exact; active time is
-/// the measured one.
+/// runtime's own peaks. Fuel, heap, programs and the RegExp bounds are exact;
+/// active time is the measured one.
 fn within_production_limits(runtime: &JsRuntime) -> bool {
     let (stats, production) = (runtime.stats(), JsLimits::default());
     stats.max_job_charged_units <= production.fuel
         && u128::from(stats.max_job_active_micros) <= production.active_time.as_micros()
         && stats.peak_heap_bytes <= production.heap_bytes
         && runtime.program_count() <= production.programs
+        && stats.peak_regexp_groups <= production.regexp.groups
+        && stats.peak_regexp_terms <= production.regexp.terms
+        && stats.peak_regexp_nesting <= production.regexp.nesting
+        && stats.peak_regexp_states <= production.regexp.states
 }
 fn string<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
     value[name]
@@ -977,6 +989,9 @@ pub struct ModernTest262Runner {
     unhandled_rejections: Vec<Value>,
     active_time: Duration,
     uses_thread_cpu: bool,
+    /// The test or a harness file compiled only under bounds wider than the
+    /// production ones.
+    beyond_default_bounds: bool,
 }
 impl ModernTest262Runner {
     pub fn start(input: &[u8]) -> Result<Self, Value> {
@@ -986,6 +1001,7 @@ impl ModernTest262Runner {
             .map(|script| (script.url.clone(), script.source.clone()))
             .collect();
         let modules_delivered = request.resources_delivered;
+        let compiler = Host::with_limits(request.limit_profile.compile_limits());
         Ok(Self {
             request,
             phase: Phase::CompileTest,
@@ -993,6 +1009,7 @@ impl ModernTest262Runner {
             pending_program: None,
             runtime: None,
             host: ModernHost {
+                compiler,
                 modules,
                 modules_delivered,
                 ..ModernHost::default()
@@ -1003,6 +1020,7 @@ impl ModernTest262Runner {
             unhandled_rejections: Vec::new(),
             active_time: Duration::ZERO,
             uses_thread_cpu: JsActiveClock::start().uses_thread_cpu(),
+            beyond_default_bounds: false,
         })
     }
     pub fn phase(&self) -> &'static str {
@@ -1042,25 +1060,21 @@ impl ModernTest262Runner {
         source: &str,
         module: bool,
     ) -> Result<JsProgram, CompileFailure> {
-        let (result, active) = if module {
-            let (result, profile) = compile_profiled(
-                url,
-                source,
-                SourceTrust::UntrustedDocument,
-                CompileGoal::Module,
-                CompileLimits::default(),
-            );
-            let stage = profile
-                .phases
-                .last()
-                .map_or(CompilePhase::Worker, |p| p.phase);
-            (
-                result.map_err(|diagnostic| CompileFailure { diagnostic, stage }),
-                profile.worker_active_time,
-            )
+        let limits = self.request.limit_profile.compile_limits();
+        let (result, active, wider) = if module {
+            compile_bounded(limits, |limits| {
+                compile_profiled(
+                    url,
+                    source,
+                    SourceTrust::UntrustedDocument,
+                    CompileGoal::Module,
+                    limits,
+                )
+            })
         } else {
-            compile_script(url, source)
+            compile_script_with_limits(url, source, limits)
         };
+        self.beyond_default_bounds |= wider;
         if self.uses_thread_cpu {
             self.active_time += active
         }
@@ -1580,7 +1594,9 @@ impl ModernTest262Runner {
         if self.request.limit_profile == LimitProfile::Conformance {
             // A case that ended before a realm existed, such as an expected
             // parse error, used none of the VM's budget.
-            let within = self.runtime.as_ref().is_none_or(within_production_limits);
+            let within = !self.beyond_default_bounds
+                && !self.host.compiler.beyond_default_bounds
+                && self.runtime.as_ref().is_none_or(within_production_limits);
             report["withinProductionLimits"] = json!(within);
         }
         report["printOutput"] = json!(std::mem::take(&mut self.host.prints));
@@ -1841,7 +1857,7 @@ mod tests {
     #[test]
     fn helper_prerequisite_inspection_does_not_call_getters_or_accept_nonfunctions() {
         let mut runtime = JsRuntime::new(JsLimits::default());
-        let (program, _) = compile_script(
+        let (program, _) = crate::test262::compile_script(
             "fixture:prerequisite-inspection.js",
             "var calls=0;Object.defineProperty(globalThis,'Reflect',{get:function(){calls++;return {construct:function(){}};},configurable:true});",
         );
@@ -2734,6 +2750,52 @@ mod tests {
                 .err()
                 .unwrap();
             assert_eq!(report["category"], "protocol", "{report}");
+        }
+    }
+
+    #[test]
+    fn the_conformance_profile_widens_structural_bounds_and_says_which_cases_needed_them() {
+        let both = |source: &str| {
+            ["production", "conformance"].map(|profile| {
+                let mut request = input(source, "sloppy");
+                request["limitProfile"] = json!(profile);
+                case(request)
+            })
+        };
+        let functions = format!("{}{}", "(function(){".repeat(32), "})()".repeat(32));
+        let needs_wider_bounds = [
+            // 200 capture groups, each inside the one before.
+            "var p='';for(var i=0;i<200;i++)p+='(';p+='a';for(i=0;i<200;i++)p+=')';\
+             if(new RegExp(p).exec('a').length!==201)throw new Error('groups');"
+                .to_owned(),
+            // Two live matcher states for each of 3,000 repetitions.
+            "if(!/^(?:ab|c)+$/.test('ab'.repeat(3000)))throw new Error('states');".to_owned(),
+            // 32 nested function expressions: the test's own source, source
+            // given to `eval`, and a `Function` body.
+            functions.clone(),
+            format!("eval('{functions}');"),
+            format!("Function('{functions}')();"),
+        ];
+        for source in &needs_wider_bounds {
+            let [production, conformance] = both(source);
+            category(&production, "resource");
+            category(&conformance, "pass");
+            assert_eq!(conformance["withinProductionLimits"], false, "{source}");
+        }
+        // Everything a page can already do is compiled and run as a page
+        // does, and is reported as within its limits.
+        let [production, conformance] = both(
+            "var m=/(a)(b)?/.exec('xab');eval('(function(){})()');Function('return 1')();\
+             if(m.length!==3)throw new Error('ordinary');",
+        );
+        category(&production, "pass");
+        category(&conformance, "pass");
+        assert_eq!(conformance["withinProductionLimits"], true);
+        // A RegExp literal is checked against the default bounds when its
+        // source is compiled, in either profile.
+        let literal = format!("/{}/.test('a');", "(a)".repeat(33));
+        for report in both(&literal) {
+            category(&report, "resource");
         }
     }
 }

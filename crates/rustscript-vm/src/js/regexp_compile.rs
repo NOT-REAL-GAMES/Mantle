@@ -36,7 +36,7 @@ impl JsRuntime {
             // Admit a complete replacement before parsing or mutating slots.
             // The old matcher remains conservatively charged until collection.
             self.charge_bytes(source.len() * 16 + 4096)?;
-            let regex = Regex::new(source.to_vec(), &flags)?;
+            let regex = self.build_regex(source.to_vec(), &flags)?;
             self.charge_bytes(regex.heap_bytes() - (source.len() * 16 + 4096))?;
             self.get_object_mut(id)?.kind = ObjectKind::RegExp(regex);
             // RegExpInitialize commits the new matcher BEFORE this strict Set.

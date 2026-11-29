@@ -9,12 +9,59 @@ use super::regexp_sets::{self as sets, CodeSet, Folding};
 use super::{JsError, JsException};
 use std::sync::Arc;
 
-/// Live backtracking states one search may hold.
 /// Code units of pattern source one RegExp may have. Generated Unicode
 /// identifier patterns reach 9,114 units (Test262 `nativeFunctionMatcher.js`);
 /// the parse bounds on groups, terms, nesting and program size still apply.
 pub(crate) const MAX_SOURCE_UNITS: usize = 16_384;
-const MAX_STATES: usize = 4096;
+
+/// Structural bounds of one pattern and of one search, part of `JsLimits`.
+/// They apply to a RegExp built while the script runs and to every search.
+/// A literal in source text is also checked against the defaults when it is
+/// compiled and verified, whatever the runtime allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JsRegExpLimits {
+    /// Capture groups in one pattern.
+    pub groups: usize,
+    /// Terms in one pattern.
+    pub terms: usize,
+    /// Nesting of groups, lookarounds and class sets.
+    pub nesting: usize,
+    /// Live backtracking states one search may hold.
+    pub states: usize,
+}
+impl JsRegExpLimits {
+    /// The bounds of a conformance run, and the ceilings `JsRuntime::new`
+    /// clamps to. The pinned Test262 ES2025 corpus needs 200 groups nested
+    /// 200 deep (`S15.10.2.8_A3_T15`), 205 terms and 7,878 live states
+    /// (`RGI_Emoji` over every emoji sequence at once).
+    pub const fn conformance() -> Self {
+        Self {
+            groups: 256,
+            terms: 256,
+            nesting: 256,
+            states: 8192,
+        }
+    }
+    pub(super) fn clamped(self) -> Self {
+        let ceiling = Self::conformance();
+        Self {
+            groups: self.groups.min(ceiling.groups),
+            terms: self.terms.min(ceiling.terms),
+            nesting: self.nesting.min(ceiling.nesting),
+            states: self.states.clamp(1, ceiling.states),
+        }
+    }
+}
+impl Default for JsRegExpLimits {
+    fn default() -> Self {
+        Self {
+            groups: 32,
+            terms: 128,
+            nesting: 32,
+            states: 4096,
+        }
+    }
+}
 /// Undo records one search may hold for captures and loop counters.
 const MAX_TRAIL: usize = 65_536;
 const UNSET: u32 = u32::MAX;
@@ -30,6 +77,11 @@ pub(super) struct Regex {
     has_indices: bool,
     unicode: bool,
     unicode_sets: bool,
+    /// Live backtracking states one search of this pattern may hold.
+    states: usize,
+    /// Terms and deepest nesting of the pattern, as the bounds count them.
+    terms: usize,
+    nesting: usize,
     program: Arc<Program>,
 }
 #[derive(Debug)]
@@ -172,11 +224,22 @@ struct Machine<'a> {
     slots: Vec<u32>,
     trail: Vec<(u32, u32)>,
     stack: Vec<Choice>,
+    /// Entries `stack` may hold, and the most it has held.
+    states: usize,
+    peak: usize,
     /// Lookaround nesting of the running sub-match.
     depth: usize,
 }
 impl Regex {
+    /// A pattern under the default bounds, as a literal in source text is.
     pub fn new(source: Vec<u16>, flags: &[u16]) -> Result<Self, JsException> {
+        Self::with_limits(source, flags, JsRegExpLimits::default())
+    }
+    pub fn with_limits(
+        source: Vec<u16>,
+        flags: &[u16],
+        limits: JsRegExpLimits,
+    ) -> Result<Self, JsException> {
         if source.len() > MAX_SOURCE_UNITS {
             return Err(JsException::resource(
                 "regular expression source limit exceeded",
@@ -222,7 +285,8 @@ impl Regex {
             unicode: unicode || unicode_sets,
             sets: unicode_sets,
         };
-        let parsed = parse::parse(&source, flags)?;
+        let parsed = parse::parse(&source, flags, limits)?;
+        let (terms, nesting) = (parsed.terms, parsed.nesting);
         let program = Compiler::compile(parsed, flags)?;
         Ok(Self {
             source,
@@ -234,8 +298,16 @@ impl Regex {
             has_indices,
             unicode,
             unicode_sets,
+            states: limits.states,
+            terms,
+            nesting,
             program: Arc::new(program),
         })
+    }
+    /// Capture groups, terms and deepest nesting: what `JsRegExpLimits`
+    /// bounds in a pattern.
+    pub fn structure(&self) -> [usize; 3] {
+        [self.program.groups, self.terms, self.nesting]
     }
     pub fn dot_all(&self) -> bool {
         self.dot_all
@@ -294,19 +366,32 @@ impl Regex {
         }
         flags
     }
+    #[cfg(test)]
     pub fn execute(
         &self,
         text: &[u16],
         start: usize,
         max_units: u64,
     ) -> Result<(Option<Match>, u64), JsError> {
+        self.execute_observed(text, start, max_units)
+            .map(|(result, units, _)| (result, units))
+    }
+    /// One search from `start`, charged against `max_units`. Returns the
+    /// match, the units used and the most backtracking states held at once.
+    pub fn execute_observed(
+        &self,
+        text: &[u16],
+        start: usize,
+        max_units: u64,
+    ) -> Result<(Option<Match>, u64, usize), JsError> {
         let mut budget = Budget {
             units: 0,
             limit: max_units.min(10_000_000),
+            states: 0,
         };
         let result = self.search(text, start, &mut budget);
         match result {
-            Ok(result) => Ok((result, budget.units)),
+            Ok(result) => Ok((result, budget.units, budget.states)),
             Err(JsError::Resource(message)) => Err(JsError::Resource(format!(
                 "{message} (pattern {:?}/{}, input units {}, start {}, consumed {}, available {})",
                 String::from_utf16_lossy(&self.source[..self.source.len().min(96)]),
@@ -338,6 +423,8 @@ impl Regex {
             slots: vec![UNSET; (program.groups + 1) * 2 + program.registers],
             trail: Vec::new(),
             stack: Vec::new(),
+            states: self.states,
+            peak: 0,
             depth: 0,
         };
         let inside_pair = |position: usize| {
@@ -421,7 +508,9 @@ impl<'a> Machine<'a> {
         self.trail.clear();
         self.stack.clear();
         self.depth = 0;
-        let Some(end) = self.run(0, position, budget)? else {
+        let ran = self.run(0, position, budget);
+        budget.states = budget.states.max(self.peak);
+        let Some(end) = ran? else {
             return Ok(None);
         };
         let groups = self.program.groups;
@@ -512,10 +601,11 @@ impl<'a> Machine<'a> {
         }
     }
     fn push(&mut self, choice: Choice) -> Result<(), JsError> {
-        if self.stack.len() >= MAX_STATES {
+        if self.stack.len() >= self.states {
             return Err(limit("regular expression state limit exceeded"));
         }
         self.stack.push(choice);
+        self.peak = self.peak.max(self.stack.len());
         Ok(())
     }
     /// Match one string of a class string set at `position`, trying length
@@ -1150,6 +1240,8 @@ impl Compiler {
 struct Budget {
     units: u64,
     limit: u64,
+    /// The most backtracking states any attempt of this search held.
+    states: usize,
 }
 /// The UTF-16 units every match must start with, and whether they compare
 /// through the legacy canonical mapping.

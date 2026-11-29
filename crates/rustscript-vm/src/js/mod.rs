@@ -25,6 +25,7 @@ mod value;
 pub use bigint::JsBigInt;
 pub use bytecode::*;
 pub use clock::JsActiveClock;
+pub use regexp::JsRegExpLimits;
 pub use runtime::*;
 #[cfg(target_has_atomic = "64")]
 pub use shared_cluster::{JsSharedBufferHandle, JsSharedCluster};

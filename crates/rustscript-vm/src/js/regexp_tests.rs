@@ -392,3 +392,94 @@ fn long_runs_need_one_state_and_general_loops_stay_bounded() {
     );
     assert_eq!(rejected(&"a".repeat(16_385), ""), "resource");
 }
+
+#[test]
+fn wider_bounds_admit_what_the_defaults_refuse_and_report_the_shape() {
+    let (page, wide) = (JsRegExpLimits::default(), JsRegExpLimits::conformance());
+    assert_eq!(
+        (page.groups, page.terms, page.nesting, page.states),
+        (32, 128, 32, 4096)
+    );
+    assert_eq!(
+        (wide.groups, wide.terms, wide.nesting, wide.states),
+        (256, 256, 256, 8192)
+    );
+    let build = |pattern: &str, flags: &str, limits| {
+        Regex::with_limits(units(pattern), &units(flags), limits)
+            .map(|regex| regex.structure())
+            .map_err(|error| {
+                assert!(error.resource, "{}", error.message);
+                error.message
+            })
+    };
+    let nested = |open: &str, close: &str, depth: usize| {
+        format!("{}a{}", open.repeat(depth), close.repeat(depth))
+    };
+    // The Test262 shape: 200 capture groups, each inside the one before.
+    let groups = nested("(", ")", 200);
+    assert_eq!(
+        build(&groups, "", page).unwrap_err(),
+        "regular expression capture limit exceeded"
+    );
+    assert_eq!(build(&groups, "", wide), Ok([200, 201, 200]));
+    // Each bound is exact under the wider profile too.
+    assert_eq!(build(&"()".repeat(256), "", wide), Ok([256, 256, 1]));
+    assert_eq!(
+        build(&"()".repeat(257), "", wide).unwrap_err(),
+        "regular expression capture limit exceeded"
+    );
+    assert_eq!(build(&"a?".repeat(256), "", wide), Ok([0, 256, 0]));
+    assert_eq!(
+        build(&"a?".repeat(257), "", wide).unwrap_err(),
+        "regular expression term limit exceeded"
+    );
+    assert_eq!(build(&nested("[", "]", 256), "v", wide), Ok([0, 1, 256]));
+    assert_eq!(
+        build(&nested("[", "]", 257), "v", wide).unwrap_err(),
+        "regular expression parse nesting exceeded"
+    );
+    assert_eq!(
+        build(&nested("[", "]", 33), "v", page).unwrap_err(),
+        "regular expression parse nesting exceeded"
+    );
+    // Groups, lookarounds and class sets at the deepest nesting the wider
+    // profile admits parse and compile on an ordinary thread's stack.
+    assert_eq!(build(&nested("(?:", ")", 255), "", wide), Ok([0, 256, 255]));
+    assert_eq!(
+        build(&nested("(?<=", ")", 255), "", wide),
+        Ok([0, 256, 255])
+    );
+    assert_eq!(build(&nested("(", ")", 255), "", wide), Ok([255, 256, 255]));
+    // `Regex::new`, which validates a literal in source text, keeps the
+    // defaults.
+    assert_eq!(rejected(&groups, ""), "resource");
+}
+
+#[test]
+fn a_search_holds_the_states_its_pattern_was_built_with_and_reports_the_peak() {
+    // `^(?:ab|c)+$` keeps two live states for each repetition, and one more.
+    let search = |limits, pairs: usize| {
+        Regex::with_limits(units("^(?:ab|c)+$"), &[], limits)
+            .unwrap()
+            .execute_observed(&units(&"ab".repeat(pairs)), 0, 10_000_000)
+            .map(|(matched, _, states)| (matched.is_some(), states))
+            .map_err(|error| error.to_string())
+    };
+    let (page, wide) = (JsRegExpLimits::default(), JsRegExpLimits::conformance());
+    assert_eq!(search(page, 2047), Ok((true, 4095)));
+    assert!(search(page, 2048).unwrap_err().contains("state limit"));
+    assert_eq!(search(wide, 2048), Ok((true, 4097)));
+    assert_eq!(search(wide, 4095), Ok((true, 8191)));
+    assert!(search(wide, 4096).unwrap_err().contains("state limit"));
+    // The deepest pattern the wider profile admits also runs.
+    let deep = format!("{}a{}", "(".repeat(255), ")".repeat(255));
+    let regex = Regex::with_limits(units(&deep), &[], wide).unwrap();
+    let (matched, _, _) = regex.execute_observed(&units("xa"), 0, 1_000_000).unwrap();
+    assert_eq!(matched.map(|m| (m.start, m.captures.len())), Some((1, 256)));
+    // So do lookarounds at that depth, each of which runs a nested match.
+    for open in ["(?=", "(?!", "(?<=", "(?<!"] {
+        let deep = format!("{}a{}", open.repeat(255), ")".repeat(255));
+        let regex = Regex::with_limits(units(&deep), &[], wide).unwrap();
+        regex.execute_observed(&units("aaa"), 0, 1_000_000).unwrap();
+    }
+}

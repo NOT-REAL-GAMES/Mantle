@@ -6,12 +6,10 @@
 //! alternatives), lookbehind and modifier groups. Modifier and flag state is
 //! resolved here, so every leaf of the tree carries its own matching mode.
 use super::JsException;
+use super::regexp::JsRegExpLimits;
 use super::regexp_sets::{self as sets, CodeSet, Folding, MAX_CODE_POINT, Property};
 
 pub(super) const UNBOUNDED: u32 = u32::MAX;
-const MAX_GROUPS: usize = 32;
-const MAX_TERMS: usize = 128;
-const MAX_DEPTH: usize = 32;
 
 #[derive(Clone, Debug)]
 pub(super) enum Node {
@@ -88,6 +86,9 @@ pub(super) struct Parsed {
     pub sets: Vec<CodeSet>,
     pub strings: Vec<Vec<Vec<u32>>>,
     pub groups: usize,
+    /// Terms in the pattern and its deepest nesting, as the bounds count them.
+    pub terms: usize,
+    pub nesting: usize,
     /// The name of each capture group, indexed by group number.
     pub names: Vec<Option<Vec<u16>>>,
 }
@@ -99,11 +100,13 @@ struct Parser {
     input: Vec<u32>,
     position: usize,
     flags: Flags,
+    limits: JsRegExpLimits,
     /// Whether `\k` is a named backreference rather than an identity escape.
     named: bool,
     total_groups: usize,
     groups: usize,
     terms: usize,
+    nesting: usize,
     sets: Vec<CodeSet>,
     strings: Vec<Vec<Vec<u32>>>,
     names: Vec<Option<Vec<u16>>>,
@@ -200,7 +203,11 @@ fn scan_groups(input: &[u32], class_sets: bool) -> (usize, bool) {
     (count, named)
 }
 
-pub(super) fn parse(source: &[u16], flags: Flags) -> Result<Parsed, JsException> {
+pub(super) fn parse(
+    source: &[u16],
+    flags: Flags,
+    limits: JsRegExpLimits,
+) -> Result<Parsed, JsException> {
     let input: Vec<u32> = if flags.unicode {
         let mut input = Vec::with_capacity(source.len());
         let mut index = 0;
@@ -222,7 +229,7 @@ pub(super) fn parse(source: &[u16], flags: Flags) -> Result<Parsed, JsException>
         source.iter().map(|unit| u32::from(*unit)).collect()
     };
     let (total_groups, has_names) = scan_groups(&input, flags.sets);
-    if total_groups > MAX_GROUPS {
+    if total_groups > limits.groups {
         return Err(JsException::resource(
             "regular expression capture limit exceeded",
         ));
@@ -231,10 +238,12 @@ pub(super) fn parse(source: &[u16], flags: Flags) -> Result<Parsed, JsException>
         input,
         position: 0,
         flags,
+        limits,
         named: flags.unicode || has_names,
         total_groups,
         groups: 0,
         terms: 0,
+        nesting: 0,
         sets: Vec::new(),
         strings: Vec::new(),
         names: vec![None; total_groups + 1],
@@ -257,6 +266,8 @@ pub(super) fn parse(source: &[u16], flags: Flags) -> Result<Parsed, JsException>
         sets: parser.sets,
         strings: parser.strings,
         groups: parser.groups,
+        terms: parser.terms,
+        nesting: parser.nesting,
         names: parser.names,
     })
 }
@@ -345,11 +356,12 @@ impl Parser {
     }
 
     fn disjunction(&mut self, depth: usize) -> Result<Node, JsException> {
-        if depth > MAX_DEPTH {
+        if depth > self.limits.nesting {
             return Err(JsException::resource(
                 "regular expression parse nesting exceeded",
             ));
         }
+        self.nesting = self.nesting.max(depth);
         let id = self.disjunctions;
         self.disjunctions += 1;
         let mut alternatives = Vec::new();
@@ -403,7 +415,7 @@ impl Parser {
         let mut terms = Vec::new();
         while self.peek().is_some_and(|c| c != ch(')') && c != ch('|')) {
             self.terms += 1;
-            if self.terms > MAX_TERMS {
+            if self.terms > self.limits.terms {
                 return Err(JsException::resource(
                     "regular expression term limit exceeded",
                 ));
@@ -586,7 +598,7 @@ impl Parser {
         }
         let index = if capture {
             self.groups += 1;
-            if self.groups > MAX_GROUPS {
+            if self.groups > self.limits.groups {
                 return Err(JsException::resource(
                     "regular expression capture limit exceeded",
                 ));
@@ -1040,11 +1052,12 @@ impl Parser {
 
     /// `ClassSetExpression` through the closing bracket.
     fn class_set(&mut self, depth: usize) -> Result<ClassValue, JsException> {
-        if depth > MAX_DEPTH {
+        if depth > self.limits.nesting {
             return Err(JsException::resource(
                 "regular expression parse nesting exceeded",
             ));
         }
+        self.nesting = self.nesting.max(depth);
         if self.eat(ch(']')) {
             return Ok(ClassValue::default());
         }

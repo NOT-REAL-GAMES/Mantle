@@ -135,44 +135,84 @@ pub(super) fn compile_script(
     url: &str,
     source: &str,
 ) -> (Result<JsProgram, CompileFailure>, Duration) {
-    compile_context(url, source, None)
+    let (result, active, _) = compile_context(url, source, None, CompileLimits::default());
+    (result, active)
+}
+/// `compile_script` for a limit profile. The last value says whether the
+/// source compiled only under bounds wider than the defaults.
+pub(super) fn compile_script_with_limits(
+    url: &str,
+    source: &str,
+    limits: CompileLimits,
+) -> (Result<JsProgram, CompileFailure>, Duration, bool) {
+    compile_context(url, source, None, limits)
 }
 fn compile_context(
     url: &str,
     source: &str,
     eval_context: Option<&JsEvalContext>,
-) -> (Result<JsProgram, CompileFailure>, Duration) {
-    // Profiling supplies the stage boundary without a second parser or relaxed
-    // limits. It does not enable any language feature or change quota policy.
-    let (result, profile) = if let Some(context) = eval_context {
-        compile_eval_context_profiled(
-            url,
-            source,
-            SourceTrust::UntrustedDocument,
-            context,
-            CompileLimits::default(),
-        )
-    } else {
-        compile_profiled(
-            url,
-            source,
-            SourceTrust::UntrustedDocument,
-            CompileGoal::Script,
-            CompileLimits::default(),
+    limits: CompileLimits,
+) -> (Result<JsProgram, CompileFailure>, Duration, bool) {
+    // Profiling supplies the stage boundary without a second parser. It does
+    // not enable any language feature or change quota policy.
+    compile_bounded(limits, |limits| {
+        if let Some(context) = eval_context {
+            compile_eval_context_profiled(
+                url,
+                source,
+                SourceTrust::UntrustedDocument,
+                context,
+                limits,
+            )
+        } else {
+            compile_profiled(
+                url,
+                source,
+                SourceTrust::UntrustedDocument,
+                CompileGoal::Script,
+                limits,
+            )
+        }
+    })
+}
+/// One compilation for a limit profile. The default bounds are tried first
+/// and `limits` only when they refuse the source, so a case that needed the
+/// wider bounds is known as one and every other case is compiled exactly as
+/// a page compiles it. Returns the outcome, the worker time of every attempt
+/// and whether the wider bounds changed the outcome.
+pub(super) fn compile_bounded<T>(
+    limits: CompileLimits,
+    compile: impl Fn(CompileLimits) -> (Result<T, Diagnostic>, crate::CompileProfile),
+) -> (Result<T, CompileFailure>, Duration, bool) {
+    let attempt = |limits| {
+        let (result, profile) = compile(limits);
+        let stage = profile
+            .phases
+            .last()
+            .map_or(CompilePhase::Worker, |phase| phase.phase);
+        (
+            result.map_err(|diagnostic| CompileFailure { diagnostic, stage }),
+            profile.worker_active_time,
         )
     };
-    let stage = profile
-        .phases
-        .last()
-        .map_or(CompilePhase::Worker, |phase| phase.phase);
-    (
-        result.map_err(|diagnostic| CompileFailure { diagnostic, stage }),
-        profile.worker_active_time,
-    )
+    let refused = |result: &Result<T, CompileFailure>| matches!(result, Err(failure) if failure.diagnostic.kind == DiagnosticKind::Resource);
+    let defaults = CompileLimits::default();
+    let (result, active) = attempt(defaults);
+    if limits == defaults || !refused(&result) {
+        return (result, active, false);
+    }
+    let (wider, more) = attempt(limits);
+    let changed = !refused(&wider);
+    (wider, active.saturating_add(more), changed)
 }
 
 #[derive(Default)]
 pub(super) struct Host {
+    /// Bounds for every source this host compiles: `eval`, `Function` and
+    /// imported modules.
+    pub(super) limits: CompileLimits,
+    /// A source compiled only under bounds wider than the defaults.
+    pub(super) beyond_default_bounds: bool,
     compiler_time: Duration,
     pub(super) dynamic_failure: Option<CompileFailure>,
 }
@@ -251,6 +291,12 @@ impl JsHost for Host {
     }
 }
 impl Host {
+    pub(super) fn with_limits(limits: CompileLimits) -> Self {
+        Self {
+            limits,
+            ..Self::default()
+        }
+    }
     fn compile_source(
         &mut self,
         source: &[u16],
@@ -272,10 +318,11 @@ impl Host {
                 DiagnosticKind::Resource,
                 "dynamic source byte limit exceeded",
             ))
-        } else if let Some((result, active)) =
-            crate::with_dynamic_source(source, |source| compile_context(url, source, eval_context))
-        {
+        } else if let Some((result, active, wider)) = crate::with_dynamic_source(source, |source| {
+            compile_context(url, source, eval_context, self.limits)
+        }) {
             self.compiler_time += active;
+            self.beyond_default_bounds |= wider;
             result
         } else {
             Err(failure(
@@ -292,19 +339,18 @@ impl Host {
         source: &str,
         url: &str,
     ) -> Result<JsProgram, JsException> {
-        let (result, profile) = compile_profiled(
-            url,
-            source,
-            SourceTrust::UntrustedDocument,
-            CompileGoal::Module,
-            CompileLimits::default(),
-        );
-        let stage = profile
-            .phases
-            .last()
-            .map_or(CompilePhase::Worker, |phase| phase.phase);
-        self.compiler_time += profile.worker_active_time;
-        self.dynamic_result(result.map_err(|diagnostic| CompileFailure { diagnostic, stage }))
+        let (result, active, wider) = compile_bounded(self.limits, |limits| {
+            compile_profiled(
+                url,
+                source,
+                SourceTrust::UntrustedDocument,
+                CompileGoal::Module,
+                limits,
+            )
+        });
+        self.compiler_time += active;
+        self.beyond_default_bounds |= wider;
+        self.dynamic_result(result)
     }
     fn dynamic_result<T>(&mut self, result: Result<T, CompileFailure>) -> Result<T, JsException> {
         result.map_err(|error| {
@@ -696,21 +742,18 @@ impl Host {
             DynamicFunctionKind::Async => crate::compile_async_function_profiled,
             DynamicFunctionKind::AsyncGenerator => crate::compile_async_generator_function_profiled,
         };
-        let (result, profile) = compiler(
-            url,
-            parameters,
-            body,
-            SourceTrust::UntrustedDocument,
-            CompileLimits::default(),
-        );
-        self.compiler_time = self
-            .compiler_time
-            .saturating_add(profile.worker_active_time);
-        let stage = profile
-            .phases
-            .last()
-            .map_or(CompilePhase::Worker, |phase| phase.phase);
-        self.dynamic_result(result.map_err(|diagnostic| CompileFailure { diagnostic, stage }))
+        let (result, active, wider) = compile_bounded(self.limits, |limits| {
+            compiler(
+                url,
+                parameters,
+                body,
+                SourceTrust::UntrustedDocument,
+                limits,
+            )
+        });
+        self.compiler_time = self.compiler_time.saturating_add(active);
+        self.beyond_default_bounds |= wider;
+        self.dynamic_result(result)
     }
 }
 

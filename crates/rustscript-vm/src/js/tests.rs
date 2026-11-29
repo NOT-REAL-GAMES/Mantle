@@ -7,6 +7,7 @@ fn compatibility_profile_keeps_measured_global_bounds() {
     assert_eq!(limits.active_time, std::time::Duration::from_secs(2));
     assert_eq!(limits.heap_bytes, 16 * 1024 * 1024);
     assert_eq!(limits.programs, 256);
+    assert_eq!(limits.regexp, JsRegExpLimits::default());
 }
 
 #[test]
@@ -16,6 +17,8 @@ fn conformance_profile_is_the_ceiling_an_embedding_may_ask_for() {
     assert_eq!(conformance.active_time, std::time::Duration::from_secs(40));
     assert_eq!(conformance.heap_bytes, 128 * 1024 * 1024);
     assert_eq!(conformance.programs, 131_072);
+    assert_eq!(conformance.regexp, JsRegExpLimits::conformance());
+    assert_ne!(conformance.regexp, JsRegExpLimits::default());
     // Everything else is the page profile.
     let page = JsLimits::default();
     assert_eq!(
@@ -31,6 +34,7 @@ fn conformance_profile_is_the_ceiling_an_embedding_may_ask_for() {
     assert_eq!(runtime.limits().active_time, conformance.active_time);
     assert_eq!(runtime.limits().heap_bytes, conformance.heap_bytes);
     assert_eq!(runtime.limits().programs, conformance.programs);
+    assert_eq!(runtime.limits().regexp, conformance.regexp);
     // A request beyond the profile is clamped to it, and a page realm's
     // limits do not move.
     let greedy = JsRuntime::new(JsLimits {
@@ -38,12 +42,19 @@ fn conformance_profile_is_the_ceiling_an_embedding_may_ask_for() {
         active_time: std::time::Duration::from_secs(3600),
         heap_bytes: usize::MAX,
         programs: usize::MAX,
+        regexp: JsRegExpLimits {
+            groups: usize::MAX,
+            terms: usize::MAX,
+            nesting: usize::MAX,
+            states: usize::MAX,
+        },
         ..JsLimits::default()
     });
     assert_eq!(greedy.limits().fuel, conformance.fuel);
     assert_eq!(greedy.limits().active_time, conformance.active_time);
     assert_eq!(greedy.limits().heap_bytes, conformance.heap_bytes);
     assert_eq!(greedy.limits().programs, conformance.programs);
+    assert_eq!(greedy.limits().regexp, conformance.regexp);
 }
 
 fn program(code: Vec<JsInstruction>, registers: u16) -> JsProgram {

@@ -57,7 +57,7 @@ pub enum SourceTrust {
     UntrustedDocument,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CompileLimits {
     pub source_bytes: usize,
     pub functions: usize,
@@ -69,6 +69,32 @@ pub struct CompileLimits {
     pub parser_calls: usize,
     pub arena_bytes: usize,
     pub ast_nodes: usize,
+}
+impl CompileLimits {
+    /// The bounds of a conformance run, for a test harness and never a page.
+    /// Two files of the pinned Test262 ES2025 corpus need more than the
+    /// defaults: 32 function expressions nested as call operands reach parser
+    /// depth 965 and tree depth 161 (`S13.2.1_A1_T1`), and BigInt literals of
+    /// several hundred digits cost 1,352,215 units of parser work
+    /// (`exponentiation/bigint-arithmetic`).
+    pub fn conformance() -> Self {
+        Self {
+            lowering_depth: 256,
+            parser_depth: 1024,
+            parser_calls: 2_000_000,
+            ..Self::default()
+        }
+    }
+    /// Stack of the compiler thread: 8 MiB under the default depth bounds
+    /// and proportionally more under deeper ones, so a wider profile keeps
+    /// the margin the defaults have.
+    pub(crate) fn worker_stack_bytes(&self) -> usize {
+        let defaults = Self::default();
+        let scale = (self.parser_depth.div_ceil(defaults.parser_depth))
+            .max(self.lowering_depth.div_ceil(defaults.lowering_depth))
+            .clamp(1, 8);
+        scale * 8 * 1024 * 1024
+    }
 }
 impl Default for CompileLimits {
     fn default() -> Self {
@@ -461,7 +487,7 @@ fn compile_goal_context(
     std::thread::scope(|scope| {
         let worker = match std::thread::Builder::new()
             .name("mantle-js-compiler".into())
-            .stack_size(8 * 1024 * 1024)
+            .stack_size(limits.worker_stack_bytes())
             .spawn_scoped(scope, || {
                 let _surrogates = dynamic_source::on_worker(surrogates);
                 let clock = JsActiveClock::start();

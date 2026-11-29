@@ -160,10 +160,18 @@ programs. A request without the member runs under the production profile, which
 is what the native package sends. The choice belongs to the whole run; it never
 depends on a test, its path or an earlier outcome. Every result records
 `limitProfile`, and a conformance result records `withinProductionLimits`: whether
-its largest job, its peak heap and its program count stayed inside the production
-profile. The summary counts those passes as `passesWithinProductionLimits`, so one
+its largest job, its peak heap, its program count and the structural bounds below
+stayed inside the production profile. The summary counts those passes as `passesWithinProductionLimits`, so one
 conformance run reports both numbers. A driver that does not echo the requested
 profile is a protocol error, not a result.
+
+The conformance profile also widens six structural bounds that six files of the
+corpus reach: for a RegExp built at run time, 256 capture groups, 256 terms and
+nesting depth 256 (32, 128 and 32 in production) and 8,192 live matcher states
+(4,096); for the compiler, 1,024 grammar calls of nesting, tree depth 256 and two
+million grammar calls (512, 128 and one million). Every source is compiled under
+the production bounds first and under the wider ones only when those refuse it,
+and a case that needed any wider bound has `withinProductionLimits` false.
 
 `--paths-file FILE` selects exact sources from a UTF-8 JSON array such as
 `["test/built-ins/RegExp/prototype/source/name.js"]`. The regular, nonsymlink file
