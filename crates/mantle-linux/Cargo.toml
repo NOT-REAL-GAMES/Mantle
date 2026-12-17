@@ -1,0 +1,31 @@
+[package]
+name = "mantle-linux"
+version = "0.1.0"
+description = "Linux host for the Mantle browser: Vulkan window shell and headless runner"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mantle"
+path = "src/main.rs"
+
+[dependencies]
+mantle-native = { path = "../mantle-native" }
+mantle-renderer = { path = "../mantle-renderer" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"
+# Pure-Rust HTTPS (rustls); redirects are followed manually so every hop is policy-checked.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# System font discovery and glyph rasterization for the StyledTextMeasurer and painter.
+fontdb = { version = "0.23", default-features = false, features = ["std", "fs"] }
+fontdue = { version = "0.9", default-features = false, features = ["std"] }
+# Cheap cmap probes so fallback faces are only fully loaded when they cover a character.
+ttf-parser = { version = "=0.25.1", default-features = false, features = ["std", "opentype-layout", "apple-layout", "variable-fonts", "glyph-names"] }
+png = "0.18"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = { version = "0.30", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+raw-window-handle = "=0.6.2"

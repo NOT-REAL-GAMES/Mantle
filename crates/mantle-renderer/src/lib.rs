@@ -1,5 +1,7 @@
-//! Bounded, ordered Metal page painter. The C ABI is a trusted native boundary;
-//! see apple/Shared/MantleRenderer.h for ownership and thread requirements.
+//! Bounded, ordered wgpu page painter (Metal on Apple, Vulkan on Linux). The C
+//! ABI is a trusted native boundary; see apple/Shared/MantleRenderer.h for
+//! ownership and thread requirements. Linux windows use the Rust-only
+//! mantle_renderer_create_window entry point.
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::{CString, c_char, c_void};
@@ -27,6 +29,41 @@ const MAX_OUTLINES: usize = 4096;
 const OUTLINE_BANDS: usize = 32;
 // Bounds the base fragment/edge scan. Edge pixels add at most 16 winding scans.
 const MAX_OUTLINE_PIXEL_EDGES: f64 = 64. * 1024. * 1024.;
+#[cfg(target_os = "linux")]
+const BACKEND: &str = "Vulkan";
+#[cfg(not(target_os = "linux"))]
+const BACKEND: &str = "Metal";
+#[cfg(target_os = "linux")]
+const BACKENDS: wgpu::Backends = wgpu::Backends::VULKAN;
+#[cfg(not(target_os = "linux"))]
+const BACKENDS: wgpu::Backends = wgpu::Backends::METAL;
+
+/// Where presented frames go. Headless renders into an offscreen texture.
+#[derive(Clone, Copy)]
+enum SurfaceSource {
+    Headless,
+    /// A caller-retained CAMetalLayer (Apple hosts).
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    Layer(*mut c_void),
+    /// Caller-retained Wayland/X11 display and window handles (Linux hosts).
+    #[cfg(target_os = "linux")]
+    Window(
+        raw_window_handle::RawDisplayHandle,
+        raw_window_handle::RawWindowHandle,
+    ),
+}
+impl SurfaceSource {
+    fn from_layer(layer: *mut c_void) -> Self {
+        if layer.is_null() {
+            Self::Headless
+        } else {
+            Self::Layer(layer)
+        }
+    }
+    fn is_headless(self) -> bool {
+        matches!(self, Self::Headless)
+    }
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -106,7 +143,7 @@ struct Outline {
 struct Renderer {
     instance: wgpu::Instance,
     surface: Option<wgpu::Surface<'static>>,
-    layer: *mut c_void,
+    source: SurfaceSource,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -157,7 +194,7 @@ fn renderer_limits(available: &wgpu::Limits) -> Result<wgpu::Limits, String> {
     let mut failure = None;
     required.check_limits_with_fail_fn(available, true, |name, requested, supported| {
         failure = Some(format!(
-            "Metal renderer requires {name}={requested}; adapter supports {supported}"
+            "{BACKEND} renderer requires {name}={requested}; adapter supports {supported}"
         ));
     });
     if let Some(failure) = failure {
@@ -168,45 +205,56 @@ fn renderer_limits(available: &wgpu::Limits) -> Result<wgpu::Limits, String> {
 
 fn create_surface(
     instance: &wgpu::Instance,
-    layer: *mut c_void,
+    source: SurfaceSource,
 ) -> Result<Option<wgpu::Surface<'static>>, String> {
-    if layer.is_null() {
-        return Ok(None);
-    }
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    // SAFETY: the trusted caller guarantees a live CAMetalLayer through destruction.
-    unsafe {
-        instance
-            .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))
-            .map(Some)
-            .map_err(|e| e.to_string())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
-    {
-        let _ = instance;
-        Err("CAMetalLayer rendering requires macOS or iOS".into())
+    match source {
+        SurfaceSource::Headless => Ok(None),
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        // SAFETY: the trusted caller guarantees a live CAMetalLayer through destruction.
+        SurfaceSource::Layer(layer) => unsafe {
+            instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::CoreAnimationLayer(layer))
+                .map(Some)
+                .map_err(|e| e.to_string())
+        },
+        #[cfg(not(any(target_os = "macos", target_os = "ios")))]
+        SurfaceSource::Layer(_) => {
+            let _ = instance;
+            Err("CAMetalLayer rendering requires macOS or iOS".into())
+        }
+        #[cfg(target_os = "linux")]
+        // SAFETY: the trusted caller keeps the display and window alive until destruction.
+        SurfaceSource::Window(display, window) => unsafe {
+            instance
+                .create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                    raw_display_handle: Some(display),
+                    raw_window_handle: window,
+                })
+                .map(Some)
+                .map_err(|e| e.to_string())
+        },
     }
 }
 impl Renderer {
-    fn new(layer: *mut c_void) -> Result<Self, String> {
+    fn new(source: SurfaceSource) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::METAL,
+            backends: BACKENDS,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
-        let surface = create_surface(&instance, layer)?;
+        let surface = create_surface(&instance, source)?;
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::LowPower,
             compatible_surface: surface.as_ref(),
             force_fallback_adapter: false,
         }))
-        .map_err(|e| format!("Metal adapter: {e}"))?;
+        .map_err(|e| format!("{BACKEND} adapter: {e}"))?;
         let (device, queue) = block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Mantle page renderer"),
             memory_hints: wgpu::MemoryHints::MemoryUsage,
             required_limits: renderer_limits(&adapter.limits())?,
             ..Default::default()
         }))
-        .map_err(|e| format!("Metal device: {e}"))?;
+        .map_err(|e| format!("{BACKEND} device: {e}"))?;
         let faults = Arc::new(Mutex::new(None));
         let fault_sink = faults.clone();
         device.on_uncaptured_error(Arc::new(move |e| {
@@ -230,7 +278,7 @@ impl Renderer {
                         wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
                     )
                 })
-                .ok_or("Metal surface does not support an sRGB format")?
+                .ok_or_else(|| format!("{BACKEND} surface does not support an sRGB format"))?
         } else {
             wgpu::TextureFormat::Rgba8UnormSrgb
         };
@@ -346,7 +394,7 @@ impl Renderer {
         let renderer = Self {
             instance,
             surface,
-            layer,
+            source,
             adapter,
             device,
             queue,
@@ -678,8 +726,8 @@ impl Renderer {
             self.reconstructs = 1;
             // Release the old surface before creating a replacement for its layer.
             self.surface = None;
-            let mut replacement =
-                Self::new(self.layer).map_err(|e| format!("{loss}; reconstruction failed: {e}"))?;
+            let mut replacement = Self::new(self.source)
+                .map_err(|e| format!("{loss}; reconstruction failed: {e}"))?;
             replacement.reconstructs = 1;
             replacement.submissions = self.submissions;
             replacement.draw_calls = self.draw_calls;
@@ -1075,7 +1123,7 @@ impl Renderer {
         self.scale = scale;
         self.pixels = pixels;
         self.prepare();
-        if self.surface.is_none() && self.layer.is_null() {
+        if self.surface.is_none() && self.source.is_headless() {
             if self.configured != pixels || self.headless.is_none() {
                 self.headless = Some(self.target());
                 self.configured = pixels;
@@ -1123,7 +1171,7 @@ impl Renderer {
                 wgpu::CurrentSurfaceTexture::Outdated if attempt == 0 => self.configure(),
                 wgpu::CurrentSurfaceTexture::Lost if attempt == 0 => {
                     self.surface = None;
-                    self.surface = create_surface(&self.instance, self.layer)?;
+                    self.surface = create_surface(&self.instance, self.source)?;
                     self.configure();
                 }
                 failure => return Err(format!("GPU surface acquisition: {failure:?}")),
@@ -1212,7 +1260,7 @@ impl Renderer {
         } else {
             0
         };
-        serde_json::json!({"backend":"Metal","adapter":self.adapter.get_info().name,"adapter_inter_stage_variables":self.adapter.limits().max_inter_stage_shader_variables,"requested_inter_stage_variables":self.device.limits().max_inter_stage_shader_variables,"submissions":self.submissions,"unchanged_skips":self.unchanged_skips,"draw_calls":self.draw_calls,"texture_bytes":textures as u64+1+target,"buffer_bytes":self.storage_size+16+self.dummy_outline.gpu_bytes as u64+outlines as u64,"source_bytes":textures+1+outline_sources,"outline_buffer_bytes":outlines,"outline_source_bytes":outline_sources,"outline_index_bytes":outlines-outline_sources,"outline_count":self.outlines.len(),"outline_upload_bytes_since_frame":self.outline_upload_bytes,"command_bytes":self.commands.len()*std::mem::size_of::<MantleGpuCommand>(),"texture_count":self.resources.len(),"reconstruction_count":self.reconstructs,"width":self.pixels.0,"height":self.pixels.1,"capture_peak_transient_bytes":self.capture_peak_bytes,"swapchain_bytes_included":false,"requested_surface_frame_latency":SURFACE_FRAME_LATENCY}).to_string()
+        serde_json::json!({"backend":BACKEND,"adapter":self.adapter.get_info().name,"adapter_inter_stage_variables":self.adapter.limits().max_inter_stage_shader_variables,"requested_inter_stage_variables":self.device.limits().max_inter_stage_shader_variables,"submissions":self.submissions,"unchanged_skips":self.unchanged_skips,"draw_calls":self.draw_calls,"texture_bytes":textures as u64+1+target,"buffer_bytes":self.storage_size+16+self.dummy_outline.gpu_bytes as u64+outlines as u64,"source_bytes":textures+1+outline_sources,"outline_buffer_bytes":outlines,"outline_source_bytes":outline_sources,"outline_index_bytes":outlines-outline_sources,"outline_count":self.outlines.len(),"outline_upload_bytes_since_frame":self.outline_upload_bytes,"command_bytes":self.commands.len()*std::mem::size_of::<MantleGpuCommand>(),"texture_count":self.resources.len(),"reconstruction_count":self.reconstructs,"width":self.pixels.0,"height":self.pixels.1,"capture_peak_transient_bytes":self.capture_peak_bytes,"swapchain_bytes_included":false,"requested_surface_frame_latency":SURFACE_FRAME_LATENCY}).to_string()
     }
 }
 
@@ -1247,7 +1295,21 @@ fn call(handle: *mut c_void, action: impl FnOnce(&mut Renderer) -> Result<i32, S
 /// A nonnull layer is a CAMetalLayer retained by the caller until destruction.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn mantle_renderer_create(layer: *mut c_void) -> *mut c_void {
-    match catch_unwind(AssertUnwindSafe(|| Renderer::new(layer))) {
+    create_renderer(SurfaceSource::from_layer(layer))
+}
+/// Create a renderer presenting to a Linux Wayland or X11 window.
+/// # Safety
+/// The display and window behind both raw handles must stay alive until
+/// mantle_renderer_destroy, and every call must stay on one owner thread.
+#[cfg(target_os = "linux")]
+pub unsafe fn mantle_renderer_create_window(
+    display: raw_window_handle::RawDisplayHandle,
+    window: raw_window_handle::RawWindowHandle,
+) -> *mut c_void {
+    create_renderer(SurfaceSource::Window(display, window))
+}
+fn create_renderer(source: SurfaceSource) -> *mut c_void {
+    match catch_unwind(AssertUnwindSafe(|| Renderer::new(source))) {
         Ok(Ok(renderer)) => Box::into_raw(Box::new(renderer)).cast(),
         result => {
             LAST_ERROR.with(|e| {
@@ -1487,7 +1549,7 @@ mod tests {
 
     use super::*;
     fn gpu() -> Renderer {
-        Renderer::new(std::ptr::null_mut()).expect("macOS tests require a real Metal GPU")
+        Renderer::new(SurfaceSource::Headless).expect("macOS tests require a real Metal GPU")
     }
     fn color(r: f32, g: f32, b: f32, a: f32) -> MantleGpuColor {
         MantleGpuColor { r, g, b, a }

@@ -16,6 +16,21 @@ VM; its supported semantics and HTML5test acceptance status are recorded in
 Public repository: [NOT-REAL-GAMES/Mantle](https://github.com/NOT-REAL-GAMES/Mantle).
 See [implementation status](docs/STATUS.md) for verified results and limitations.
 
+## Linux
+
+```sh
+python3 tools/prepare-js-parser.py
+cargo build --release --locked -p mantle-linux
+./target/release/mantle                                   # Vulkan window (Wayland/X11)
+./target/release/mantle --headless mantle://fixture/javascript/index.html
+./target/release/mantle --click "Add one" mantle://fixture/counter/index.html
+```
+
+The Linux host (`crates/mantle-linux`) drives the same Rust core as the Apple
+apps: pure-Rust HTTPS, Linux text metrics, a Vulkan `wgpu` surface and a headless
+runner. JavaScript still runs only as Rustscript compatibility bytecode. See
+[Linux](docs/LINUX.md) for packages, controls and limits.
+
 ## Open in Xcode
 
 On an Apple Silicon Mac with Xcode and Rustup installed:
@@ -196,7 +211,8 @@ physical-device support and worldwide iOS distribution remain unverified gates.
 - `crates/mantle-engine`: HTML/CSS document, cascade, block/flex layout and display list.
 - `crates/mantle-css-calc`: bounded, pure Rustscript evaluation of CSS arithmetic and programmable calculations.
 - `crates/mantle-native`: document-owned Rustscript UI/event host and trusted C boundary.
-- `crates/mantle-renderer`: ordered Metal page rendering, bounded GPU resources and trusted native renderer ABI.
+- `crates/mantle-renderer`: ordered `wgpu` page rendering (Metal on Apple, Vulkan on Linux), bounded GPU resources and trusted native renderer ABI.
+- `crates/mantle-linux`: Linux host and `mantle` binary — HTTPS fetching, text metrics, Vulkan window shell and headless runner.
 - `crates/rustscript-compiler`: bounded parsing, type checking and bytecode compilation.
 - `crates/rustscript-vm`: verified bytecode, tracing heap, cooperative tasks and limits.
 - `crates/rustscript-cli`: language checking, execution and benchmark entry point.

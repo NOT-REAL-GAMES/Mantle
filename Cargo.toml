@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/rustscript-sdk", "crates/bridge-probe", "crates/rustscript-core", "crates/native-probe", "crates/rustscript-vm", "crates/rustscript-compiler", "crates/rustscript-js", "crates/rustscript-cli", "crates/mantle-engine", "crates/mantle-native", "crates/mantle-renderer", "crates/mantle-css-calc"]
+members = ["crates/rustscript-sdk", "crates/bridge-probe", "crates/rustscript-core", "crates/native-probe", "crates/rustscript-vm", "crates/rustscript-compiler", "crates/rustscript-js", "crates/rustscript-cli", "crates/mantle-engine", "crates/mantle-native", "crates/mantle-renderer", "crates/mantle-css-calc", "crates/mantle-linux"]
 resolver = "3"
 exclude = ["vendor/oxc-parser", "vendor/oxc-allocator"]
 
