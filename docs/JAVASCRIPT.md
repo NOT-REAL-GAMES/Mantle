@@ -886,6 +886,12 @@ canonical Array values function even after guest replacement or deletion.
 Strict Arguments objects have a nonenumerable, nonconfigurable `callee` accessor
 whose getter and setter share the realm's `%ThrowTypeError%`. Enumeration skips
 it; ordinary reads and writes still throw.
+A call creates its Arguments object only when the function's source text holds
+the word `arguments`, the word `eval` or a `\u` escape, in the function itself
+or in anything nested in it. No other code can reach the object, so leaving it
+out is not observable. The test is textual: a string or a comment that holds one
+of the words keeps the object. A builtin helper that the VM assembles gets one
+only when its instructions name `arguments`.
 Private records and suspended state are traced and charged.
 
 Strong `Map` and `Set` collections share an indexed arena with two AVL indexes:

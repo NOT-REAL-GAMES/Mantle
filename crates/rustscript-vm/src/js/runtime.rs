@@ -684,6 +684,9 @@ pub struct JsRuntime {
     next_id: u32,
     heap: gc_heap::Heap,
     programs: Vec<JsProgram>,
+    // Per program and function: no code can observe an arguments object for
+    // a call of it, so a call does not build one.
+    arguments_unused: Vec<Vec<bool>>,
     // Only private helper admission sets these bits. Source URLs and function
     // names are guest-controlled and must never identify internal frames.
     helper_programs: [u64; MAX_PROGRAMS / 64],
@@ -820,6 +823,7 @@ impl JsRuntime {
             next_id: 1,
             heap: gc_heap::Heap::default(),
             programs: Vec::new(),
+            arguments_unused: Vec::new(),
             helper_programs: [0; MAX_PROGRAMS / 64],
             program_owned_bytes: 0,
             global_env: 0,
@@ -1081,6 +1085,7 @@ impl JsRuntime {
         }
         self.charge_bytes(bytes)?;
         let id = self.programs.len() as u32;
+        self.arguments_unused.push(arguments_unused(&program));
         self.programs.push(program);
         self.program_owned_bytes = self.program_owned_bytes.saturating_add(bytes);
         Ok(id)
@@ -1104,8 +1109,24 @@ impl JsRuntime {
         {
             return Ok(id as u32);
         }
+        // Helpers are assembled without source text, so their instructions
+        // say whether one of them could reach an arguments object.
+        let unused = !program
+            .functions
+            .iter()
+            .any(|function| names_arguments(&function.code));
+        debug_assert!(
+            !unused
+                || program.functions.iter().all(|function| {
+                    let code = format!("{:?}", function.code);
+                    !code.contains("\"arguments\"") && !code.contains("DirectEval")
+                })
+        );
         let id = self.add_program(program)?;
         self.helper_programs[id as usize / 64] |= 1 << (id % 64);
+        if unused {
+            self.arguments_unused[id as usize].fill(true);
+        }
         Ok(id)
     }
     pub fn enqueue_call(
@@ -2101,16 +2122,29 @@ impl JsRuntime {
         if non_simple {
             self.declare_parameters(environment, &params)?;
         } else {
+            let global_env = self.global_env;
             for (index, name) in params.iter().enumerate() {
+                let value = args.get(index).cloned().unwrap_or(JsValue::Undefined);
+                // A name that is new to the function's own environment gets
+                // its binding and its value in one step, with the same
+                // charges as the declaration and the assignment below.
+                let value_bytes = value_bytes(&value);
+                if environment != global_env
+                    && let Some(HeapEntry::Environment { bindings, .. }) =
+                        self.heap.get_mut(&environment)
+                    && !bindings.contains_key(name)
+                {
+                    bindings.insert(name.clone(), Binding::variable(value, false));
+                    self.charge_bytes(name.len() + 32)?;
+                    self.charge_bytes(name.len() + value_bytes)?;
+                    continue;
+                }
                 self.declare(environment, name.clone(), false)?;
-                self.set_name(
-                    environment,
-                    name.clone(),
-                    args.get(index).cloned().unwrap_or(JsValue::Undefined),
-                )?;
+                self.set_name(environment, name.clone(), value)?;
             }
         }
         let arguments = if kind == FrameKind::Function
+            && !self.arguments_unused[program as usize][function as usize]
             && !params.iter().any(|name| name == "arguments")
             && (parameter_expressions
                 || (!lexicals.iter().any(|binding| binding.name == "arguments")
@@ -8005,6 +8039,76 @@ fn constant_string_bytes(units: usize) -> usize {
 /// Shared string operands are conservatively counted per operand; remaining
 /// buffers retain capacity-sensitive accounting. A large constant must not
 /// escape admission merely because its instruction fits in a few bytes.
+/// Whether assembled code names `arguments` or holds a direct eval, which
+/// could name it.
+fn names_arguments(code: &[JsInstruction]) -> bool {
+    code.iter().any(|instruction| match instruction {
+        JsInstruction::GetName { name, .. }
+        | JsInstruction::ResolveNameReference { name, .. }
+        | JsInstruction::DeleteName { name, .. }
+        | JsInstruction::WithObject { name, .. }
+        | JsInstruction::WithReference { name, .. }
+        | JsInstruction::TypeOfName { name, .. }
+        | JsInstruction::ProbeUnresolvableName { name, .. }
+        | JsInstruction::SetName { name, .. }
+        | JsInstruction::DeclareFunction { name, .. }
+        | JsInstruction::InitializeName { name, .. }
+        | JsInstruction::DeclareAnnexB { name, .. }
+        | JsInstruction::SetAnnexB { name, .. }
+        | JsInstruction::DeclareName { name }
+        | JsInstruction::NamedClosure { name, .. }
+        | JsInstruction::PrivateGet { name, .. }
+        | JsInstruction::PrivateSet { name, .. }
+        | JsInstruction::PrivateIn { name, .. }
+        | JsInstruction::ClassPrivateMethod { name, .. }
+        | JsInstruction::Class { name, .. }
+        | JsInstruction::ClassWithPrototype { name, .. } => name == "arguments",
+        JsInstruction::EnterScope { names }
+        | JsInstruction::CloneScope { names }
+        | JsInstruction::EnterPrivateScope { names } => {
+            names.iter().any(|name| name == "arguments")
+        }
+        JsInstruction::EnterLexicalScope { bindings } => {
+            bindings.iter().any(|binding| binding.name == "arguments")
+        }
+        JsInstruction::DirectEval { .. } | JsInstruction::DirectEvalArguments { .. } => true,
+        _ => false,
+    })
+}
+/// Marks each function whose source text holds neither the word `arguments`
+/// nor the word `eval`, nor a Unicode escape that could spell one. Only such
+/// a word can reach the arguments object of a call: nested arrow functions
+/// and direct eval code lie inside the function's own text, and every other
+/// function has an arguments binding of its own. The test is textual, so a
+/// string or comment that holds the word keeps the object too. A function
+/// without retained source text is never marked.
+fn arguments_unused(program: &JsProgram) -> Vec<bool> {
+    let mut unused = vec![false; program.functions.len()];
+    let Some(source) = &program.source else {
+        return unused;
+    };
+    let text = source.text.as_bytes();
+    let part = |at: Option<&u8>| {
+        at.is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
+    };
+    let word = |at: usize, word: &[u8]| {
+        text[at..].starts_with(word)
+            && !part(at.checked_sub(1).and_then(|before| text.get(before)))
+            && !part(text.get(at + word.len()))
+    };
+    let marks: Vec<usize> = (0..text.len())
+        .filter(|&at| text[at..].starts_with(b"\\u") || word(at, b"arguments") || word(at, b"eval"))
+        .collect();
+    for (unused, span) in unused.iter_mut().zip(&source.spans) {
+        if let Some((start, end)) = *span {
+            let next = marks.partition_point(|&at| at < start as usize);
+            *unused = start <= end
+                && end as usize <= text.len()
+                && marks.get(next).is_none_or(|&at| at >= end as usize);
+        }
+    }
+    unused
+}
 fn program_bytes(program: &JsProgram) -> usize {
     fn names_bytes(names: &Vec<String>) -> usize {
         names.iter().fold(
@@ -8028,6 +8132,8 @@ fn program_bytes(program: &JsProgram) -> usize {
                 .saturating_add(source.spans.capacity() * std::mem::size_of::<Option<(u32, u32)>>())
         }))
         .saturating_add(program.functions.capacity() * std::mem::size_of::<JsFunction>())
+        // One `arguments_unused` flag per function.
+        .saturating_add(program.functions.len())
         .saturating_add(program.module.as_ref().map_or(0, modules::module_bytes));
     for function in &program.functions {
         bytes = bytes
