@@ -1186,7 +1186,8 @@ a checked raw-uptime bound can skip a CPU-clock read only when elapsed uptime pl
 a one-microsecond early-sampling margin is strictly below both deadlines. The
 remaining job budget is recomputed at every boundary, including after external
 compiler work. Near a deadline, on a clock anomaly, without a CPU mark, and on
-other platforms, the VM uses its existing precise CPU or elapsed-wall fallback.
+platforms without a gate, the VM uses its existing precise CPU or elapsed-wall
+fallback.
 Every return still samples elapsed time. The gate changes neither limits nor
 fallback accounting; suspension remains excluded when the CPU clock is used.
 The Apple gate reads `mach_absolute_time` directly and caches the validated Mach
@@ -1194,7 +1195,15 @@ timebase. Checked integer products compare raw ticks against the current deadlin
 without converting an `Instant` or timespec at every instruction. Invalid scales,
 backward ticks and arithmetic overflow force precise sampling. Both raw uptime
 and Apple's thread CPU clock use the same timebase; clock-backend changes require
-rechecking that premise. Yields retain the job budget, including its microtasks.
+rechecking that premise.
+On 64-bit Linux, reading the thread CPU clock is a system call, and one per
+instruction was about half of the active time measured there. The gate skips the
+read while the time elapsed since the slice's own mark, which is taken before
+the CPU mark, is below the deadline less one part in 32 and one microsecond. A
+thread cannot use more CPU time than the time that has elapsed, and the margin
+covers any difference in rate between the two clocks, which do not share a
+timebase. A deadline too small for the margin always samples.
+Yields retain the job budget, including its microtasks.
 Native invocation startup, regexes, native DOM
 operations and compilation currently run synchronously within an instruction;
 they can exceed one slice before control returns. Resumable expensive builtins
