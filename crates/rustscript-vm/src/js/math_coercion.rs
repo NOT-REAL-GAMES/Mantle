@@ -185,11 +185,14 @@ impl JsRuntime {
 fn math_arity(name: &str, arguments: usize) -> Option<usize> {
     match name {
         "Math.random" => Some(0),
-        "Math.min" | "Math.max" => Some(arguments),
-        "Math.pow" | "Math.atan2" => Some(2),
+        "Math.min" | "Math.max" | "Math.hypot" => Some(arguments),
+        "Math.pow" | "Math.atan2" | "Math.imul" => Some(2),
         "Math.abs" | "Math.floor" | "Math.ceil" | "Math.round" | "Math.trunc" | "Math.sqrt"
         | "Math.sin" | "Math.cos" | "Math.tan" | "Math.asin" | "Math.acos" | "Math.atan"
-        | "Math.exp" | "Math.log" | "Math.log10" | "Math.sign" => Some(1),
+        | "Math.exp" | "Math.log" | "Math.log10" | "Math.sign" | "Math.acosh" | "Math.asinh"
+        | "Math.atanh" | "Math.cbrt" | "Math.clz32" | "Math.cosh" | "Math.expm1"
+        | "Math.f16round" | "Math.fround" | "Math.log1p" | "Math.log2" | "Math.sinh"
+        | "Math.tanh" => Some(1),
         _ => None,
     }
 }

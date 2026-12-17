@@ -135,7 +135,7 @@ fn parameter_plans_are_admitted_while_unsupported_body_syntax_stays_explicit() {
             expressions
         );
     }
-    let (result, profile) = compile(&[], "return tag`text`;", CompileLimits::default());
+    let (result, profile) = compile(&[], "return @decorator class {};", CompileLimits::default());
     assert_eq!(result.unwrap_err().kind, DiagnosticKind::Unsupported);
     assert_eq!(profile.phases.last().unwrap().phase, CompilePhase::Lowering);
 }

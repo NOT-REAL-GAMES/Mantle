@@ -102,15 +102,51 @@ fn fatal_conversion_exhaustion_still_bypasses_catch_and_finally() {
 }
 
 #[test]
-fn tagged_templates_remain_explicit_and_invalid_untagged_escapes_are_syntax_errors() {
-    let error = compile(
-        "fixture:tagged.js",
-        "function tag(){};tag`a${1}b`;",
-        SourceTrust::TrustedFixture,
-    )
-    .unwrap_err();
-    assert_eq!(error.kind, DiagnosticKind::Unsupported);
-    assert!(error.message.contains("tagged templates"));
+fn tagged_templates_pass_one_frozen_site_object_and_keep_the_receiver() {
+    let check = |source: &str| {
+        let mut vm = runtime(source, JsLimits::default());
+        finish(&mut vm);
+        assert_eq!(vm.get_global("result"), JsValue::Boolean(true), "{source}");
+    };
+    check(
+        "function tag(s,a,b){return s.length===3&&s[0]==='x'&&s[1]==='y'&&s[2]===''&&a===1&&b===2\
+         &&s.raw.join('|')==='x|y|'&&arguments.length===3;}var result=tag`x${1}y${2}`;",
+    );
+    // One site yields one object; distinct sites with equal text do not share.
+    check(
+        "function id(s){return s;}function site(){return id`a${0}b`;}\
+         var first=site(),second=site(),other=id`a${0}b`;\
+         var result=first===second&&first!==other&&Object.isFrozen(first)&&Object.isFrozen(first.raw)\
+         &&Array.isArray(first)&&Array.isArray(first.raw);",
+    );
+    check(
+        "function id(s){return s;}var s=id`\\u{g}${0}\\n`;var d=Object.getOwnPropertyDescriptor(s,'raw');\
+         var result=s[0]===undefined&&s.raw[0]==='\\\\u{g}'&&s[1]==='\\n'&&s.raw[1]==='\\\\n'\
+         &&d.enumerable===false&&d.writable===false&&d.configurable===false;",
+    );
+    check(
+        "var o={v:42,tag(s,x){return this.v+x;}};var order='';function f(){order+='f';return o;}\
+         function g(){order+='g';return 1;}var result=f().tag`${g()}`===43&&order==='fg';",
+    );
+    check("var raw=(function(s){return s.raw[0];})`a\r\nb\rc`;var result=raw==='a\\nb\\nc';");
+}
+#[test]
+fn string_raw_reads_raw_and_interleaves_present_substitutions() {
+    text(
+        r"var result=String.raw`a\n${1}b${'c'}`;",
+        &"a\\n1bc".encode_utf16().collect::<Vec<_>>(),
+    );
+    text(
+        "var result=String.raw({raw:{length:3,0:'x',1:'y',2:'z'}},1)+String.raw({raw:[]},1)+String.raw.length;",
+        &"x1yz1".encode_utf16().collect::<Vec<_>>(),
+    );
+    text(
+        "var result='';try{String.raw();}catch(e){result+=e.name;}try{String.raw({});}catch(e){result+=e.name;}",
+        &"TypeErrorTypeError".encode_utf16().collect::<Vec<_>>(),
+    );
+}
+#[test]
+fn invalid_untagged_escapes_are_syntax_errors() {
     for source in [
         r"var result=`\xZ`",
         r"var result=`\u{ZZ}`",

@@ -94,7 +94,7 @@ impl Code {
     }
     fn create(&mut self) {
         self.get(10, 4, "prototype");
-        self.native(9, "create", &[0, 10]);
+        self.native(9, "create", &[0, 10, 4]);
     }
 }
 impl JsRuntime {
@@ -351,8 +351,11 @@ impl JsRuntime {
             "create" => {
                 let kind = index(&arg(1))?;
                 let element = *Element::ALL.get(kind as usize).ok_or_else(invalid)?;
-                let proto =
-                    self.binary_prototype(arg(2), self.typed_intrinsics[3 + element as usize * 2])?;
+                let proto = self.binary_prototype(
+                    arg(2),
+                    &arg(3),
+                    self.typed_intrinsics[3 + element as usize * 2],
+                )?;
                 self.object(
                     ObjectKind::TypedArray(TypedView {
                         buffer: 0,

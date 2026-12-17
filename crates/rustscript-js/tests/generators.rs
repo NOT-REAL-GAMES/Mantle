@@ -194,7 +194,7 @@ fn generator_start_follows_parameter_and_body_declaration_initialization() {
     assert!(
         function.code[..start]
             .iter()
-            .any(|i| matches!(i, JsInstruction::SetName { name, .. } if name == "nested"))
+            .any(|i| matches!(i, JsInstruction::DeclareFunction { name, .. } if name == "nested"))
     );
     assert!(
         function.code[start + 1..]
