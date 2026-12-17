@@ -2,9 +2,12 @@
 //! Provides the address bar, back/forward/reload, scrolling, pointer and
 //! keyboard input, and frame pumping for mantle-native. Network fetches run
 //! on worker threads and are delivered back to the owner thread.
+use crate::animation::AnimationClock;
+use crate::clipboard::Clipboard;
+use crate::editor::LineEditor;
 use crate::net::{Client, Fetched};
 use crate::page::Page;
-use crate::paint::{Focus, Painter, boxed, command, submit};
+use crate::paint::{Focus, Painter, WeightSampler, boxed, command, submit, submit_if_changed};
 use crate::policy;
 use crate::scene::Rect;
 use crate::text::{Align, TextSpec, with_text};
@@ -52,8 +55,22 @@ struct App {
     modifiers: ModifiersState,
     focus: Option<u64>,
     focus_value: Option<String>,
-    address_edit: Option<String>,
-    address_replace: bool,
+    /// Address bar editor while the bar has keyboard focus.
+    address: Option<LineEditor>,
+    clipboard: Clipboard,
+    /// Primary button held (drag selection in the address bar).
+    pressed: bool,
+    /// Window has keyboard focus and is not occluded.
+    focused: bool,
+    occluded: bool,
+    /// Active effect clock for css.time() weights.
+    clock: AnimationClock,
+    /// Next 240 Hz effect state while animated weights are visible.
+    animation_at: Option<Instant>,
+    /// The pending redraw only advances the effect clock.
+    animation_only: bool,
+    /// Consecutive frames held back waiting for layout before spatial paint.
+    spatial_waits: u8,
     dirty: bool,
     wake_at: Option<Instant>,
     fetching: bool,
@@ -74,6 +91,27 @@ impl App {
                 (size.width as f32 / scale, size.height as f32 / scale)
             }
             None => self.size,
+        }
+    }
+    /// Address text box in window coordinates (CSS pixels).
+    fn address_box(&self) -> Rect {
+        let width = self.logical_size().0;
+        let field_width = (width - 128.0).max(40.0);
+        Rect::new(130.0, 13.0, (field_width - 20.0).max(10.0), 18.0)
+    }
+    /// Caret index under a window x in the address bar.
+    fn address_index(&self, x: f32) -> usize {
+        let Some(editor) = &self.address else {
+            return 0;
+        };
+        let stops = with_text(|t| t.caret_stops(editor.text(), &address_spec()));
+        editor.index_at(&stops, x - self.address_box().x)
+    }
+    fn address_scroll_to_caret(&mut self) {
+        let width = self.address_box().width;
+        if let Some(editor) = &mut self.address {
+            let stops = with_text(|t| t.caret_stops(editor.text(), &address_spec()));
+            editor.ensure_visible(&stops, width);
         }
     }
     fn page_height(&self) -> f32 {
@@ -109,6 +147,8 @@ impl App {
             self.scroll = 0.0;
             self.focus = None;
             self.focus_value = None;
+            self.clock.reset();
+            self.animation_at = None;
             if let Some(painter) = &mut self.painter {
                 painter.clear();
             }
@@ -229,8 +269,17 @@ impl App {
                 }
                 ChromeHit::Reload => self.page.reload(),
                 ChromeHit::Address => {
-                    self.address_edit = Some(self.page.address().to_string());
-                    self.address_replace = true;
+                    // Focus keeps any in-progress text; the press places the
+                    // caret (Shift extends; double/triple select more).
+                    if self.address.is_none() {
+                        self.address = Some(LineEditor::new(self.page.address()));
+                    }
+                    let index = self.address_index(x);
+                    let shift = self.modifiers.shift_key();
+                    if let Some(editor) = &mut self.address {
+                        editor.press(index, x, y, Instant::now(), shift);
+                    }
+                    self.address_scroll_to_caret();
                     self.focus = None;
                 }
             }
@@ -238,7 +287,7 @@ impl App {
             self.request_redraw();
             return;
         }
-        self.address_edit = None;
+        self.address = None;
         let point = (x, y - TOOLBAR + self.scroll);
         let target = self
             .page
@@ -311,8 +360,11 @@ impl App {
                 return;
             }
             Key::Character(c) if control && c.eq_ignore_ascii_case("l") => {
-                self.address_edit = Some(self.page.address().to_string());
-                self.address_replace = true;
+                let mut editor = LineEditor::new(self.page.address());
+                editor.select_all();
+                self.address = Some(editor);
+                self.focus = None;
+                self.address_scroll_to_caret();
                 self.request_redraw();
                 return;
             }
@@ -349,43 +401,8 @@ impl App {
             _ => {}
         }
         // Address bar editing.
-        if let Some(edit) = &mut self.address_edit {
-            match &event.logical_key {
-                Key::Named(NamedKey::Enter) => {
-                    let address = edit.clone();
-                    self.address_edit = None;
-                    self.navigate(&address);
-                }
-                Key::Named(NamedKey::Escape) => self.address_edit = None,
-                Key::Named(NamedKey::Backspace) => {
-                    if self.address_replace {
-                        edit.clear();
-                    } else {
-                        edit.pop();
-                    }
-                    self.address_replace = false;
-                }
-                Key::Character(c) if control && c.eq_ignore_ascii_case("a") => {
-                    self.address_replace = true;
-                }
-                _ if !control => {
-                    if let Some(text) = event
-                        .text
-                        .as_ref()
-                        .filter(|t| !t.chars().any(char::is_control))
-                    {
-                        if self.address_replace {
-                            edit.clear();
-                        }
-                        self.address_replace = false;
-                        if edit.len() + text.len() <= 8192 {
-                            edit.push_str(text);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            self.request_redraw();
+        if self.address.is_some() {
+            self.address_key(&event, control, shift);
             return;
         }
         if let Key::Named(NamedKey::Tab) = event.logical_key {
@@ -486,6 +503,82 @@ impl App {
         }
     }
 
+    fn address_key(&mut self, event: &KeyEvent, control: bool, shift: bool) {
+        let Some(editor) = &mut self.address else {
+            return;
+        };
+        match &event.logical_key {
+            Key::Named(NamedKey::Enter) => {
+                let address = editor.text().to_string();
+                self.address = None;
+                self.navigate(&address);
+                self.request_redraw();
+                return;
+            }
+            Key::Named(NamedKey::Escape) => {
+                // Cancel: the bar shows the page address again.
+                self.address = None;
+                self.request_redraw();
+                return;
+            }
+            Key::Named(NamedKey::Backspace) => {
+                editor.backspace(control);
+            }
+            Key::Named(NamedKey::Delete) => {
+                editor.delete(control);
+            }
+            Key::Named(NamedKey::ArrowLeft) => editor.move_left(shift, control),
+            Key::Named(NamedKey::ArrowRight) => editor.move_right(shift, control),
+            Key::Named(NamedKey::Home) => editor.home(shift),
+            Key::Named(NamedKey::End) => editor.end(shift),
+            Key::Character(c) if control && c.eq_ignore_ascii_case("a") => editor.select_all(),
+            Key::Character(c) if control && c.eq_ignore_ascii_case("c") => {
+                if let Some(text) = editor.selected_text() {
+                    let text = text.to_string();
+                    self.clipboard.set(&text);
+                }
+            }
+            Key::Character(c) if control && c.eq_ignore_ascii_case("x") => {
+                if let Some(text) = editor.cut() {
+                    self.clipboard.set(&text);
+                }
+            }
+            Key::Character(c) if control && c.eq_ignore_ascii_case("v") => {
+                if let Some(text) = self.clipboard.get() {
+                    editor.insert(&text);
+                }
+            }
+            _ if !control => {
+                if let Some(text) = event
+                    .text
+                    .as_ref()
+                    .filter(|t| !t.chars().any(char::is_control))
+                {
+                    editor.insert(text);
+                }
+            }
+            _ => {}
+        }
+        self.address_scroll_to_caret();
+        self.request_redraw();
+    }
+
+    /// Whether animated weight text is on screen in an active window.
+    fn animation_visible(&self, viewport: Rect) -> bool {
+        self.focused
+            && !self.occluded
+            && self.page.scene().is_some_and(|scene| {
+                scene.items.iter().any(|item| {
+                    item.animated_weight
+                        && !item.text.trim().is_empty()
+                        && item
+                            .visible()
+                            .inset(-item.font_size * 0.5, -item.font_size * 0.5)
+                            .intersects(&viewport)
+                })
+            })
+    }
+
     fn draw(&mut self) -> Result<(), String> {
         if self.renderer.is_null() {
             return Ok(());
@@ -499,6 +592,32 @@ impl App {
         let top = self.scroll - TOOLBAR;
         let hovering_chrome = self.chrome_hit(self.cursor.0, self.cursor.1).is_some();
         let viewport = Rect::new(0.0, self.scroll, width, page_height);
+        let animation_only = std::mem::take(&mut self.animation_only);
+        // The effect clock only advances while animated weights are visible
+        // in an active window; it pauses otherwise (like macOS/iOS).
+        let animating = self.animation_visible(viewport);
+        self.clock.update(animating, Instant::now());
+        let seconds = self.clock.seconds();
+        let spatial = self.page.scene().is_some_and(|s| s.has_spatial_weight());
+        let mut sampling = false;
+        if spatial {
+            match self.page.spatial_begin(viewport, seconds) {
+                Ok(true) => {
+                    sampling = true;
+                    self.spatial_waits = 0;
+                }
+                Ok(false) => {
+                    // Layout for this viewport is queued: keep the last image
+                    // and pump first (bounded, then paint reference weights).
+                    self.dirty = true;
+                    if self.spatial_waits < 2 {
+                        self.spatial_waits += 1;
+                        return Ok(());
+                    }
+                }
+                Err(error) => eprintln!("mantle: spatial frame: {error}"),
+            }
+        }
         let Some(painter) = self.painter.as_mut() else {
             return Ok(());
         };
@@ -509,12 +628,16 @@ impl App {
                 value: self.focus_value.clone(),
                 caret_visible: true,
             };
+            let page = &self.page;
+            let sample = |node: u64, points: &[[f32; 2]]| page.spatial_weights(node, points);
+            let sampler: Option<WeightSampler> = if sampling { Some(&sample) } else { None };
             painter.scene(
                 scene,
                 self.page.images(),
                 viewport,
                 scale,
                 &focus,
+                sampler,
                 &mut commands,
             )?;
         }
@@ -564,7 +687,7 @@ impl App {
             )?;
         }
         let field = at(120.0, 7.0, (width - 128.0).max(40.0), 30.0);
-        let editing = self.address_edit.is_some();
+        let editing = self.address.is_some();
         commands.push(boxed(
             field,
             bar,
@@ -577,12 +700,11 @@ impl App {
             if editing { 2.0 } else { 1.0 },
             8.0,
         ));
-        let mut address = TextSpec::new(14.0);
-        address.families = vec!["sans-serif".into()];
+        let address = address_spec();
         let shown = self
-            .address_edit
-            .clone()
-            .unwrap_or_else(|| self.page.address().to_string());
+            .address
+            .as_ref()
+            .map_or_else(|| self.page.address().to_string(), |e| e.text().to_string());
         let status = if self.page.is_loading() {
             "Loading…".to_string()
         } else {
@@ -600,33 +722,46 @@ impl App {
             18.0,
         );
         let text_clip = text_box.intersection(&bar);
+        let stops = with_text(|t| t.caret_stops(&shown, &address));
+        let text_width = stops.last().map_or(0.0, |s| s.1);
+        let scroll_x = self.address.as_ref().map_or(0.0, |e| e.scroll);
+        if let Some(editor) = &self.address
+            && editor.has_selection()
+        {
+            let range = editor.selection();
+            let left = LineEditor::x_of(&stops, range.start) - scroll_x;
+            let right = LineEditor::x_of(&stops, range.end) - scroll_x;
+            commands.push(command(
+                Rect::new(text_box.x + left, text_box.y, (right - left).max(1.0), 18.0),
+                text_clip,
+                [0.35, 0.65, 1.0, 0.35],
+            ));
+        }
         painter.text(
             &shown,
             &address,
-            text_box,
+            Rect::new(
+                text_box.x - scroll_x,
+                text_box.y,
+                text_width.max(text_box.width) + 2.0,
+                18.0,
+            ),
             text_clip,
             [0.1, 0.1, 0.12, 1.0],
             scale,
             true,
             &mut commands,
         )?;
-        if editing {
-            let caret = with_text(|t| t.measure(&shown, &address, f32::INFINITY).0);
-            if self.address_replace && !shown.is_empty() {
-                let selection = Rect::new(text_box.x, text_box.y, caret.min(text_box.width), 18.0);
-                commands.insert(
-                    commands.len() - 1,
-                    command(selection, text_clip, [0.35, 0.65, 1.0, 0.35]),
-                );
-            }
+        if let Some(editor) = &self.address {
+            let caret = LineEditor::x_of(&stops, editor.caret()) - scroll_x;
             commands.push(command(
                 Rect::new(
-                    text_box.x + caret.min(text_box.width - 1.0),
+                    text_box.x + caret.clamp(0.0, text_box.width - 1.0),
                     text_box.y,
                     1.5,
                     18.0,
                 ),
-                bar,
+                text_clip.inset(-1.0, 0.0),
                 [0.1, 0.1, 0.12, 1.0],
             ));
         } else if status_width > 0.0 {
@@ -650,8 +785,17 @@ impl App {
                 &mut commands,
             )?;
         }
-        let result = submit(self.renderer, &commands, width, height, scale, 0.0, top);
+        let result = if animation_only {
+            submit_if_changed(self.renderer, &commands, width, height, scale, 0.0, top)
+        } else {
+            submit(self.renderer, &commands, width, height, scale, 0.0, top)
+        };
         painter.end_frame();
+        self.animation_at = if animating {
+            self.clock.next_tick()
+        } else {
+            None
+        };
         result.map(|_| ())
     }
 
@@ -746,6 +890,14 @@ impl ApplicationHandler<UserEvent> for App {
                 self.dirty = true;
                 self.request_redraw();
             }
+            WindowEvent::Focused(focused) => {
+                self.focused = focused;
+                self.request_redraw();
+            }
+            WindowEvent::Occluded(occluded) => {
+                self.occluded = occluded;
+                self.request_redraw();
+            }
             WindowEvent::RedrawRequested => {
                 if let Err(error) = self.draw() {
                     eprintln!("mantle: render failed: {error}");
@@ -756,7 +908,14 @@ impl ApplicationHandler<UserEvent> for App {
                 let scale = self.scale();
                 self.cursor = (position.x as f32 / scale, position.y as f32 / scale);
                 self.update_cursor();
-                if self.cursor.1 < TOOLBAR {
+                if self.pressed && self.address.as_ref().is_some_and(LineEditor::is_dragging) {
+                    let index = self.address_index(self.cursor.0);
+                    if let Some(editor) = &mut self.address {
+                        editor.drag(index);
+                    }
+                    self.address_scroll_to_caret();
+                    self.request_redraw();
+                } else if self.cursor.1 < TOOLBAR {
                     self.request_redraw();
                 }
             }
@@ -764,7 +923,20 @@ impl ApplicationHandler<UserEvent> for App {
                 state: ElementState::Pressed,
                 button: MouseButton::Left,
                 ..
-            } => self.click(),
+            } => {
+                self.pressed = true;
+                self.click();
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                self.pressed = false;
+                if let Some(editor) = &mut self.address {
+                    editor.release();
+                }
+            }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
                 button: MouseButton::Back,
@@ -794,13 +966,27 @@ impl ApplicationHandler<UserEvent> for App {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
-        let due = self.wake_at.is_some_and(|at| Instant::now() >= at);
+        let now = Instant::now();
+        let due = self.wake_at.is_some_and(|at| now >= at);
         if self.dirty || due || self.page.runtime_state() == "runnable" || self.page.has_job() {
             self.pump();
         }
+        // 240 Hz effect clock: a paint opportunity per state while animated
+        // weights are visible. Slow frames skip states; nothing queues.
+        if let Some(at) = self.animation_at
+            && now >= at
+        {
+            self.animation_at = None;
+            self.animation_only = true;
+            self.request_redraw();
+        }
+        let wake = match (self.wake_at, self.animation_at) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         if self.page.runtime_state() == "runnable" || (self.page.has_job() && !self.fetching) {
             event_loop.set_control_flow(ControlFlow::Poll);
-        } else if let Some(at) = self.wake_at {
+        } else if let Some(at) = wake {
             event_loop.set_control_flow(ControlFlow::WaitUntil(at));
         } else {
             event_loop.set_control_flow(ControlFlow::Wait);
@@ -858,8 +1044,15 @@ pub fn run(
         modifiers: ModifiersState::empty(),
         focus: None,
         focus_value: None,
-        address_edit: None,
-        address_replace: false,
+        address: None,
+        clipboard: Clipboard::detect(force_x11),
+        pressed: false,
+        focused: true,
+        occluded: false,
+        clock: AnimationClock::default(),
+        animation_at: None,
+        animation_only: false,
+        spatial_waits: 0,
         dirty: false,
         wake_at: None,
         fetching: false,
@@ -869,4 +1062,11 @@ pub fn run(
         Some(error) => Err(error),
         None => Ok(()),
     }
+}
+
+/// The address bar's text style.
+fn address_spec() -> TextSpec {
+    let mut spec = TextSpec::new(14.0);
+    spec.families = vec!["sans-serif".into()];
+    spec
 }

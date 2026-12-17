@@ -3,7 +3,7 @@
 //! through the headless Vulkan renderer.
 use crate::net::Client;
 use crate::page::Page;
-use crate::paint::{Focus, Painter, capture, submit};
+use crate::paint::{Focus, Painter, VectorStats, WeightSampler, capture, submit};
 use crate::scene::{PaintItem, Rect, Scene};
 use std::time::{Duration, Instant};
 
@@ -133,8 +133,19 @@ pub fn apply(
 }
 
 /// Render the current viewport through a headless Vulkan renderer into
-/// premultiplied-free RGBA8 rows (width, height, pixels).
-pub fn render_rgba(page: &Page, scale: f32) -> Result<(u32, u32, Vec<u8>), String> {
+/// premultiplied-free RGBA8 rows (width, height, pixels). Spatial and
+/// clock-driven font weights are evaluated at effect time seconds (quantised
+/// to the 240 Hz effect clock), exactly as a window frame would.
+pub fn render_rgba(page: &Page, scale: f32, seconds: f64) -> Result<(u32, u32, Vec<u8>), String> {
+    render_rgba_with_stats(page, scale, seconds).map(|(w, h, rgba, _)| (w, h, rgba))
+}
+
+/// render_rgba plus the outline/effect counters of the frame.
+pub fn render_rgba_with_stats(
+    page: &Page,
+    scale: f32,
+    seconds: f64,
+) -> Result<(u32, u32, Vec<u8>, VectorStats), String> {
     let scene = page.scene().ok_or("No scene to render")?;
     // SAFETY: a null layer requests the offscreen renderer.
     let renderer = unsafe { mantle_renderer::mantle_renderer_create(std::ptr::null_mut()) };
@@ -149,19 +160,29 @@ pub fn render_rgba(page: &Page, scale: f32) -> Result<(u32, u32, Vec<u8>), Strin
         let (width, height) = page.viewport();
         let viewport = Rect::new(0.0, 0.0, width, height);
         let mut commands = vec![crate::paint::command(viewport, viewport, [1.0; 4])];
+        let sample = |node: u64, points: &[[f32; 2]]| page.spatial_weights(node, points);
+        let sampler: Option<WeightSampler> = if scene.has_spatial_weight()
+            && page.spatial_begin(viewport, crate::animation::quantise(seconds))?
+        {
+            Some(&sample)
+        } else {
+            None
+        };
         painter.scene(
             scene,
             page.images(),
             viewport,
             scale,
             &Focus::default(),
+            sampler,
             &mut commands,
         )?;
         submit(renderer, &commands, width, height, scale, 0.0, 0.0)?;
         let captured = capture(renderer);
         painter.end_frame();
+        let stats = painter.take_vector_stats();
         drop(painter);
-        captured
+        captured.map(|(w, h, rgba)| (w, h, rgba, stats))
     })();
     // SAFETY: created above and not used afterwards.
     unsafe { mantle_renderer::mantle_renderer_destroy(renderer) };

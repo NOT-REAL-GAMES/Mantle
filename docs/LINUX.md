@@ -13,8 +13,8 @@ headless runner. It plays the role the Swift shells play on Apple platforms
 | Document runtime ABI | `mantle-native` | drives `mantle_open` / `mantle_frame_styled` / `mantle_event` / resource responses, exactly like `DocumentBridge.swift` + `MantleApp.swift` |
 | Painting | `mantle-renderer` (wgpu) | Vulkan backend; window surface via `mantle_renderer_create_window`, offscreen via `mantle_renderer_create(NULL)` |
 | Fetching | `mantle-linux/src/net.rs` | pure-Rust HTTPS (ureq + rustls/ring, Mozilla roots) |
-| Text metrics and glyphs | `mantle-linux/src/text.rs` | fontdb discovery + fontdue rasterization; deterministic fallback metrics without fonts |
-| Window, input, chrome | `mantle-linux/src/window.rs` | winit; address bar, back/forward (128 entries), reload, scrolling, pointer and keyboard input |
+| Text metrics and glyphs | `mantle-linux/src/text.rs` | fontdb discovery; ttf-parser variable outlines (wght and other axes) for the GPU outline pipeline; fontdue rasterization for static faces; deterministic fallback metrics without fonts |
+| Window, input, chrome | `mantle-linux/src/window.rs` | winit; address bar editor (selection, clipboard), back/forward (128 entries), reload, scrolling, pointer and keyboard input, 240 Hz spatial animation clock |
 
 ## Security policy (same as the Apple hosts)
 
@@ -57,7 +57,14 @@ cargo build --release --locked -p mantle-linux
 ./target/release/mantle mantle://fixture/javascript/index.html
 ```
 
-- **Ctrl+L** or click the address bar, type, **Enter** to go; **Esc** cancels.
+- **Ctrl+L** (selects the whole address) or click the address bar, type,
+  **Enter** to go; **Esc** cancels. Clicking places the caret at the nearest
+  glyph edge without discarding typed text; **Shift+click** and dragging select,
+  double-click selects a URL segment, triple-click selects everything.
+  **Left/Right** (with **Shift** to select, **Ctrl** by word), **Home/End**,
+  **Backspace/Delete** (**Ctrl** for words), **Ctrl+A**, and **Ctrl+C/X/V**.
+  The clipboard uses `wl-copy`/`wl-paste` on Wayland, otherwise `xclip` or
+  `xsel` when installed, and falls back to a clipboard local to the process.
 - **Alt+Left / Alt+Right**, mouse back/forward buttons, or the ← → buttons for history; **F5**, **Ctrl+R** or ↻ to reload.
 - Wheel, **PageUp/PageDown/Space/Home/End/arrows** scroll.
 - Click buttons, links and checkboxes; click an input and type (Backspace, Enter sends `keydown` + `change`). **Tab / Shift+Tab** move focus, **Enter/Space** activate.
@@ -65,6 +72,27 @@ cargo build --release --locked -p mantle-linux
 
 Network fetches run on worker threads; fixtures, script, layout and painting
 stay on the window thread, as mantle-native requires.
+
+### Variable and spatial text weight
+
+Text weight is drawn with the same GPU outline pipeline as the Apple hosts:
+glyph outlines are read from the variable font instance with ttf-parser,
+flattened (0.25 device-pixel tolerance), cached in an LRU (4 MiB, 4096
+outlines) and uploaded with `mantle_renderer_upload_outline` as nonzero-winding
+outline commands. This covers numeric `font-weight` values,
+`font-variation-settings` (which override `wght`, as in CSS) and spatial
+weights: each frame calls `mantle_spatial_begin` with the scrolled viewport and
+a 240 Hz quantised clock, then samples `mantle_spatial_weights` at every glyph
+cluster centre. Layout keeps the reference advances, so weight changes never
+reflow the page.
+
+The generic `sans-serif`/`system-ui` and `serif` families prefer an installed
+variable face with a `wght` axis (Noto Sans/Serif, Ubuntu Sans, Cantarell,
+Inter, Roboto Flex, Open Sans, Source Sans/Serif 3, ...). Set
+`MANTLE_FONTS=static` to keep the first static face instead. Glyphs from static
+faces (for example CJK fallbacks) are rasterised as before, at their nearest
+weight. Animated weights redraw at 240 Hz only while the window is visible and
+focused; frames whose geometry has not changed use `render_if_changed`.
 
 ## Headless mode
 
@@ -86,7 +114,9 @@ Actions (`--click`, `--input TARGET=VALUE`, `--key TARGET=KEY`,
 settle (`--wait-ms`, default 3000). Targets match an action item's text, label
 or placeholder (exact, then case-insensitive substring) or a node id as
 `#123`. `--fallback-fonts` (or `MANTLE_FONTS=fallback`) forces deterministic
-text metrics. The exit status is 1 when an action fails, the screenshot fails or
+text metrics. `--time SECONDS` sets the spatial animation clock for the
+screenshot (quantised to 1/240 s), for example
+`mantle --time 1.5 --screenshot stress.png mantle://fixture/weight-stress/index.html`. The exit status is 1 when an action fails, the screenshot fails or
 the page runtime ends in `error`.
 
 ## Troubleshooting
@@ -101,12 +131,14 @@ the page runtime ends in `error`.
 
 ## Known limits
 
-- Text: no complex shaping or bidi reordering (Arabic, Indic), no color emoji;
-  CSS font variations and spatial text weighting are not applied. Glyph fallback
-  uses installed Noto/DejaVu faces.
-- Spatial effects (`mantle_spatial_*`) and the live Test262 diagnostic fixture
-  are not wired into the Linux shell yet.
-- Text selection, clipboard, IME composition and caret movement inside inputs
-  are not implemented; typing edits at the end of the value.
+- Text: no complex shaping or bidi reordering (Arabic, Indic), no color emoji.
+  Glyph fallback uses installed Noto/DejaVu faces. Variable and spatial weights
+  need a variable font with a `wght` axis; with only static fonts (for example
+  DejaVu alone) text keeps the nearest static weight. Legacy GX fonts with a
+  relative `wght` scale are not remapped.
+- The live Test262 diagnostic fixture is not wired into the Linux shell yet.
+- Page inputs: text selection, clipboard, IME composition and caret movement are
+  not implemented; typing edits at the end of the value. The address bar has a
+  full line editor. The clipboard is plain text, single line, at most 64 KiB.
 - Vulkan is the only GPU backend; machines without a Vulkan driver can still use
   headless mode without `--screenshot`.

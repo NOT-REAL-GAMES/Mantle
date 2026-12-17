@@ -15,6 +15,14 @@ fn sixteen() -> f32 {
     16.0
 }
 
+/// One font-variation-settings axis as serialized by mantle-engine.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct FontVariation {
+    pub tag: String,
+    pub value: f32,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
 #[serde(default)]
 pub struct PaintItem {
@@ -48,6 +56,11 @@ pub struct PaintItem {
     pub font_size: f32,
     pub bold: bool,
     pub font_weight: f32,
+    pub font_variations: Vec<FontVariation>,
+    /// A programmable calc() font-weight effect sampled per cluster at paint.
+    pub spatial_weight: bool,
+    /// The effect reads css.time() and needs the 240 Hz effect clock.
+    pub animated_weight: bool,
     pub text_align: String,
     pub direction: String,
     pub font_family: Vec<String>,
@@ -145,6 +158,12 @@ impl PaintItem {
             line_height: self.line_height,
             align: crate::text::Align::from_css(&self.text_align),
             rtl: self.direction == "rtl",
+            variations: self
+                .font_variations
+                .iter()
+                .take(16)
+                .filter_map(|v| crate::text::axis_tag(&v.tag).map(|tag| (tag, v.value)))
+                .collect(),
         }
     }
 }
@@ -162,6 +181,13 @@ pub struct Scene {
     pub script_blocker: Option<String>,
 }
 impl Scene {
+    /// Whether any item carries a time-driven weight effect.
+    pub fn has_animated_weight(&self) -> bool {
+        self.items.iter().any(|item| item.animated_weight)
+    }
+    pub fn has_spatial_weight(&self) -> bool {
+        self.items.iter().any(|item| item.spatial_weight)
+    }
     /// Visible document text in paint order, one entry per text-bearing item.
     pub fn text_lines(&self) -> Vec<String> {
         self.items

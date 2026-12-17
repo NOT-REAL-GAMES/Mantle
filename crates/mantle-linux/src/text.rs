@@ -59,6 +59,8 @@ pub struct TextSpec {
     pub line_height: f32,
     pub align: Align,
     pub rtl: bool,
+    /// font-variation-settings as (OpenType tag, value), at most 16.
+    pub variations: Vec<(u32, f32)>,
 }
 impl TextSpec {
     pub fn new(size: f32) -> Self {
@@ -70,6 +72,7 @@ impl TextSpec {
             line_height: -1.0,
             align: Align::Start,
             rtl: false,
+            variations: Vec::new(),
         }
     }
     fn size(&self) -> f32 {
@@ -77,6 +80,16 @@ impl TextSpec {
             self.size.min(4096.0)
         } else {
             16.0
+        }
+    }
+    /// Requested CSS weight, 1..=1000.
+    pub fn css_weight(&self) -> f32 {
+        if self.weight.is_finite() && self.weight >= 1.0 {
+            self.weight.clamp(1.0, 1000.0)
+        } else if self.bold {
+            700.0
+        } else {
+            400.0
         }
     }
     fn weight(&self) -> u16 {
@@ -90,9 +103,10 @@ impl TextSpec {
     }
     fn key(&self) -> String {
         format!(
-            "{}|{}|{}|{}|{:?}|{}",
+            "{}|{}|{:?}|{}|{}|{:?}|{}",
             self.size().to_bits(),
-            self.weight(),
+            self.css_weight().to_bits(),
+            self.variations,
             self.line_height.to_bits(),
             self.families.join(","),
             self.align,
@@ -103,10 +117,13 @@ impl TextSpec {
 
 #[derive(Clone, Copy, Debug)]
 pub struct PlacedGlyph {
-    face: Option<fontdb::ID>,
-    index: u16,
+    pub face: Option<fontdb::ID>,
+    pub index: u16,
     /// Pen position from the line start, CSS pixels.
     pub x: f32,
+    /// Reference advance, CSS pixels.
+    pub advance: f32,
+    pub ch: char,
 }
 #[derive(Clone, Debug, Default)]
 pub struct Line {
@@ -142,6 +159,124 @@ pub struct TextSystem {
     coverage: HashMap<char, Option<fontdb::ID>>,
     measures: HashMap<(String, String, u32), (f32, f32)>,
     glyphs: HashMap<(fontdb::ID, u16, u32), GlyphRaster>,
+    faces: HashMap<fontdb::ID, Option<Rc<FaceData>>>,
+}
+
+/// One OpenType variation axis (fvar), in user units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Axis {
+    pub tag: u32,
+    pub min: f32,
+    pub default: f32,
+    pub max: f32,
+}
+
+/// Raw face bytes kept for ttf-parser variation queries and outlines.
+pub struct FaceData {
+    bytes: Vec<u8>,
+    index: u32,
+    units_per_em: f32,
+    pub axes: Vec<Axis>,
+}
+impl FaceData {
+    fn parse(&self) -> Option<ttf_parser::Face<'_>> {
+        ttf_parser::Face::parse(&self.bytes, self.index).ok()
+    }
+    pub fn weight_axis(&self) -> Option<Axis> {
+        self.axes.iter().copied().find(|a| a.tag == WGHT)
+    }
+    /// Axis settings for a run: the CSS weight on wght, then
+    /// font-variation-settings on supported axes (which override wght, as in
+    /// CSS). Values are clamped to each axis range.
+    pub fn settings(&self, weight: Option<f32>, variations: &[(u32, f32)]) -> Vec<(u32, f32)> {
+        self.settings_ordered(weight, variations, false)
+    }
+    /// Settings for a spatially sampled weight: like the Apple GPU path, the
+    /// sampled weight replaces any wght from font-variation-settings.
+    pub fn spatial_settings(&self, weight: f32, variations: &[(u32, f32)]) -> Vec<(u32, f32)> {
+        self.settings_ordered(Some(weight), variations, true)
+    }
+    fn settings_ordered(
+        &self,
+        weight: Option<f32>,
+        variations: &[(u32, f32)],
+        weight_last: bool,
+    ) -> Vec<(u32, f32)> {
+        let mut settings: Vec<(u32, f32)> = Vec::new();
+        let mut set = |tag: u32, value: f32| {
+            if let Some(axis) = self.axes.iter().find(|a| a.tag == tag)
+                && value.is_finite()
+            {
+                let value = value.clamp(axis.min, axis.max);
+                match settings.iter_mut().find(|(t, _)| *t == tag) {
+                    Some(entry) => entry.1 = value,
+                    None => settings.push((tag, value)),
+                }
+            }
+        };
+        let weight = weight
+            .filter(|w| w.is_finite())
+            .map(|w| w.clamp(1.0, 1000.0));
+        if !weight_last && let Some(weight) = weight {
+            set(WGHT, weight);
+        }
+        // CSS: font-variation-settings override font-weight's wght.
+        for (tag, value) in variations.iter().take(16) {
+            set(*tag, *value);
+        }
+        if weight_last && let Some(weight) = weight {
+            set(WGHT, weight);
+        }
+        settings
+    }
+    /// True when settings move any axis away from its default.
+    pub fn varies(&self, settings: &[(u32, f32)]) -> bool {
+        settings.iter().any(|(tag, value)| {
+            self.axes
+                .iter()
+                .any(|a| a.tag == *tag && (a.default - value).abs() > 0.001)
+        })
+    }
+    fn varied(&self, settings: &[(u32, f32)]) -> Option<ttf_parser::Face<'_>> {
+        let mut face = self.parse()?;
+        for (tag, value) in settings {
+            face.set_variation(ttf_parser::Tag(*tag), *value);
+        }
+        Some(face)
+    }
+}
+
+/// The OpenType weight axis tag.
+pub const WGHT: u32 = u32::from_be_bytes(*b"wght");
+
+/// Pack a four-character axis tag ("wght") as an OpenType tag.
+pub fn axis_tag(tag: &str) -> Option<u32> {
+    let bytes = tag.as_bytes();
+    (bytes.len() == 4 && bytes.iter().all(|b| (0x20..=0x7e).contains(b)))
+        .then(|| u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+}
+
+/// A glyph placed in document coordinates for vector painting.
+#[derive(Clone, Copy, Debug)]
+pub struct PositionedGlyph {
+    pub face: fontdb::ID,
+    pub index: u16,
+    pub ch: char,
+    /// Pen origin on the baseline, CSS pixels.
+    pub x: f32,
+    pub baseline: f32,
+    pub advance: f32,
+    /// Top of the line box and its height (for raster fallbacks).
+    pub line_top: f32,
+    pub line_height: f32,
+}
+
+/// A flattened glyph outline in glyph-local CSS pixels (y down).
+#[derive(Clone, Debug)]
+pub struct GlyphOutline {
+    pub segments: Vec<f32>,
+    /// [min_x, min_y, max_x, max_y].
+    pub bounds: [f32; 4],
 }
 
 const SANS: &[&str] = &[
@@ -169,6 +304,22 @@ const MONO: &[&str] = &[
     "Courier New",
     "FreeMono",
 ];
+/// Variable faces with a wght axis are preferred for the generic families so
+/// spatial and numeric weights can vary real outlines (as CoreText does with
+/// the variable system font). Static families remain the fallback.
+const VARIABLE_SANS: &[&str] = &[
+    "Noto Sans",
+    "Ubuntu Sans",
+    "Cantarell",
+    "Inter",
+    "Inter Variable",
+    "Roboto Flex",
+    "Open Sans",
+    "Source Sans 3",
+];
+const VARIABLE_SERIF: &[&str] = &["Noto Serif", "Source Serif 4", "Literata"];
+/// Faces kept for variation queries and outlines.
+const MAX_FACE_DATA: usize = 32;
 const FALLBACK_FAMILIES: &[&str] = &[
     "DejaVu Sans",
     "Noto Sans",
@@ -194,6 +345,7 @@ impl TextSystem {
             coverage: HashMap::new(),
             measures: HashMap::new(),
             glyphs: HashMap::new(),
+            faces: HashMap::new(),
         }
     }
 
@@ -217,7 +369,32 @@ impl TextSystem {
                 })
                 .map(|name| name.to_string())
         };
-        let sans = installed(&db, SANS);
+        let variable = |db: &fontdb::Database, names: &[&str]| {
+            names
+                .iter()
+                .find(|name| {
+                    db.faces().any(|face| {
+                        face.style == fontdb::Style::Normal
+                            && face.families.iter().any(|(family, _)| family == *name)
+                            && db
+                                .with_face_data(face.id, |data, index| {
+                                    ttf_parser::Face::parse(data, index).is_ok_and(|f| {
+                                        f.variation_axes().into_iter().any(|a| {
+                                            a.tag == ttf_parser::Tag(WGHT)
+                                                && a.max_value - a.min_value >= 100.0
+                                        })
+                                    })
+                                })
+                                .unwrap_or(false)
+                    })
+                })
+                .map(|name| name.to_string())
+        };
+        let prefer_static = std::env::var("MANTLE_FONTS").is_ok_and(|v| v == "static");
+        let sans = (!prefer_static)
+            .then(|| variable(&db, VARIABLE_SANS))
+            .flatten()
+            .or_else(|| installed(&db, SANS));
         if let Some(name) = &sans {
             db.set_sans_serif_family(name.clone());
         } else {
@@ -230,7 +407,13 @@ impl TextSystem {
                 db.set_sans_serif_family(name);
             }
         }
-        if let Some(name) = installed(&db, SERIF).or_else(|| sans.clone()) {
+        let serif = (!prefer_static)
+            .then(|| variable(&db, VARIABLE_SERIF))
+            .flatten();
+        if let Some(name) = serif
+            .or_else(|| installed(&db, SERIF))
+            .or_else(|| sans.clone())
+        {
             db.set_serif_family(name);
         }
         if let Some(name) = installed(&db, MONO).or_else(|| sans.clone()) {
@@ -372,10 +555,70 @@ impl TextSystem {
         (ascent, descent, line)
     }
 
+    /// Variation data for a variable face (None for static faces), cached.
+    pub fn face_data(&mut self, id: fontdb::ID) -> Option<Rc<FaceData>> {
+        if let Some(found) = self.faces.get(&id) {
+            return found.clone();
+        }
+        let db = self.db.as_ref()?;
+        let data = db
+            .with_face_data(id, |data, index| {
+                let face = ttf_parser::Face::parse(data, index).ok()?;
+                let axes: Vec<Axis> = face
+                    .variation_axes()
+                    .into_iter()
+                    .filter(|a| a.min_value.is_finite() && a.max_value.is_finite())
+                    .map(|a| Axis {
+                        tag: a.tag.0,
+                        min: a.min_value.min(a.max_value),
+                        default: a.def_value,
+                        max: a.max_value.max(a.min_value),
+                    })
+                    .collect();
+                (face.is_variable() && !axes.is_empty()).then(|| FaceData {
+                    bytes: data.to_vec(),
+                    index,
+                    units_per_em: f32::from(face.units_per_em().max(1)),
+                    axes,
+                })
+            })
+            .flatten()
+            .map(Rc::new);
+        if self.faces.len() >= MAX_FACE_DATA {
+            self.faces.clear();
+        }
+        self.faces.insert(id, data.clone());
+        data
+    }
+
+    /// Uniform axis settings when a run's resolved face must vary from its
+    /// default instance (numeric font-weight or font-variation-settings).
+    pub fn uniform_variation(&mut self, spec: &TextSpec) -> Option<(fontdb::ID, Vec<(u32, f32)>)> {
+        let id = self.primary(spec)?;
+        let data = self.face_data(id)?;
+        let settings = data.settings(Some(spec.css_weight()), &spec.variations);
+        data.varies(&settings).then_some((id, settings))
+    }
+
+    /// True when the face has a usable wght axis.
+    pub fn has_weight_axis(&mut self, id: fontdb::ID) -> bool {
+        self.face_data(id)
+            .is_some_and(|d| d.weight_axis().is_some())
+    }
+
     fn shape(&mut self, text: &str, spec: &TextSpec) -> Vec<(char, PlacedGlyph, f32)> {
         let size = spec.size();
         let primary = self.primary(spec);
         let primary_font = primary.and_then(|id| self.font(id));
+        let primary_data = primary.and_then(|id| self.face_data(id));
+        // Varied advances (HVAR or phantom points) for non-default instances.
+        let varied = primary_data.as_ref().and_then(|data| {
+            let settings = data.settings(Some(spec.css_weight()), &spec.variations);
+            data.varies(&settings)
+                .then(|| data.varied(&settings))
+                .flatten()
+                .map(|face| (face, size / data.units_per_em))
+        });
         let fallbacks = self.fallbacks.clone();
         let mut out = Vec::with_capacity(text.len());
         for ch in text.chars() {
@@ -400,11 +643,19 @@ impl TextSystem {
                 }
             }
             let (face, index, advance) = match chosen {
-                Some((id, font, index)) if !ch.is_control() => (
-                    Some(id),
-                    index,
-                    font.metrics_indexed(index, size).advance_width,
-                ),
+                Some((id, font, index)) if !ch.is_control() => {
+                    let advance = match &varied {
+                        Some((face, units)) if Some(id) == primary => face
+                            .glyph_hor_advance(ttf_parser::GlyphId(index))
+                            .map(|a| f32::from(a) * units),
+                        _ => None,
+                    };
+                    (
+                        Some(id),
+                        index,
+                        advance.unwrap_or_else(|| font.metrics_indexed(index, size).advance_width),
+                    )
+                }
                 Some(_) => (None, 0, 0.0),
                 None if ch.is_control() => (None, 0, 0.0),
                 None => (None, 0, size * FALLBACK_ADVANCE),
@@ -415,6 +666,8 @@ impl TextSystem {
                     face,
                     index,
                     x: 0.0,
+                    advance,
+                    ch,
                 },
                 advance,
             ));
@@ -557,20 +810,13 @@ impl TextSystem {
         }
         let mut data = vec![0u8; bitmap_w as usize * bitmap_h as usize];
         let px = spec.size() * scale;
-        let glyph_box = layout.ascent - layout.descent;
         let mut inked = false;
         for (row, line) in layout.lines.iter().enumerate() {
             let top = row as f32 * layout.line_height;
             if top * scale > bitmap_h as f32 {
                 break;
             }
-            let baseline = top + (layout.line_height - glyph_box) / 2.0 + layout.ascent;
-            let free = (width - line.width).max(0.0);
-            let offset = match (spec.align, spec.rtl) {
-                (Align::Center, _) => free / 2.0,
-                (Align::Right, _) | (Align::End, false) | (Align::Start, true) => free,
-                _ => 0.0,
-            };
+            let (offset, baseline) = line_origin(&layout, row, line, spec, width);
             for glyph in &line.glyphs {
                 let Some(face) = glyph.face else { continue };
                 let Some(raster) = self.glyph(face, glyph.index, px) else {
@@ -609,6 +855,123 @@ impl TextSystem {
             height: bitmap_h,
             data,
         })
+    }
+}
+
+/// Horizontal alignment offset and baseline of a laid-out line, relative to
+/// the top-left of its box. Raster and vector painting share this.
+fn line_origin(
+    layout: &Layout,
+    row: usize,
+    line: &Line,
+    spec: &TextSpec,
+    width: f32,
+) -> (f32, f32) {
+    let top = row as f32 * layout.line_height;
+    let glyph_box = layout.ascent - layout.descent;
+    let baseline = top + (layout.line_height - glyph_box) / 2.0 + layout.ascent;
+    let free = (width - line.width).max(0.0);
+    let offset = match (spec.align, spec.rtl) {
+        (Align::Center, _) => free / 2.0,
+        (Align::Right, _) | (Align::End, false) | (Align::Start, true) => free,
+        _ => 0.0,
+    };
+    (offset, baseline)
+}
+
+impl TextSystem {
+    /// Glyphs of text laid out in a CSS-pixel box exactly as rasterize places
+    /// them, in document coordinates. Whitespace and unresolved glyphs are
+    /// omitted.
+    pub fn positioned_glyphs(
+        &mut self,
+        text: &str,
+        spec: &TextSpec,
+        rect: crate::scene::Rect,
+        single_line: bool,
+    ) -> Vec<PositionedGlyph> {
+        if !self.has_fonts() {
+            return Vec::new();
+        }
+        let wrap = if single_line {
+            f32::INFINITY
+        } else {
+            rect.width + 0.5
+        };
+        let layout = self.layout(text, spec, wrap);
+        let mut glyphs = Vec::new();
+        for (row, line) in layout.lines.iter().enumerate() {
+            let (offset, baseline) = line_origin(&layout, row, line, spec, rect.width);
+            for glyph in &line.glyphs {
+                let Some(face) = glyph.face else { continue };
+                if glyph.ch.is_whitespace() || glyph.ch.is_control() {
+                    continue;
+                }
+                glyphs.push(PositionedGlyph {
+                    face,
+                    index: glyph.index,
+                    ch: glyph.ch,
+                    x: rect.x + offset + glyph.x,
+                    baseline: rect.y + baseline,
+                    advance: glyph.advance,
+                    line_top: rect.y + row as f32 * layout.line_height,
+                    line_height: layout.line_height,
+                });
+            }
+        }
+        glyphs
+    }
+
+    /// Caret positions of single-line text: (byte index, x from the text
+    /// start) for every character boundary, ending with (len, width). Uses
+    /// the same shaping and advances as painting.
+    pub fn caret_stops(&mut self, text: &str, spec: &TextSpec) -> Vec<(usize, f32)> {
+        let shaped = self.shape(text, spec);
+        let mut stops = Vec::with_capacity(shaped.len() + 1);
+        let mut pen = 0.0f32;
+        for ((byte, _), (_, _, advance)) in text.char_indices().zip(shaped.iter()) {
+            stops.push((byte, pen));
+            pen += advance;
+        }
+        stops.push((text.len(), pen));
+        stops
+    }
+
+    /// Flatten one glyph of a variable face at the given axis settings.
+    /// Ok(None) means the glyph has no vector outline (empty, bitmap or the
+    /// face is static); the caller keeps the raster path for it.
+    pub fn glyph_outline(
+        &mut self,
+        face: fontdb::ID,
+        index: u16,
+        size: f32,
+        settings: &[(u32, f32)],
+        tolerance: f32,
+    ) -> Result<Option<GlyphOutline>, String> {
+        let Some(data) = self.face_data(face) else {
+            return Ok(None);
+        };
+        let Some(varied) = data.varied(settings) else {
+            return Ok(None);
+        };
+        let glyph = ttf_parser::GlyphId(index);
+        if varied.is_color_glyph(glyph) {
+            return Ok(None);
+        }
+        let size = if size.is_finite() && size > 0.0 {
+            size.min(4096.0)
+        } else {
+            16.0
+        };
+        let mut flattener = crate::outline::Flattener::new(size / data.units_per_em, tolerance);
+        if varied.outline_glyph(glyph, &mut flattener).is_none() {
+            return Ok(None);
+        }
+        match flattener.finish() {
+            Ok(Some((segments, bounds))) => Ok(Some(GlyphOutline { segments, bounds })),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
     }
 }
 
@@ -669,6 +1032,15 @@ pub unsafe extern "C" fn measure_styled(
             line_height: raw.line_height,
             align: Align::from_native(raw.text_align),
             rtl: raw.direction == 1,
+            variations: if raw.font_variations.is_null() {
+                Vec::new()
+            } else {
+                // SAFETY: font_variations holds font_variation_count live entries.
+                (0..raw.font_variation_count.min(16))
+                    .map(|i| unsafe { &*raw.font_variations.add(i) })
+                    .map(|v| (v.tag, v.value))
+                    .collect()
+            },
         };
         with_text(|system| system.measure(&value, &spec, max_width))
     });
@@ -766,5 +1138,76 @@ mod tests {
         let (i, _) = system.measure("iiii", &mono, 1000.0);
         let (m, _) = system.measure("mmmm", &mono, 1000.0);
         assert!((i - m).abs() < 0.5, "monospace advances differ: {i} vs {m}");
+    }
+
+    #[test]
+    fn variable_outlines_follow_the_weight_axis() {
+        let mut system = TextSystem::system();
+        let mut spec = TextSpec::new(40.0);
+        spec.families = vec!["system-ui".into()];
+        let Some(face) = system.primary(&spec) else {
+            return;
+        };
+        let Some(data) = system.face_data(face) else {
+            eprintln!("skipped: default sans face is static");
+            return;
+        };
+        let axis = data
+            .weight_axis()
+            .expect("variable sans faces are chosen for wght");
+        assert!(axis.min <= 200.0 && axis.max >= 800.0, "{axis:?}");
+        // Numeric weights vary the resolved variable face; 400 is its default.
+        spec.weight = 700.0;
+        let (_, settings) = system.uniform_variation(&spec).expect("700 varies");
+        assert_eq!(settings, vec![(WGHT, 700.0)]);
+        spec.weight = 400.0;
+        assert!(system.uniform_variation(&spec).is_none());
+        spec.variations = vec![(axis_tag("wght").unwrap(), 300.0)];
+        let (_, settings) = system
+            .uniform_variation(&spec)
+            .expect("variation settings vary");
+        assert_eq!(
+            settings,
+            vec![(WGHT, 300.0)],
+            "wght settings override font-weight"
+        );
+        let data = system.face_data(face).unwrap();
+        assert_eq!(
+            data.spatial_settings(650.0, &spec.variations),
+            vec![(WGHT, 650.0)]
+        );
+        assert_eq!(data.settings(Some(5000.0), &[])[0].1, axis.max.min(1000.0));
+        assert_eq!(axis_tag("bad"), None);
+        // Heavier instances have wider stems and advances.
+        let glyph = system
+            .layout("l", &TextSpec::new(40.0), f32::INFINITY)
+            .lines[0]
+            .glyphs[0];
+        let width = |system: &mut TextSystem, weight: f32| {
+            let outline = system
+                .glyph_outline(face, glyph.index, 40.0, &[(WGHT, weight)], 0.125)
+                .unwrap()
+                .unwrap();
+            assert!(outline.segments.len().is_multiple_of(4) && !outline.segments.is_empty());
+            outline.bounds[2] - outline.bounds[0]
+        };
+        let thin = width(&mut system, 150.0);
+        let regular = width(&mut system, 400.0);
+        let heavy = width(&mut system, 900.0);
+        assert!(
+            thin < regular && regular < heavy,
+            "{thin} {regular} {heavy}"
+        );
+        let mut bold = TextSpec::new(40.0);
+        bold.weight = 900.0;
+        let (narrow, _) = system.measure("llll", &TextSpec::new(40.0), f32::INFINITY);
+        let (wide, _) = system.measure("llll", &bold, f32::INFINITY);
+        assert!(wide > narrow, "varied advances: {narrow} vs {wide}");
+        // Static faces have no variation data and keep the raster path.
+        assert!(
+            system
+                .glyph_outline(face, glyph.index, 40.0, &[], 0.0)
+                .is_err()
+        );
     }
 }

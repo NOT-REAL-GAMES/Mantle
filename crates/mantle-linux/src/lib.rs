@@ -5,8 +5,12 @@
 //! by mantle-renderer through Vulkan. This crate supplies what the Swift
 //! shells supply on Apple platforms: fetching, text metrics, painting, input
 //! and the window.
+pub mod animation;
+pub mod clipboard;
+pub mod editor;
 pub mod headless;
 pub mod net;
+pub mod outline;
 pub mod page;
 pub mod paint;
 pub mod policy;
