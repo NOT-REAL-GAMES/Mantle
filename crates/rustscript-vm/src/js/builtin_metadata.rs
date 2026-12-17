@@ -151,6 +151,10 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "TypedArray.prototype.get [Symbol.toStringTag]" => 0,
         "ArrayBuffer.prototype.transfer"
         | "ArrayBuffer.prototype.transferToFixedLength"
+        | "SharedArrayBuffer.get [Symbol.species]"
+        | "SharedArrayBuffer.prototype.get byteLength"
+        | "SharedArrayBuffer.prototype.get growable"
+        | "SharedArrayBuffer.prototype.get maxByteLength"
         | "ArrayBuffer.get [Symbol.species]"
         | "ArrayBuffer.prototype.get byteLength"
         | "ArrayBuffer.prototype.get maxByteLength"
@@ -256,9 +260,13 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "[[content.legacyProtoGet]]" => 0,
         "ArrayBuffer"
         | "DataView"
+        | "SharedArrayBuffer"
+        | "SharedArrayBuffer.prototype.grow"
+        | "Atomics.isLockFree"
         | "ArrayBuffer.isView"
         | "ArrayBuffer.prototype.resize"
         | "test262.detachArrayBuffer"
+        | "sharedMemory.export"
         | "DataView.prototype.getInt8"
         | "DataView.prototype.getUint8"
         | "DataView.prototype.getInt16"
@@ -429,6 +437,8 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Math.tanh"
         | "[[content.legacyProtoSet]]" => 1,
         "ArrayBuffer.prototype.slice"
+        | "SharedArrayBuffer.prototype.slice"
+        | "Atomics.load"
         | "DataView.prototype.setInt8"
         | "DataView.prototype.setUint8"
         | "DataView.prototype.setInt16"
@@ -490,6 +500,9 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "Date.prototype.setUTCFullYear"
         | "Date.prototype.setMinutes"
         | "Date.prototype.setUTCMinutes" => 3,
+        "Atomics.add" | "Atomics.and" | "Atomics.exchange" | "Atomics.notify" | "Atomics.or"
+        | "Atomics.store" | "Atomics.sub" | "Atomics.xor" => 3,
+        "Atomics.compareExchange" | "Atomics.wait" | "Atomics.waitAsync" => 4,
         "Date.prototype.setHours" | "Date.prototype.setUTCHours" => 4,
         "Date" | "Date.UTC" => 7,
         // Internal continuation helpers are not exposed as intrinsic methods.
@@ -505,6 +518,7 @@ pub(super) fn is_constructor(name: &str) -> bool {
         name,
         "ArrayBuffer"
             | "DataView"
+            | "SharedArrayBuffer"
             | "Object"
             | "Symbol"
             | "BigInt"
@@ -553,6 +567,7 @@ impl JsRuntime {
             "TypedArray.prototype.get [Symbol.toStringTag]" => "get [Symbol.toStringTag]",
             "Array.get [Symbol.species]"
             | "ArrayBuffer.get [Symbol.species]"
+            | "SharedArrayBuffer.get [Symbol.species]"
             | "TypedArray.get [Symbol.species]"
             | "get Promise[Symbol.species]"
             | "get Map[Symbol.species]"

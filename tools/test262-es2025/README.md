@@ -73,19 +73,27 @@ Execution plans follow the pinned `INTERPRETING.md`:
   applying Annex B Boolean, `typeof` and loose-nullish-equality behavior. These
   trusted capabilities are installed only in test realms, not ordinary page
   realms; `IsHTMLDDA` does not supply DOM `document.all` or HTMLAllCollection.
-- Async requires actual completion notification; cross-realm,
-  shared-memory/agents, GC and CanBlock requirements remain visible even when
-  execution is currently unsupported. Remaining `$262` host operations terminate
-  as unsupported on access, including inside catch blocks. These cases are not
-  removed from the denominator.
+- `$262.agent` starts each agent as a separate runtime on its own thread in
+  the test agent's cluster. `CanBlockIsFalse` and `CanBlockIsTrue` set the test
+  agent's [[CanBlock]], which is true without a flag. Every agent is joined
+  before the verdict, and an agent that ended in an error fails a case that
+  otherwise completed. Agents share the case's heap, fuel and active-time
+  limits. Cases that include `atomicsHelper.js` get a host `setTimeout`, which
+  that helper uses when present; no other case does.
+- Async requires actual completion notification; cross-realm and GC
+  requirements remain visible even when execution is currently unsupported.
+  Remaining `$262` host operations terminate as unsupported on access, including
+  inside catch blocks. These cases are not removed from the denominator.
 
 The async runner observes the unchanged `doneprintHandle.js` print protocol after
 the test starts. Positive async success requires exactly one exact UTF-16
 `Test262:AsyncTestComplete`, no `Test262:AsyncTestFailure:` prefix, and drained VM
 jobs/microtasks. Uncaught exceptions, sticky unsupported operations and fatal
 resource exhaustion still take precedence over an earlier completion marker.
-With no supported external event source, an empty queue without notification is
-an explicit incomplete-test failure, not a fabricated timeout. Parse-negative
+An idle test agent keeps running only while a real event can still arrive: a
+pending host timer, an `Atomics.waitAsync` timeout that has not expired, or a
+live agent that could notify a waiting promise. Otherwise an empty queue without
+notification is an explicit incomplete-test failure, not a fabricated timeout. Parse-negative
 classification still precedes evaluation. Reports retain typed `asyncCompletion`
 evidence under policy `test262-print-closed-queue-quiescence-v1`.
 
@@ -96,8 +104,7 @@ therefore records the total and first eight getter-free rejection summaries
 without changing the verdict. This applies uniformly, with no source/ID exceptions.
 A handler attached during the same checkpoint clears its pending diagnostic.
 It does not weaken failure notifications, missing/duplicate completion checks,
-or actual runtime exceptions. Waiting for external services would require a
-different completion policy; agents and unavailable hosts remain explicit.
+or actual runtime exceptions. Unavailable hosts remain explicit.
 
 The package stores every selected original test source once with its metadata
 and variant list. All pinned fixture/data resources are stored once as base64,
@@ -159,7 +166,7 @@ The UI retains compact source paths, verdicts and bounded reasons, with full
 evidence in the native report. Navigation cancels and backgrounding pauses the
 worker. Full native self-tests have a separate two-hour suite deadline; the
 six-second active-work per-case deadline and global VM profile remain unchanged.
-Remaining host services (realms, agents, GC) are further work.
+Remaining host services (realms, GC) are further work.
 
 ### Harness capability admission
 

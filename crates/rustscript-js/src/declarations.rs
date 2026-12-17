@@ -86,8 +86,9 @@ impl Compiler<'_> {
             || function.r#async
             || f.function.strict
             || f.annex_blocked.contains_key(&name)
-            // A function's own `arguments` binding is never replaced.
-            || name == "arguments" && f.function.name != "<script>"
+            // A function's own `arguments` binding is never replaced. An
+            // arrow function has none, so the bridge creates its own binding.
+            || name == "arguments" && f.function.name != "<script>" && !f.function.arrow
         {
             return Ok(());
         }

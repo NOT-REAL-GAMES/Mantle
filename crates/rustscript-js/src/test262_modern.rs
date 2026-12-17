@@ -5,8 +5,9 @@
 //! diagnostics retain that explicit line/byte offset. One fresh realm executes
 //! all harness scripts and the test, with unchanged production compiler/VM limits.
 //! A module test loads its imports from the request's `resources` (the fixtures
-//! of its own directory) and itself; nothing is read from disk. Agents remain
-//! an explicit blocker. Async cases
+//! of its own directory) and itself; nothing is read from disk. `$262.agent`
+//! starts each agent as a separate runtime on its own thread in the test
+//! agent's cluster (see `test262_agents.rs`). Async cases
 //! require the unchanged harness print protocol after the VM job and microtasks
 //! drain; quiescence without notification is an explicit incomplete-test failure. The runner's $262 object exposes its actual realm global and the
 //! VM's real buffer-detach operation and branded callable IsHTMLDDA object.
@@ -19,10 +20,13 @@ use crate::test262::{
 use crate::{CompileGoal, CompileLimits, CompilePhase, SourceTrust, compile_profiled};
 use rustscript_vm::js::{
     JsActiveClock, JsDynamicFunction, JsError, JsException, JsHost, JsLimits, JsModuleSource,
-    JsProgram, JsRunResult, JsRuntime, JsValue,
+    JsProgram, JsRunResult, JsRuntime, JsSharedCluster, JsValue,
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[path = "test262_agents.rs"]
+mod agents;
 
 pub const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
 /// Fixtures of one test directory; the largest pinned directory has 85.
@@ -30,6 +34,10 @@ const MAX_RESOURCES: usize = 256;
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HARNESS: usize = 64;
+const MAX_TIMERS: usize = 256;
+const MAX_TIMER_DELAY: Duration = Duration::from_secs(60);
+/// How long an idle test agent sleeps before it looks for work again.
+const IDLE_SLICE: Duration = Duration::from_millis(20);
 const STRICT_PREFIX: &str = "\"use strict\";\n";
 const HOST_SOURCE: &str = r#"
 Object.defineProperty(globalThis, '$262', {value:{}, writable:true, configurable:true});
@@ -38,7 +46,16 @@ Object.defineProperty($262, 'detachArrayBuffer', {value:__mantle262Detach, writa
 Object.defineProperty($262, 'createRealm', {get:__mantle262MissingHost, configurable:true});
 Object.defineProperty($262, 'evalScript', {get:__mantle262MissingHost, configurable:true});
 Object.defineProperty($262, 'gc', {get:__mantle262MissingHost, configurable:true});
-Object.defineProperty($262, 'agent', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'agent', {value:(function(start, broadcast, getReport, sleep, now, exported, S) {
+  return {
+    start: function(source) { start(S(source)); },
+    broadcast: function(buffer, value) { broadcast(exported(buffer), value); },
+    getReport: function() { return getReport(); },
+    sleep: function(milliseconds) { sleep(+milliseconds); },
+    monotonicNow: function() { return now(); }
+  };
+})(__mantle262AgentStart, __mantle262AgentBroadcast, __mantle262AgentGetReport, __mantle262AgentSleep,
+   __mantle262AgentNow, __mantle262Exported, String), writable:true, configurable:true});
 Object.defineProperty($262, 'IsHTMLDDA', {value:__mantle262IsHTMLDDA, writable:true, configurable:true});
 Object.defineProperty($262, 'AbstractModuleSource', {get:__mantle262MissingHost, configurable:true});
 Object.defineProperty(globalThis, 'print', {value:(function(S, emit) {
@@ -48,6 +65,12 @@ delete globalThis.__mantle262MissingHost;
 delete globalThis.__mantle262Print;
 delete globalThis.__mantle262Detach;
 delete globalThis.__mantle262IsHTMLDDA;
+delete globalThis.__mantle262AgentStart;
+delete globalThis.__mantle262AgentBroadcast;
+delete globalThis.__mantle262AgentGetReport;
+delete globalThis.__mantle262AgentSleep;
+delete globalThis.__mantle262AgentNow;
+delete globalThis.__mantle262Exported;
 "#;
 const HOST_URL: &str = "test262:host-setup";
 const ERRORS: &[&str] = &[
@@ -581,6 +604,15 @@ struct ModernHost {
     /// cannot (no `resources` member) makes every other import unsupported
     /// instead of a load failure the test could observe.
     modules_delivered: bool,
+    /// The test agent's side of `$262.agent`.
+    agents: Option<agents::Agents>,
+    /// Set in a started agent's own realm instead.
+    agent: Option<agents::AgentSide>,
+    /// Pending `setTimeout` callbacks of the test agent, in call order.
+    timers: Vec<(Instant, JsValue)>,
+    /// Time host calls spent blocked (sleeps and agent handshakes) since the
+    /// runner last collected it.
+    blocked: Duration,
 }
 /// Resolves a relative specifier against the URL of the importing file.
 fn resolve_specifier(referrer: &str, specifier: &str) -> Option<String> {
@@ -643,11 +675,26 @@ impl JsHost for ModernHost {
             Err(JsException::type_error("unsupported module type"))
         }
     }
+    fn roots(&self) -> Vec<JsValue> {
+        let receive = self.agent.as_ref().and_then(|agent| agent.receive.clone());
+        self.timers
+            .iter()
+            .map(|(_, callback)| callback.clone())
+            .chain(receive)
+            .collect()
+    }
+    // What the agents of this cluster used is this job's work too: one
+    // allowance covers the whole cluster.
     fn take_external_active_time(&mut self) -> Duration {
-        self.compiler.take_external_active_time()
+        let agents = self
+            .agents
+            .as_ref()
+            .map_or(Duration::ZERO, agents::Agents::take_time);
+        self.compiler.take_external_active_time() + agents
     }
     fn take_charged_units(&mut self) -> u64 {
-        std::mem::take(&mut self.charged)
+        let agents = self.agents.as_ref().map_or(0, agents::Agents::take_units);
+        std::mem::take(&mut self.charged).saturating_add(agents)
     }
     fn call(
         &mut self,
@@ -655,7 +702,63 @@ impl JsHost for ModernHost {
         _this: &JsValue,
         args: &[JsValue],
     ) -> Result<JsValue, JsException> {
+        if name.starts_with("test262.agent.") {
+            if let Some(agent) = &mut self.agent {
+                return agent.call(name, args);
+            }
+            let Some(agents) = &mut self.agents else {
+                return Err(JsException::resource("Test262 agents are not available"));
+            };
+            let started = Instant::now();
+            let result = match (name, args) {
+                ("test262.agent.start", [JsValue::String(source)]) => {
+                    agents.start(String::from_utf16_lossy(source))?;
+                    Ok(JsValue::Undefined)
+                }
+                ("test262.agent.broadcast", [JsValue::Number(token), rest @ ..]) => {
+                    let handle = agents
+                        .cluster()
+                        .take_exported(*token as u64)
+                        .ok_or_else(|| JsException::resource("invalid Test262 broadcast"))?;
+                    let payload = agents::Payload::from_value(rest.first())?;
+                    agents.broadcast(handle, payload)?;
+                    Ok(JsValue::Undefined)
+                }
+                ("test262.agent.getReport", _) => Ok(agents
+                    .report()
+                    .map_or(JsValue::Null, |text| JsValue::String(text.into()))),
+                ("test262.agent.sleep", [JsValue::Number(milliseconds)]) => {
+                    agents.sleep(*milliseconds)?;
+                    Ok(JsValue::Undefined)
+                }
+                ("test262.agent.monotonicNow", _) => Ok(JsValue::Number(agents.now())),
+                _ => Err(JsException::resource("invalid Test262 agent host input")),
+            };
+            if !name.ends_with("Now") && !name.ends_with("getReport") {
+                self.blocked += started.elapsed();
+            }
+            return result;
+        }
         match name {
+            "test262.setTimeout" => {
+                let Some(callback) = args.first() else {
+                    return Err(JsException::resource("invalid Test262 timer"));
+                };
+                if self.timers.len() >= MAX_TIMERS {
+                    return Err(JsException::resource("Test262 timer limit exceeded"));
+                }
+                let delay = match args.get(1) {
+                    Some(JsValue::Number(delay)) if *delay > 0.0 => {
+                        Duration::try_from_secs_f64(delay / 1000.0).unwrap_or(MAX_TIMER_DELAY)
+                    }
+                    _ => Duration::ZERO,
+                };
+                self.timers.push((
+                    Instant::now() + delay.min(MAX_TIMER_DELAY),
+                    callback.clone(),
+                ));
+                Ok(JsValue::Undefined)
+            }
             "test262.missingHost" => {
                 let message = "Requested Test262 $262 host capability is not implemented";
                 self.missing = Some(("$262", message.into()));
@@ -923,18 +1026,6 @@ impl ModernTest262Runner {
                     );
                     return Some(self.unsupported("test_runtime", &reason, "host"));
                 }
-                if self
-                    .request
-                    .flags
-                    .iter()
-                    .any(|f| f == "CanBlockIsFalse" || f == "CanBlockIsTrue")
-                {
-                    return Some(self.unsupported(
-                        "test_runtime",
-                        "Agent [[CanBlock]] constraints are not implemented",
-                        "agent",
-                    ));
-                }
                 if let Some(flag) = self
                     .request
                     .flags
@@ -948,6 +1039,8 @@ impl ModernTest262Runner {
                             "non-deterministic",
                             "generated",
                             "async",
+                            "CanBlockIsFalse",
+                            "CanBlockIsTrue",
                         ]
                         .contains(&f.as_str())
                     })
@@ -972,7 +1065,47 @@ impl ModernTest262Runner {
                 Err(error) => Some(self.finish(error.report("host_setup"))),
             },
             Phase::InstallHost => {
-                let mut runtime = JsRuntime::new(JsLimits::default());
+                let limits = JsLimits::default();
+                let heap_bytes = limits.heap_bytes;
+                let mut runtime = JsRuntime::new(limits);
+                // The test agent owns its cluster: shared blocks draw on the
+                // same heap allowance as its local heap. The agent may block
+                // unless the test asks for one that cannot.
+                let can_block = !self.request.flags.iter().any(|f| f == "CanBlockIsFalse");
+                let cluster = JsSharedCluster::new(heap_bytes);
+                self.host.agents = Some(agents::Agents::new(cluster.clone()));
+                if let Err(error) = runtime.enable_shared_memory(cluster, true, can_block) {
+                    let report = runtime_failure(&runtime, &error, "host_setup");
+                    self.runtime = Some(runtime);
+                    return Some(self.finish(report));
+                }
+                for (global, callback) in [
+                    ("__mantle262AgentStart", "test262.agent.start"),
+                    ("__mantle262AgentBroadcast", "test262.agent.broadcast"),
+                    ("__mantle262AgentGetReport", "test262.agent.getReport"),
+                    ("__mantle262AgentSleep", "test262.agent.sleep"),
+                    ("__mantle262AgentNow", "test262.agent.monotonicNow"),
+                ] {
+                    runtime.define_global(global, JsValue::HostFunction(callback.into()));
+                }
+                // atomicsHelper.js replaces a missing setTimeout with a
+                // promise loop that polls Date.now(), which spends the whole
+                // active-time allowance waiting. Cases that include it get a
+                // host timer, as the harness allows; no other case does.
+                if self.includes("atomicsHelper.js") {
+                    runtime.define_global(
+                        "setTimeout",
+                        JsValue::HostFunction("test262.setTimeout".into()),
+                    );
+                }
+                match runtime.create_shared_buffer_exporter() {
+                    Ok(exported) => runtime.define_global("__mantle262Exported", exported),
+                    Err(error) => {
+                        let report = runtime_failure(&runtime, &error, "host_setup");
+                        self.runtime = Some(runtime);
+                        return Some(self.finish(report));
+                    }
+                }
                 runtime.define_global(
                     "__mantle262MissingHost",
                     JsValue::HostFunction("test262.missingHost".into()),
@@ -1171,17 +1304,32 @@ impl ModernTest262Runner {
         };
         Some(self.finish(report))
     }
+    fn includes(&self, name: &str) -> bool {
+        self.request.metadata["includes"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|entry| entry == name))
+    }
     fn run_slice(&mut self, phase: &str) -> Option<Result<(), Value>> {
         let runtime = self.runtime.as_mut().expect("installed modern realm");
+        let cluster = runtime.shared_cluster();
+        let seen = cluster.as_ref().map_or(0, JsSharedCluster::events);
         let before = runtime.stats().external_active_micros;
+        let started = Instant::now();
         let result = runtime.run(&mut self.host);
+        // A CPU clock does not see time spent blocked. Count it here, so a
+        // case that only waits still meets the embedding's case deadline.
+        let mut blocked = std::mem::take(&mut self.host.blocked);
+        if runtime.is_parked() {
+            blocked = blocked.max(started.elapsed());
+        }
         if self.uses_thread_cpu {
-            self.active_time += Duration::from_micros(
-                runtime
-                    .stats()
-                    .external_active_micros
-                    .saturating_sub(before),
-            );
+            self.active_time += blocked
+                + Duration::from_micros(
+                    runtime
+                        .stats()
+                        .external_active_micros
+                        .saturating_sub(before),
+                );
         }
         if matches!(&result, Ok(_) | Err(JsError::Exception { .. }))
             && let Some(report) = unsupported_evidence(runtime, phase)
@@ -1197,6 +1345,43 @@ impl ModernTest262Runner {
             let mut report = error.report(phase);
             report["dynamicCompilation"] = json!(true);
             return Some(Err(report));
+        }
+        // An idle test agent still has work coming while a timer is pending,
+        // a timed Atomics.waitAsync has not expired, or an agent that could
+        // notify a waiting promise is alive. Run the timers that are due, or
+        // sleep until the next one, a timeout or a notification.
+        if matches!(result, Ok(JsRunResult::Idle)) {
+            let now = Instant::now();
+            if let Some(due) = self.host.timers.iter().position(|(at, _)| *at <= now) {
+                let (_, callback) = self.host.timers.remove(due);
+                return match runtime.enqueue_call(callback, JsValue::Undefined, Vec::new()) {
+                    Ok(()) => None,
+                    Err(error) => Some(Err(runtime_failure(runtime, &error, phase))),
+                };
+            }
+            let timer = self.host.timers.iter().map(|(at, _)| *at).min();
+            let waiting = runtime.pending_async_waits() != 0
+                && self.host.agents.as_ref().is_some_and(|a| a.any_alive());
+            let next = [timer, runtime.next_wait_deadline()]
+                .into_iter()
+                .flatten()
+                .min();
+            if next.is_some() || waiting {
+                let sleep = next.map_or(IDLE_SLICE, |at| {
+                    at.saturating_duration_since(now).min(IDLE_SLICE)
+                });
+                let started = Instant::now();
+                match &cluster {
+                    Some(cluster) => {
+                        cluster.wait_event(seen, sleep);
+                    }
+                    None => std::thread::sleep(sleep),
+                }
+                if self.uses_thread_cpu {
+                    self.active_time += started.elapsed();
+                }
+                return None;
+            }
         }
         match result {
             Ok(JsRunResult::Idle) => match runtime
@@ -1236,6 +1421,23 @@ impl ModernTest262Runner {
         }
     }
     fn finish(&mut self, mut report: Value) -> Value {
+        // Every agent is stopped and joined before the verdict. An agent that
+        // ended in an error fails a case that otherwise completed: its error
+        // is not something the test can observe, so it is never a pass.
+        if let Some(mut agents) = self.host.agents.take() {
+            let (started, failures) = agents.finish();
+            if started != 0 {
+                let failed = failures.len();
+                if report["status"] == "ok"
+                    && let Some((category, message)) = failures.into_iter().next()
+                {
+                    report = json!({"status":"error","phase":"test_runtime","category":category,
+                        "message":format!("Test262 agent failed: {message}")});
+                }
+                report["agents"] = json!({"policy":"test262-agent-threads-joined-v1",
+                    "started":started,"failed":failed});
+            }
+        }
         report["protocolVersion"] = json!(2);
         report["harnessCapabilityPolicy"] = json!(HARNESS_CAPABILITY_POLICY);
         report["variant"] = json!(self.request.variant);
@@ -1347,15 +1549,11 @@ mod tests {
     #[test]
     fn test_and_earlier_harness_cannot_repair_missing_prerequisite_after_preflight() {
         for (name, missing, repair) in [
+            ("temporalHelpers.js", "Temporal", "globalThis.Temporal={};"),
             (
-                "wellKnownIntrinsicObjects.js",
-                "Atomics",
-                "globalThis.Atomics={};",
-            ),
-            (
-                "testAtomics.js",
-                "SharedArrayBuffer",
-                "globalThis.SharedArrayBuffer=function(){};globalThis.Atomics={};",
+                "testIntl.js",
+                "Intl.Collator",
+                "globalThis.Intl={Collator:function(){},NumberFormat:function(){},DateTimeFormat:function(){}};",
             ),
         ] {
             let mut request = with_include(
@@ -1442,8 +1640,8 @@ mod tests {
             assert_eq!(report["sourceURL"], format!("test262:harness/{name}"));
         }
         for (name, missing) in [
-            ("wellKnownIntrinsicObjects.js", "Atomics"),
-            ("testAtomics.js", "SharedArrayBuffer"),
+            ("temporalHelpers.js", "Temporal"),
+            ("testIntl.js", "Intl.Collator"),
         ] {
             let report = case(with_include(
                 input("", "sloppy"),
@@ -1760,7 +1958,7 @@ mod tests {
         assert_eq!(report["harnessScriptsCompleted"], 0);
     }
     #[test]
-    fn async_requires_notification_and_agent_constraints_remain_unsupported() {
+    fn async_requires_notification_and_can_block_flags_set_the_agent() {
         let mut request = input("0;", "sloppy");
         request["metadata"]["flags"] = json!(["async"]);
         request["harness"]
@@ -1774,11 +1972,136 @@ mod tests {
         let mut request = input("0;", "raw");
         request["metadata"]["flags"] = json!(["raw", "async"]);
         category(&case(request), "fail");
-        for flag in ["CanBlockIsFalse", "CanBlockIsTrue"] {
-            let mut request = input("0;", "sloppy");
-            request["metadata"]["flags"] = json!([flag]);
-            category(&case(request), "unsupported");
+        // [[CanBlock]] comes from the flag and defaults to true.
+        let wait = "var result;try{result=Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,0);}\
+            catch(e){result=e.constructor===TypeError?'TypeError':'other';}";
+        for (flags, expected) in [
+            (json!(["CanBlockIsFalse"]), "TypeError"),
+            (json!(["CanBlockIsTrue"]), "timed-out"),
+            (json!([]), "timed-out"),
+        ] {
+            let source = format!("{wait}if(result!=='{expected}')throw new Error(result);");
+            let mut request = input(&source, "sloppy");
+            request["metadata"]["flags"] = flags;
+            category(&case(request), "pass");
         }
+    }
+    const AGENT: &str = "$262.agent.receiveBroadcast(function(buffer,amount){\
+        var view=new Int32Array(buffer);Atomics.add(view,1,amount);\
+        $262.agent.report('woke:'+Atomics.wait(view,0,0));$262.agent.leaving();});";
+    #[test]
+    fn agents_share_memory_on_their_own_threads_and_are_joined() {
+        let source = format!(
+            "var buffer=new SharedArrayBuffer(8),view=new Int32Array(buffer);\
+            $262.agent.start({AGENT:?});$262.agent.start({AGENT:?});\
+            $262.agent.broadcast(buffer,7);\
+            while(Atomics.load(view,1)!==14)$262.agent.sleep(1);\
+            var woken=0;while(woken<2){{woken+=Atomics.notify(view,0);$262.agent.sleep(1);}}\
+            var reports=[];while(reports.length<2){{var report=$262.agent.getReport();\
+              if(report===null)$262.agent.sleep(1);else reports.push(report);}}\
+            if(reports.join()!=='woke:ok,woke:ok'||$262.agent.getReport()!==null)throw new Error(reports);\
+            if(typeof $262.agent.monotonicNow()!=='number'||typeof setTimeout!=='undefined')throw new Error('host');"
+        );
+        let report = case(input(&source, "sloppy"));
+        category(&report, "pass");
+        assert_eq!(report["agents"]["started"], 2);
+        assert_eq!(report["agents"]["failed"], 0);
+        // The agents' work is charged to the test agent's job.
+        assert!(
+            report["statistics"]["chargedUnits"].as_u64().unwrap()
+                > report["statistics"]["instructions"].as_u64().unwrap()
+        );
+        // A case that starts no agent reports none.
+        assert!(case(input("$262.agent;", "sloppy"))["agents"].is_null());
+    }
+    #[test]
+    fn blocked_time_counts_toward_the_case_deadline() {
+        // A case that only waits uses no CPU. Its embedding still sees time
+        // pass, and dropping the runner ends the wait.
+        let mut runner = start(input(
+            "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);",
+            "sloppy",
+        ));
+        let started = Instant::now();
+        while runner.active_time() < Duration::from_millis(100) {
+            assert!(runner.step().is_none());
+            assert!(started.elapsed() < Duration::from_secs(30));
+        }
+        drop(runner);
+        let mut runner = start(input("$262.agent.sleep(60);", "sloppy"));
+        category(&finish(&mut runner), "pass");
+        assert!(runner.active_time() >= Duration::from_millis(60));
+        let report = case(input("$262.agent.sleep(60001);", "sloppy"));
+        category(&report, "resource");
+    }
+    #[test]
+    fn a_failed_agent_fails_a_case_that_otherwise_completed() {
+        let wait = "var report;while((report=$262.agent.getReport())===null)$262.agent.sleep(1);";
+        let report = case(input(
+            &format!(
+                "$262.agent.start(\"$262.agent.report('up');throw new RangeError('agent');\");{wait}"
+            ),
+            "sloppy",
+        ));
+        category(&report, "fail");
+        assert_eq!(report["category"], "runtime");
+        assert_eq!(report["agents"]["failed"], 1);
+        assert!(report["message"].as_str().unwrap().contains("agent"));
+        // An agent that is still blocked when the test ends is stopped, not failed.
+        let report = case(input(
+            &format!(
+                "$262.agent.start(\"$262.agent.report('up');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);\");{wait}"
+            ),
+            "sloppy",
+        ));
+        category(&report, "pass");
+        assert_eq!(report["agents"]["started"], 1);
+        // Only a shared buffer and a Number or BigInt cross to an agent.
+        for source in [
+            "$262.agent.broadcast(new ArrayBuffer(4));",
+            "$262.agent.broadcast(new SharedArrayBuffer(4),{});",
+        ] {
+            let report = case(input(
+                &format!(
+                    "var threw=false;try{{{source}}}catch(e){{threw=e instanceof TypeError;}}if(!threw)throw new Error('accepted');"
+                ),
+                "sloppy",
+            ));
+            category(&report, "pass");
+        }
+    }
+    #[test]
+    fn timers_and_timed_async_waits_keep_an_idle_test_agent_running() {
+        let request = with_include(
+            async_input(
+                "var order=[];setTimeout(function(){order.push('late');\
+                    $DONE(order.join()==='early,late'?undefined:order.join());},20);\
+                setTimeout(function(){order.push('early');},1);",
+            ),
+            "atomicsHelper.js",
+            "",
+        );
+        let report = case(request);
+        category(&report, "pass");
+        // The host timer exists only for cases that include atomicsHelper.js.
+        category(
+            &case(input(
+                "if(typeof setTimeout!=='undefined')throw new Error('timer');",
+                "sloppy",
+            )),
+            "pass",
+        );
+        let report = case(async_input(
+            "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)),0,0,10).value\
+                .then(function(value){$DONE(value==='timed-out'?undefined:value);});",
+        ));
+        category(&report, "pass");
+        // Nothing can settle an unbounded wait once no agent is alive.
+        let report = case(async_input(
+            "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)),0,0).value.then($DONE);",
+        ));
+        category(&report, "fail");
+        assert_eq!(report["category"], "async");
     }
     fn async_input(source: &str) -> Value {
         let mut request = input(source, "sloppy");
@@ -1911,7 +2234,6 @@ mod tests {
             "try{globalThis['$'+'262']['create'+'Realm'];}catch(e){}",
             "try{eval('$262.evalScript');}catch(e){}",
             "try{$262.gc();}catch(e){}",
-            "try{$262.agent;}catch(e){}",
             "try{$262.AbstractModuleSource;}catch(e){}",
         ] {
             let report = case(input(source, "sloppy"));
