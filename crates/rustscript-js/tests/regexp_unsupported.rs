@@ -253,7 +253,7 @@ fn modern_negative_and_optional_probes_cannot_pass_on_missing_regex_features() {
 #[test]
 fn real_resource_failure_is_primary_with_secondary_unsupported_evidence() {
     let report = modern(
-        &format!("try{{{PROBE}}}catch(e){{}}new RegExp('x'.repeat(4097));"),
+        &format!("try{{{PROBE}}}catch(e){{}}new RegExp('x'.repeat(16385));"),
         None,
     );
     assert_eq!(report["verdict"]["category"], "resource", "{report}");

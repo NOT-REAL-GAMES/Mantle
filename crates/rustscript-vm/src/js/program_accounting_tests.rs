@@ -115,10 +115,10 @@ fn invalid_and_over_count_programs_never_enter_cached_storage() {
 #[test]
 fn helper_provenance_is_private_bounded_and_survives_collection() {
     let mut runtime = JsRuntime::new(JsLimits::default());
-    assert_eq!(std::mem::size_of_val(&runtime.helper_programs), 32);
+    assert_eq!(std::mem::size_of_val(&*runtime.helper_programs), 32);
     let initial = runtime.stats.owned_heap_bytes;
     let mut admitted = 0;
-    while runtime.programs.len() < MAX_PROGRAMS {
+    while runtime.programs.len() < runtime.limits.programs {
         let index = runtime.programs.len();
         let mut program = constant_program(0);
         // An ordinary admitted program can choose this URL but cannot set bits.
@@ -135,7 +135,7 @@ fn helper_provenance_is_private_bounded_and_survives_collection() {
             index.is_multiple_of(2)
         );
     }
-    let provenance = runtime.helper_programs;
+    let provenance = runtime.helper_programs.clone();
     runtime.collect();
     assert_eq!(runtime.helper_programs, provenance);
     assert_eq!(runtime.stats.owned_heap_bytes, initial + admitted);
@@ -144,6 +144,38 @@ fn helper_provenance_is_private_bounded_and_survives_collection() {
         Err(JsError::Resource(_))
     ));
     assert_eq!(runtime.helper_programs, provenance);
+}
+
+#[test]
+fn the_program_count_and_helper_provenance_follow_the_limits() {
+    let mut runtime = JsRuntime::new(JsLimits {
+        programs: 300,
+        ..JsLimits::default()
+    });
+    assert_eq!(std::mem::size_of_val(&*runtime.helper_programs), 40);
+    while runtime.programs.len() < 300 {
+        let helper = runtime.programs.len() >= 256;
+        let id = if helper {
+            runtime.add_helper_program(constant_program(0)).unwrap()
+        } else {
+            runtime.add_program(constant_program(0)).unwrap()
+        };
+        assert_eq!(
+            runtime.helper_programs[id as usize / 64] & (1 << (id % 64)) != 0,
+            helper
+        );
+    }
+    assert_eq!(runtime.program_count(), 300);
+    assert!(matches!(
+        runtime.add_program(constant_program(0)),
+        Err(JsError::Resource(_))
+    ));
+    // One provenance bit for each program the conformance profile admits.
+    let conformance = JsRuntime::new(JsLimits::conformance());
+    assert_eq!(
+        std::mem::size_of_val(&*conformance.helper_programs),
+        16 * 1024
+    );
 }
 
 #[test]

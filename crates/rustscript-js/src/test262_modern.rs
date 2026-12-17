@@ -3,7 +3,11 @@
 //! A request contains unchanged test source and separately ordered harness
 //! scripts. Only strict variants receive the prefix mandated by INTERPRETING.md;
 //! diagnostics retain that explicit line/byte offset. One fresh realm executes
-//! all harness scripts and the test, with unchanged production compiler/VM limits.
+//! all harness scripts and the test, with unchanged production compiler limits
+//! and the VM limit profile the request names in `limitProfile`: the production
+//! profile of a page realm unless it asks for `conformance`, the larger budget
+//! of `JsLimits::conformance`. Every report names its profile, and a
+//! conformance report says whether the case stayed within the production one.
 //! A module test loads its imports from the request's `resources` (the fixtures
 //! of its own directory) and itself; nothing is read from disk. `$262.agent`
 //! starts each agent as a separate runtime on its own thread in the test
@@ -133,6 +137,38 @@ struct Request {
     metadata: Value,
     flags: Vec<String>,
     host_requirements: Vec<String>,
+    limit_profile: LimitProfile,
+}
+/// The VM limits one case runs under. The sender chooses; nothing about the
+/// test, its path or an earlier outcome does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LimitProfile {
+    Production,
+    Conformance,
+}
+impl LimitProfile {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Production => "production",
+            Self::Conformance => "conformance",
+        }
+    }
+    fn limits(self) -> JsLimits {
+        match self {
+            Self::Production => JsLimits::default(),
+            Self::Conformance => JsLimits::conformance(),
+        }
+    }
+}
+/// Whether a finished case stayed within the production profile, from the
+/// runtime's own peaks. Fuel, heap and programs are exact; active time is
+/// the measured one.
+fn within_production_limits(runtime: &JsRuntime) -> bool {
+    let (stats, production) = (runtime.stats(), JsLimits::default());
+    stats.max_job_charged_units <= production.fuel
+        && u128::from(stats.max_job_active_micros) <= production.active_time.as_micros()
+        && stats.peak_heap_bytes <= production.heap_bytes
+        && runtime.program_count() <= production.programs
 }
 fn string<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
     value[name]
@@ -277,7 +313,13 @@ fn request(input: &[u8]) -> Result<Request, String> {
     if variant == "strict" && test.source.len() + STRICT_PREFIX.len() > MAX_SOURCE_BYTES {
         return Err("strict transformed source exceeds the production source byte limit".into());
     }
+    let limit_profile = match value.get("limitProfile").map(Value::as_str) {
+        None | Some(Some("production")) => LimitProfile::Production,
+        Some(Some("conformance")) => LimitProfile::Conformance,
+        Some(_) => return Err("limitProfile must be production or conformance".into()),
+    };
     Ok(Request {
+        limit_profile,
         test,
         harness,
         resources_delivered: value.get("resources").is_some(),
@@ -437,7 +479,9 @@ pub fn classify_result(metadata: &Value, result: &Value) -> Value {
 // Optional branch families are required when their omission could silently
 // reduce coverage. Intl/Temporal additions to the intrinsic inventory remain
 // outside the ES2025 core contract. Sources are neither rewritten nor skipped.
-const HARNESS_CAPABILITY_POLICY: &str = "test262-6a73fa8f-es2025-helper-prerequisites-v1";
+// v2: temporalHelpers.js requires Temporal only for a test that declares the
+// Temporal feature (see feature_prerequisites).
+const HARNESS_CAPABILITY_POLICY: &str = "test262-6a73fa8f-es2025-helper-prerequisites-v2";
 fn harness_prerequisites(name: &str) -> &'static [(&'static str, bool)] {
     // true means callable, false means present non-null data. Inspection never
     // invokes getters. These are trusted intrinsic paths, not authored code.
@@ -562,7 +606,7 @@ fn harness_prerequisites(name: &str) -> &'static [(&'static str, bool)] {
             ("Intl.DateTimeFormat", true),
             ("Symbol.toPrimitive", false),
         ],
-        "temporalHelpers.js" => &[("Temporal", false), ("Symbol", true), ("Proxy", true)],
+        "temporalHelpers.js" => &[("Symbol", true), ("Proxy", true)],
         "sm/non262-TypedArray-shell.js" => &[
             ("Reflect.apply", true),
             ("Reflect.construct", true),
@@ -598,6 +642,22 @@ fn harness_prerequisites(name: &str) -> &'static [(&'static str, bool)] {
         // particular promiseHelper compares records without requiring Promise,
         // compareIterator consumes a supplied iterator without constructing one,
         // and proxyTrapsHelper creates handler objects without requiring Proxy.
+        _ => &[],
+    }
+}
+/// Prerequisites of a helper that hold only for a test declaring a feature.
+/// temporalHelpers.js also defines generic observers (`toPrimitiveObserver`,
+/// `propertyBagObserver`) that tests outside Temporal include, and loading it
+/// touches no Temporal intrinsic. A test that declares the Temporal feature
+/// still needs the global before any source runs.
+fn feature_prerequisites(name: &str, features: &Value) -> &'static [(&'static str, bool)] {
+    let declares = |feature: &str| {
+        features
+            .as_array()
+            .is_some_and(|features| features.iter().any(|f| f == feature))
+    };
+    match name {
+        "temporalHelpers.js" if declares("Temporal") => &[("Temporal", false)],
         _ => &[],
     }
 }
@@ -1100,7 +1160,7 @@ impl ModernTest262Runner {
                 Err(error) => Some(self.finish(error.report("host_setup"))),
             },
             Phase::InstallHost => {
-                let limits = JsLimits::default();
+                let limits = self.request.limit_profile.limits();
                 let heap_bytes = limits.heap_bytes;
                 let mut runtime = JsRuntime::new(limits);
                 // The test agent owns its cluster: shared blocks draw on the
@@ -1279,8 +1339,10 @@ impl ModernTest262Runner {
         let runtime = self.runtime.as_ref().expect("fresh modern realm");
         // Check every actually supplied include before executing any harness.
         // A test or earlier helper cannot repair/shadow a missing intrinsic.
+        let features = &self.request.metadata["features"];
         for name in &self.request.harness_names {
-            for (path, callable) in harness_prerequisites(name) {
+            let conditional = feature_prerequisites(name, features);
+            for (path, callable) in harness_prerequisites(name).iter().chain(conditional) {
                 if !has_harness_intrinsic(runtime, path, *callable) {
                     return Some(json!({"status":"error","phase":"host_setup",
                         "category":"unsupported","missingCapability":path,
@@ -1511,8 +1573,15 @@ impl ModernTest262Runner {
                 "quiescent":self.runtime.as_ref().is_some_and(JsRuntime::is_idle),
             });
         }
+        report["limitProfile"] = json!(self.request.limit_profile.name());
         if let Some(runtime) = &self.runtime {
             report["statistics"] = statistics(runtime);
+        }
+        if self.request.limit_profile == LimitProfile::Conformance {
+            // A case that ended before a realm existed, such as an expected
+            // parse error, used none of the VM's budget.
+            let within = self.runtime.as_ref().is_none_or(within_production_limits);
+            report["withinProductionLimits"] = json!(within);
         }
         report["printOutput"] = json!(std::mem::take(&mut self.host.prints));
         report["hostOutputUnits"] = json!(self.host.print_units);
@@ -1615,6 +1684,7 @@ mod tests {
             request["harness"][0]["source"] = json!(format!(
                 "var order='a';{repair}print('earlier harness ran');"
             ));
+            request["metadata"]["features"] = json!(["Temporal"]);
             let report = case(request);
             category(&report, "unsupported");
             assert_eq!(report["phase"], "host_setup");
@@ -1694,11 +1764,13 @@ mod tests {
             ("temporalHelpers.js", "Temporal"),
             ("testIntl.js", "Intl.Collator"),
         ] {
-            let report = case(with_include(
+            let mut request = with_include(
                 input("", "sloppy"),
                 name,
                 "throw new Error('must not run');",
-            ));
+            );
+            request["metadata"]["features"] = json!(["Temporal"]);
+            let report = case(request);
             category(&report, "unsupported");
             assert_eq!(report["missingCapability"], missing, "{report}");
             assert_eq!(report["harnessScriptsCompleted"], 0);
@@ -1714,6 +1786,37 @@ mod tests {
                 .iter()
                 .any(|(path, _)| path.starts_with("Intl") || path.starts_with("Temporal"))
         );
+    }
+
+    #[test]
+    fn temporal_helper_needs_temporal_only_for_a_test_that_declares_the_feature() {
+        // Iterator.from tests include the file for its generic observers.
+        let helper = "var TemporalHelpers={propertyBagObserver(){return 7;}};";
+        let source = "if(TemporalHelpers.propertyBagObserver()!==7)throw new Error('helper');";
+        for features in [json!(null), json!([]), json!(["iterator-helpers"])] {
+            let mut request = with_include(input(source, "sloppy"), "temporalHelpers.js", helper);
+            if !features.is_null() {
+                request["metadata"]["features"] = features;
+            }
+            let report = case(request);
+            category(&report, "pass");
+            assert_eq!(report["harnessScriptsCompleted"], 3);
+        }
+        let mut request = with_include(input(source, "sloppy"), "temporalHelpers.js", helper);
+        request["metadata"]["features"] = json!(["iterator-helpers", "Temporal"]);
+        let report = case(request);
+        category(&report, "unsupported");
+        assert_eq!(report["missingCapability"], "Temporal");
+        assert_eq!(report["harnessInclude"], "temporalHelpers.js");
+        assert_eq!(report["harnessScriptsCompleted"], 0);
+        // A test that uses Temporal without declaring it fails by itself.
+        let report = case(with_include(
+            input("Temporal.Now.instant();", "sloppy"),
+            "temporalHelpers.js",
+            helper,
+        ));
+        category(&report, "fail");
+        assert_eq!(report["errorType"], "ReferenceError");
     }
 
     #[test]
@@ -2573,7 +2676,64 @@ mod tests {
         assert!(runner.step().is_none());
         let used = runner.runtime.as_ref().unwrap().stats().instructions - before;
         assert!(used > 0 && used <= 1024);
-        category(&finish(&mut runner), "pass");
+        let report = finish(&mut runner);
+        category(&report, "pass");
+        assert_eq!(report["limitProfile"], "production");
+        assert!(report["withinProductionLimits"].is_null());
         assert!(runner.active_time() > Duration::ZERO);
+    }
+
+    #[test]
+    fn a_request_chooses_the_limit_profile_and_every_report_names_it() {
+        let mut request = input("var x=1;", "sloppy");
+        request["limitProfile"] = json!("conformance");
+        let mut runner = start(request);
+        while !matches!(runner.phase, Phase::RunTest) {
+            assert!(runner.step().is_none())
+        }
+        let limits = runner.runtime.as_ref().unwrap().limits().clone();
+        let expected = JsLimits::conformance();
+        assert_eq!(limits.fuel, expected.fuel);
+        assert_eq!(limits.active_time, expected.active_time);
+        assert_eq!(limits.heap_bytes, expected.heap_bytes);
+        assert_eq!(limits.programs, expected.programs);
+        assert!(expected.fuel > JsLimits::default().fuel);
+        let report = finish(&mut runner);
+        category(&report, "pass");
+        assert_eq!(report["limitProfile"], "conformance");
+        assert_eq!(report["withinProductionLimits"], true);
+
+        // 12 million code units need more fuel and heap than a page has.
+        let large = "var s='ab'.repeat(6000000);if(s.length!==12000000)throw new Error('length');";
+        let mut production = input(large, "sloppy");
+        production["limitProfile"] = json!("production");
+        let report = case(production);
+        category(&report, "resource");
+        assert_eq!(report["limitProfile"], "production");
+        let mut conformance = input(large, "sloppy");
+        conformance["limitProfile"] = json!("conformance");
+        let report = case(conformance);
+        category(&report, "pass");
+        assert_eq!(report["withinProductionLimits"], false);
+        assert!(report["statistics"]["peakHeapBytes"].as_u64().unwrap() > 16 * 1024 * 1024);
+
+        // A case that never starts a realm is within every profile.
+        let mut negative = input("var = ;", "sloppy");
+        negative["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
+        negative["limitProfile"] = json!("conformance");
+        let report = case(negative);
+        category(&report, "pass");
+        assert!(report["statistics"].is_null());
+        assert_eq!(report["withinProductionLimits"], true);
+
+        // The profile is the sender's choice of one of two names.
+        for unknown in [json!("page"), json!(""), json!(1), json!(null)] {
+            let mut request = input("var x=1;", "sloppy");
+            request["limitProfile"] = unknown;
+            let report = ModernTest262Runner::start(request.to_string().as_bytes())
+                .err()
+                .unwrap();
+            assert_eq!(report["category"], "protocol", "{report}");
+        }
     }
 }
