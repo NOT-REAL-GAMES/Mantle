@@ -21,7 +21,8 @@ const MAX_FRAME_PIXELS: u64 = 16 * 1024 * 1024;
 // Metal uses latency + 1 drawables. On the physical ProMotion iPhone, two
 // drawables stall nextDrawable and halve 120 Hz callback delivery. Three allow
 // presentation and rendering to overlap; desktop policy remains unchanged.
-const SURFACE_FRAME_LATENCY: u32 = if cfg!(target_os = "ios") { 2 } else { 1 };
+// Linux presents through Vulkan swapchains, where 2 is wgpu's desktop default.
+const SURFACE_FRAME_LATENCY: u32 = if cfg!(target_os = "macos") { 1 } else { 2 };
 const COMMAND_BYTES: u64 = 96;
 const MAX_OUTLINE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_OUTLINE_SEGMENTS: usize = 2048;
@@ -37,6 +38,47 @@ const BACKEND: &str = "Metal";
 const BACKENDS: wgpu::Backends = wgpu::Backends::VULKAN;
 #[cfg(not(target_os = "linux"))]
 const BACKENDS: wgpu::Backends = wgpu::Backends::METAL;
+
+/// Adapter choice. Apple keeps its low-power policy. On Linux, `LowPower` can
+/// pick an integrated or software adapter whose dmabuf buffers a Wayland
+/// compositor cannot import, so let wgpu (or `WGPU_POWER_PREF`) decide.
+#[cfg(target_os = "linux")]
+fn power_preference() -> wgpu::PowerPreference {
+    wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::None)
+}
+#[cfg(not(target_os = "linux"))]
+fn power_preference() -> wgpu::PowerPreference {
+    wgpu::PowerPreference::LowPower
+}
+
+/// Linux honours `WGPU_BACKEND`; otherwise the platform default applies.
+#[cfg(target_os = "linux")]
+fn backends() -> wgpu::Backends {
+    wgpu::Backends::from_env().unwrap_or(BACKENDS)
+}
+#[cfg(not(target_os = "linux"))]
+fn backends() -> wgpu::Backends {
+    BACKENDS
+}
+
+/// Linux opaque windows prefer `Opaque` composition when the surface offers
+/// it, so Wayland does not negotiate premultiplied/postmultiplied dmabufs that
+/// some drivers fail to import. Other platforms keep wgpu's `Auto`.
+fn surface_alpha_mode(
+    surface: &wgpu::Surface<'_>,
+    adapter: &wgpu::Adapter,
+) -> wgpu::CompositeAlphaMode {
+    if cfg!(target_os = "linux")
+        && surface
+            .get_capabilities(adapter)
+            .alpha_modes
+            .contains(&wgpu::CompositeAlphaMode::Opaque)
+    {
+        wgpu::CompositeAlphaMode::Opaque
+    } else {
+        wgpu::CompositeAlphaMode::Auto
+    }
+}
 
 /// Where presented frames go. Headless renders into an offscreen texture.
 #[derive(Clone, Copy)]
@@ -148,6 +190,7 @@ struct Renderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     surface_format: wgpu::TextureFormat,
+    surface_alpha_mode: wgpu::CompositeAlphaMode,
     configured: (u32, u32),
     pipeline: wgpu::RenderPipeline,
     capture_pipeline: Option<wgpu::RenderPipeline>,
@@ -238,12 +281,12 @@ fn create_surface(
 impl Renderer {
     fn new(source: SurfaceSource) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: BACKENDS,
+            backends: backends(),
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let surface = create_surface(&instance, source)?;
         let adapter = block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::LowPower,
+            power_preference: power_preference(),
             compatible_surface: surface.as_ref(),
             force_fallback_adapter: false,
         }))
@@ -267,6 +310,11 @@ impl Renderer {
             *lost_sink.lock().unwrap_or_else(|e| e.into_inner()) =
                 Some(format!("GPU device lost ({reason:?}): {message}"));
         });
+        let surface_alpha_mode = surface
+            .as_ref()
+            .map_or(wgpu::CompositeAlphaMode::Auto, |surface| {
+                surface_alpha_mode(surface, &adapter)
+            });
         let surface_format = if let Some(surface) = &surface {
             surface
                 .get_capabilities(&adapter)
@@ -399,6 +447,7 @@ impl Renderer {
             device,
             queue,
             surface_format,
+            surface_alpha_mode,
             configured: (0, 0),
             pipeline,
             capture_pipeline,
@@ -941,7 +990,7 @@ impl Renderer {
                     height: self.pixels.1,
                     present_mode: wgpu::PresentMode::Fifo,
                     desired_maximum_frame_latency: SURFACE_FRAME_LATENCY,
-                    alpha_mode: wgpu::CompositeAlphaMode::Auto,
+                    alpha_mode: self.surface_alpha_mode,
                     view_formats: vec![],
                 },
             );
