@@ -37,8 +37,9 @@ fn overhead(kind: DynamicKind) -> usize {
 /// Three Script-context parser passes share one parser/arena/AST budget. The
 /// profile records their repeated phases with cumulative counters. Spans refer
 /// to the final synthesized FunctionExpression, including its mandatory LFs.
-/// Raw unpaired UTF-16 source units remain an explicit frontend limitation;
-/// JavaScript escape sequences producing lone surrogates remain supported.
+/// Raw unpaired UTF-16 source units remain an explicit limitation here (eval
+/// source takes `with_dynamic_source`); JavaScript escape sequences producing
+/// lone surrogates remain supported.
 pub fn compile_function_profiled(
     source_url: &str,
     parameters: &[Arc<[u16]>],
@@ -237,7 +238,7 @@ fn compile_function_goal(
     std::thread::scope(|scope| {
         let worker = match std::thread::Builder::new()
             .name("mantle-js-compiler".into())
-            .stack_size(8 * 1024 * 1024)
+            .stack_size(limits.worker_stack_bytes())
             .spawn_scoped(scope, || {
                 let clock = JsActiveClock::start();
                 let mut profile = profiling.then(|| CompileProfile::new(CompileGoal::Script, 0));

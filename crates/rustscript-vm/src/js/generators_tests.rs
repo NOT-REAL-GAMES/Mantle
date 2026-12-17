@@ -23,6 +23,7 @@ fn install(vm: &mut JsRuntime, definition: JsFunction, extra: Vec<JsFunction>) -
     functions.extend(extra);
     let program = vm
         .add_program(JsProgram {
+            module: None,
             source: None,
             source_url: "fixture:generator-storage.js".into(),
             functions,
@@ -586,6 +587,7 @@ fn bound_generator_return_global_getter_handles_immediate_normal_and_typeof_comp
             }
         };
         vm.install(JsProgram {
+            module: None,
             source: None,
             source_url: "fixture:generator-getter.js".into(),
             functions: vec![function(false, vec![read, I::Return { value: 0 }], 1)],
@@ -645,6 +647,7 @@ fn bound_generator_throw_global_getter_preserves_caller_catch_continuation() {
     vm.define_accessor(vm.global_object, key("x"), Some(getter), None)
         .unwrap();
     vm.install(JsProgram {
+        module: None,
         source: None,
         source_url: "fixture:generator-getter-throw.js".into(),
         functions: vec![function(
@@ -760,6 +763,7 @@ fn legacy_undefined_properties_are_limited_to_ordinary_sloppy_functions() {
     let bound = call(&mut vm, bind, sloppy, vec![JsValue::Null], &mut JsEmptyHost).unwrap();
     vm.retain(bound.clone());
     vm.install(JsProgram {
+        module: None,
         source: None,
         source_url: "fixture:class-restricted.js".into(),
         entry: 0,

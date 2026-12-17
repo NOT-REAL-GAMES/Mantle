@@ -13,6 +13,10 @@ mod runtime;
 mod unicode_normalize;
 #[rustfmt::skip]
 mod unicode_tables;
+/// Agent clusters: the shared admission account, paged shared buffers and
+/// the waiter list behind Atomics.wait and Atomics.notify.
+#[cfg(target_has_atomic = "64")]
+pub mod shared_cluster;
 /// Low-level shared-storage foundation; no JavaScript intrinsics are exposed.
 #[cfg(target_has_atomic = "64")]
 pub mod shared_memory;
@@ -22,6 +26,8 @@ pub use bigint::JsBigInt;
 pub use bytecode::*;
 pub use clock::JsActiveClock;
 pub use runtime::*;
+#[cfg(target_has_atomic = "64")]
+pub use shared_cluster::{JsSharedBufferHandle, JsSharedCluster};
 pub use value::*;
 
 #[cfg(test)]
@@ -30,7 +36,7 @@ mod tests;
 /// Apply the same bounded grammar to literals during compilation and bytecode
 /// verification; regexp literals never consult the mutable global constructor.
 pub fn validate_regex_literal(source: &[u16], flags: &[u16]) -> Result<(), JsException> {
-    if source.len() > 4096 || flags.len() > 8 {
+    if source.len() > regexp::MAX_SOURCE_UNITS || flags.len() > 8 {
         return Err(JsException::resource(
             "regular expression source/flag limit exceeded",
         ));

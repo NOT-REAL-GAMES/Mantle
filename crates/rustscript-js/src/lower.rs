@@ -3,7 +3,8 @@ use oxc_ast::ast::*;
 use oxc_span::{GetSpan, Span};
 use rustscript_vm::js::{
     JsBinaryOp as B, JsClassMethodKind, JsConstant as C, JsFunction, JsInstruction as I,
-    JsLexicalBinding, JsLocation, JsParameterPlan, JsProgram, JsProgramSource, JsUnaryOp as U,
+    JsLexicalBinding, JsLocation, JsModule, JsModuleExport, JsModuleImport, JsModuleRequest,
+    JsParameterPlan, JsProgram, JsProgramSource, JsUnaryOp as U,
 };
 
 #[path = "bindings.rs"]
@@ -12,6 +13,8 @@ mod bindings;
 mod class_elements;
 #[path = "declarations.rs"]
 mod declarations;
+#[path = "module_records.rs"]
+mod module_records;
 #[path = "with_scope.rs"]
 mod with_scope;
 use std::collections::{BTreeMap, BTreeSet};
@@ -44,6 +47,8 @@ struct FunctionBuilder {
     chain_exits: Vec<Vec<usize>>,
     /// Temporaries shared by every `with` reference lowered in this function.
     with_scratch: Option<with_scope::WithScratch>,
+    /// Code that runs as part of a module body, where `await` is top-level.
+    module_top: bool,
 }
 struct Compiler<'s> {
     url: &'s str,
@@ -65,6 +70,9 @@ struct Compiler<'s> {
     /// Replaces the next function's own span: a method reports its whole
     /// definition and a class constructor reports the class.
     source_override: Option<Span>,
+    /// Import and export tables when compiling with the module goal.
+    module: Option<JsModule>,
+    top_level_await: bool,
 }
 enum Arguments {
     Fixed(Vec<u16>),
@@ -144,6 +152,8 @@ pub(crate) fn compile(
         with_depth: usize::from(in_with),
         spans: vec![],
         source_override: None,
+        module: None,
+        top_level_await: false,
     };
     let strict = inherited_strict
         || ast.source_type.is_module()
@@ -151,14 +161,25 @@ pub(crate) fn compile(
             .directives
             .iter()
             .any(|d| d.directive.as_str() == "use strict");
-    let entry = c.body("<script>".into(), vec![], &ast.body, strict, ast.span)?;
+    let name = if ast.source_type.is_module() {
+        c.module = Some(c.module_tables(&ast.body)?);
+        module_records::ENTRY
+    } else {
+        "<script>"
+    };
+    let entry = c.body(name.into(), vec![], &ast.body, strict, ast.span)?;
+    if let Some(module) = &mut c.module {
+        module.top_level_await = c.top_level_await;
+    }
     Ok(JsProgram {
+        module: c.module,
         source_url: url.into(),
         functions: c.functions,
         entry,
         source: Some(JsProgramSource {
             text: source.into(),
             spans: c.spans,
+            lone_surrogates: crate::dynamic_source::active(),
         }),
     })
 }
@@ -227,9 +248,124 @@ impl Compiler<'_> {
     fn text(&mut self, f: &mut FunctionBuilder, value: &str, span: Span) -> R<u16> {
         self.constant(
             f,
-            C::String(value.encode_utf16().collect::<Vec<_>>().into()),
+            C::String(crate::dynamic_source::units(value).into()),
             span,
         )
+    }
+    /// HasCallInTailPosition for the operand of a `return`: whether the last
+    /// thing the expression evaluates is a call whose value it yields.
+    fn has_tail_call(e: &Expression<'_>) -> bool {
+        match e {
+            Expression::ParenthesizedExpression(v) => Self::has_tail_call(&v.expression),
+            Expression::ConditionalExpression(v) => {
+                Self::has_tail_call(&v.consequent) || Self::has_tail_call(&v.alternate)
+            }
+            Expression::LogicalExpression(v) => Self::has_tail_call(&v.right),
+            Expression::SequenceExpression(v) => {
+                v.expressions.last().is_some_and(Self::has_tail_call)
+            }
+            Expression::CallExpression(v) => {
+                !matches!(v.callee.get_inner_expression(), Expression::Super(_))
+            }
+            Expression::TaggedTemplateExpression(_) => true,
+            _ => false,
+        }
+    }
+    /// Emits `return e`. The VM makes a proper tail call of a call instruction
+    /// that the Return of its own result follows directly. A strict function
+    /// that neither suspends nor awaits therefore returns from each branch of
+    /// a conditional, logical or comma operand that ends in a call, instead of
+    /// joining the branches in one register first.
+    fn return_value(&mut self, f: &mut FunctionBuilder, e: &Expression<'_>, span: Span) -> R<()> {
+        let split = f.function.strict
+            && !f.function.generator
+            && !f.function.async_function
+            && Self::has_tail_call(e);
+        match e {
+            Expression::ParenthesizedExpression(v) if split => {
+                return self.return_value(f, &v.expression, span);
+            }
+            Expression::ConditionalExpression(v) if split => {
+                let condition = self.expr(f, &v.test)?;
+                let no = self.emit(
+                    f,
+                    I::JumpIfFalse {
+                        condition,
+                        target: 0,
+                    },
+                    span,
+                )?;
+                self.return_value(f, &v.consequent, span)?;
+                Self::patch(f, no, f.function.code.len());
+                return self.return_value(f, &v.alternate, span);
+            }
+            Expression::LogicalExpression(v) if split => {
+                let left = self.expr(f, &v.left)?;
+                match v.operator.as_str() {
+                    "??" => {
+                        // Only undefined and null select the right operand.
+                        let keep = self.nullish_skip(f, left, span)?;
+                        self.return_value(f, &v.right, span)?;
+                        Self::patch(f, keep, f.function.code.len());
+                    }
+                    "&&" => {
+                        let keep = self.emit(
+                            f,
+                            I::JumpIfFalse {
+                                condition: left,
+                                target: 0,
+                            },
+                            span,
+                        )?;
+                        self.return_value(f, &v.right, span)?;
+                        Self::patch(f, keep, f.function.code.len());
+                    }
+                    "||" => {
+                        let right = self.emit(
+                            f,
+                            I::JumpIfFalse {
+                                condition: left,
+                                target: 0,
+                            },
+                            span,
+                        )?;
+                        self.emit(f, I::Return { value: left }, span)?;
+                        Self::patch(f, right, f.function.code.len());
+                        return self.return_value(f, &v.right, span);
+                    }
+                    _ => return Err(self.err(span, "unsupported logical operator")),
+                }
+                self.emit(f, I::Return { value: left }, span)?;
+                return Ok(());
+            }
+            Expression::SequenceExpression(v) if split => {
+                let Some((last, effects)) = v.expressions.split_last() else {
+                    return Err(self.err(span, "empty sequence expression"));
+                };
+                for e in effects {
+                    self.expr(f, e)?;
+                }
+                return self.return_value(f, last, span);
+            }
+            _ => {}
+        }
+        let mut value = self.expr(f, e)?;
+        if f.function.generator && f.function.async_function {
+            // Async generator ReturnStatement awaits before creating
+            // the return completion, including before any finally.
+            let awaited = self.reg(f, span)?;
+            self.emit(
+                f,
+                I::Await {
+                    dst: awaited,
+                    value,
+                },
+                span,
+            )?;
+            value = awaited;
+        }
+        self.emit(f, I::Return { value }, span)?;
+        Ok(())
     }
     fn patch(f: &mut FunctionBuilder, pc: usize, target: usize) {
         match &mut f.function.code[pc] {
@@ -288,10 +424,16 @@ impl Compiler<'_> {
             annex_declarations: BTreeMap::new(),
             chain_exits: Vec::new(),
             with_scratch: None,
+            module_top: false,
         };
         f.function.arrow = arrow;
         f.function.generator = generator;
         f.function.async_function = async_function;
+        let module_entry = self.module.is_some() && f.function.name == module_records::ENTRY;
+        if module_entry {
+            f.await_allowed = true;
+            f.module_top = true;
+        }
         if let Some(parameters) = parameters {
             let (names, plan) = self.parameter_metadata(parameters, body)?;
             f.function.params = names;
@@ -333,6 +475,9 @@ impl Compiler<'_> {
             self.constant(&mut f, C::Undefined, span)?
         };
         self.emit(&mut f, I::Return { value }, span)?;
+        if module_entry {
+            f.function.async_function = self.top_level_await;
+        }
         self.functions[index as usize] = f.function;
         Ok(index)
     }
@@ -463,6 +608,8 @@ impl Compiler<'_> {
                     name: id.name.to_string(),
                     mutable: true,
                 });
+            } else {
+                bindings.extend(self.export_lexicals(statement)?);
             }
         }
         Ok(bindings)
@@ -540,6 +687,7 @@ impl Compiler<'_> {
             annex_declarations: BTreeMap::new(),
             chain_exits: Vec::new(),
             with_scratch: None,
+            module_top: false,
         };
         builder.function.arrow = true;
         builder.function.async_function = arrow.r#async;
@@ -549,8 +697,7 @@ impl Compiler<'_> {
             .body
             .as_expression()
             .ok_or_else(|| self.err(arrow.span, "unsupported arrow body"))?;
-        let value = self.expr(&mut builder, expression)?;
-        self.emit(&mut builder, I::Return { value }, arrow.span)?;
+        self.return_value(&mut builder, expression, arrow.span)?;
         self.functions[index as usize] = builder.function;
         Ok(index)
     }
@@ -571,6 +718,20 @@ impl Compiler<'_> {
     ) -> R<()> {
         match s {
             Statement::VariableDeclaration(v) => self.variable(f, v, true)?,
+            Statement::FunctionDeclaration(fun) if body_level && f.module_top => {
+                self.module_function(f, fun)?
+            }
+            Statement::ExportDeclaration(export) => match &export.declaration {
+                Declaration::VariableDeclaration(v) => self.variable(f, v, true)?,
+                Declaration::FunctionDeclaration(fun) => self.module_function(f, fun)?,
+                _ => {}
+            },
+            Statement::ExportDefaultDeclaration(export) => {
+                if let ExportDefaultDeclarationKind::FunctionDeclaration(fun) = &export.declaration
+                {
+                    self.module_function(f, fun)?;
+                }
+            }
             Statement::FunctionDeclaration(fun) => {
                 if body_level {
                     let name = self.function_name(fun)?;
@@ -772,16 +933,28 @@ impl Compiler<'_> {
             )?;
         }
         match s {
-            Statement::ImportDeclaration(_) => {
-                return Err(self.err(
-                    span,
-                    "static import module dependencies are not supported yet",
-                ));
+            // Imports and re-exports are the module's tables; they run no code.
+            Statement::ImportDeclaration(_)
+            | Statement::ExportNamedDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
+            | Statement::ExportAllDeclaration(_)
+                if f.module_top => {}
+            Statement::ExportDeclaration(export) if f.module_top => match &export.declaration {
+                Declaration::VariableDeclaration(v) => self.variable(f, v, false)?,
+                Declaration::FunctionDeclaration(_) => {}
+                Declaration::ClassDeclaration(class) => self.class_declaration(f, class, span)?,
+                _ => return Err(self.err(span, "unsupported export declaration")),
+            },
+            Statement::ExportDefaultDeclaration(export) if f.module_top => {
+                self.export_default(f, export)?
             }
-            Statement::ExportNamedDeclaration(_)
+            Statement::ImportDeclaration(_)
+            | Statement::ExportNamedDeclaration(_)
+            | Statement::ExportFromDeclaration(_)
+            | Statement::ExportDeclaration(_)
             | Statement::ExportDefaultDeclaration(_)
             | Statement::ExportAllDeclaration(_) => {
-                return Err(self.err(span, "module export bindings are not supported yet"));
+                return Err(self.err(span, "module declarations outside a module body"));
             }
             Statement::EmptyStatement(_) | Statement::DebuggerStatement(_) => {}
             Statement::FunctionDeclaration(function) => {
@@ -794,16 +967,7 @@ impl Compiler<'_> {
                 }
             }
             Statement::VariableDeclaration(v) => self.variable(f, v, false)?,
-            Statement::ClassDeclaration(class) => {
-                let value = self.class_expression(f, class, None)?;
-                let name = class
-                    .id
-                    .as_ref()
-                    .expect("class declaration name")
-                    .name
-                    .to_string();
-                self.emit(f, I::InitializeName { name, src: value }, span)?;
-            }
+            Statement::ClassDeclaration(class) => self.class_declaration(f, class, span)?,
             Statement::BlockStatement(v) => {
                 if !labels.is_empty() {
                     Self::control(f, labels, false, false);
@@ -937,6 +1101,17 @@ impl Compiler<'_> {
                 } else {
                     Vec::new()
                 };
+                // Annex B.3.5: a sloppy `for (var a = init in object)` evaluates
+                // and assigns its initializer once, before the object.
+                if let ForStatementLeft::VariableDeclaration(declaration) = &v.left
+                    && declaration.kind == VariableDeclarationKind::Var
+                    && declaration
+                        .declarations
+                        .iter()
+                        .any(|item| item.init.is_some())
+                {
+                    self.variable(f, declaration, false)?;
+                }
                 let rhs_scope = self.enter_lexicals(f, bindings.clone(), span)?;
                 let object = self.expr(f, &v.right)?;
                 self.leave_lexicals(f, rhs_scope, span)?;
@@ -1046,6 +1221,9 @@ impl Compiler<'_> {
                         span,
                         "for-await-of outside an async function is unsupported",
                     ));
+                }
+                if v.r#await && f.module_top {
+                    self.top_level_await = true;
                 }
                 let bindings = if let ForStatementLeft::VariableDeclaration(declaration) = &v.left {
                     self.lexical_declaration(declaration)?
@@ -1189,28 +1367,12 @@ impl Compiler<'_> {
                 }
             }
             Statement::ReturnStatement(v) => {
-                let value = if let Some(e) = &v.argument {
-                    let value = self.expr(f, e)?;
-                    if f.function.generator && f.function.async_function {
-                        // Async generator ReturnStatement awaits before creating
-                        // the return completion, including before any finally.
-                        let awaited = self.reg(f, span)?;
-                        self.emit(
-                            f,
-                            I::Await {
-                                dst: awaited,
-                                value,
-                            },
-                            span,
-                        )?;
-                        awaited
-                    } else {
-                        value
-                    }
+                if let Some(e) = &v.argument {
+                    self.return_value(f, e, span)?;
                 } else {
-                    self.constant(f, C::Undefined, span)?
-                };
-                self.emit(f, I::Return { value }, span)?;
+                    let value = self.constant(f, C::Undefined, span)?;
+                    self.emit(f, I::Return { value }, span)?;
+                }
             }
             Statement::ThrowStatement(v) => {
                 let value = self.expr(f, &v.argument)?;
@@ -1686,6 +1848,39 @@ impl Compiler<'_> {
     }
     /// Evaluates the right operand of `=`, `&&=`, `||=` or `??=`. An anonymous
     /// function or class assigned to an unparenthesized identifier takes its name.
+    /// True when the function itself declares `name`, so an identifier
+    /// reference to it from the function's own code always resolves.
+    fn declares(f: &FunctionBuilder, name: &str) -> bool {
+        f.function.params.iter().any(|param| param == name)
+            || f.function.locals.iter().any(|local| local == name)
+            || f.function
+                .lexicals
+                .iter()
+                .any(|lexical| lexical.name == name)
+    }
+    /// True when evaluating the expression runs no guest code and writes no
+    /// property, so it cannot create a binding. A conservative answer of
+    /// false only selects the more careful of two correct lowerings.
+    fn creates_no_binding(f: &FunctionBuilder, expression: &Expression<'_>) -> bool {
+        match expression.get_inner_expression() {
+            Expression::BooleanLiteral(_)
+            | Expression::NullLiteral(_)
+            | Expression::NumericLiteral(_)
+            | Expression::BigIntLiteral(_)
+            | Expression::StringLiteral(_)
+            | Expression::RegExpLiteral(_)
+            | Expression::ThisExpression(_)
+            | Expression::FunctionExpression(_)
+            | Expression::ArrowFunctionExpression(_) => true,
+            Expression::TemplateLiteral(template) => template.expressions.is_empty(),
+            Expression::Identifier(id) => Self::declares(f, id.name.as_str()),
+            Expression::UnaryExpression(unary) => {
+                matches!(unary.operator.as_str(), "!" | "typeof" | "void")
+                    && Self::creates_no_binding(f, &unary.argument)
+            }
+            _ => false,
+        }
+    }
     fn assigned_value(
         &mut self,
         f: &mut FunctionBuilder,
@@ -1748,6 +1943,7 @@ impl Compiler<'_> {
             annex_declarations: BTreeMap::new(),
             chain_exits: Vec::new(),
             with_scratch: None,
+            module_top: f.module_top,
         };
         // Computed names are strict class code but retain the surrounding this,
         // arguments, super and new.target through an internal lexical arrow.
@@ -2037,6 +2233,9 @@ impl Compiler<'_> {
                 if !f.await_allowed {
                     return Err(self.err(span, "await outside an async function is unsupported"));
                 }
+                if f.module_top {
+                    self.top_level_await = true;
+                }
                 let value = self.expr(f, &expression.argument)?;
                 let dst = self.reg(f, span)?;
                 self.emit(f, I::Await { dst, value }, span)?;
@@ -2139,7 +2338,7 @@ impl Compiler<'_> {
                     // Template raw values normalize CRLF and CR to LF.
                     let text = quasi.value.raw.as_str().replace("\r\n", "\n");
                     let text = text.replace('\r', "\n");
-                    raw.push(text.encode_utf16().collect::<Vec<_>>().into());
+                    raw.push(crate::dynamic_source::units(&text).into());
                 }
                 let site = self.template_sites;
                 self.template_sites = site
@@ -2180,6 +2379,35 @@ impl Compiler<'_> {
             Expression::ThisExpression(_) => {
                 let dst = self.reg(f, span)?;
                 self.emit(f, I::This { dst }, span)?;
+                Ok(dst)
+            }
+            Expression::ImportMeta(_) => {
+                if self.module.is_none() {
+                    return Err(self.err(span, "import.meta outside a module"));
+                }
+                let dst = self.reg(f, span)?;
+                self.emit(f, I::ImportMeta { dst }, span)?;
+                Ok(dst)
+            }
+            Expression::ImportExpression(import) => {
+                if import.phase.is_some() {
+                    return Err(self.err(span, "import phases are not supported yet"));
+                }
+                let specifier = self.expr(f, &import.source)?;
+                let options = match &import.options {
+                    Some(options) => self.expr(f, options)?,
+                    None => self.constant(f, C::Undefined, span)?,
+                };
+                let dst = self.reg(f, span)?;
+                self.emit(
+                    f,
+                    I::ImportCall {
+                        dst,
+                        specifier,
+                        options,
+                    },
+                    span,
+                )?;
                 Ok(dst)
             }
             Expression::NewTarget(_) => {
@@ -2385,13 +2613,7 @@ impl Compiler<'_> {
                 Ok(dst)
             }
             Expression::RegExpLiteral(v) => {
-                let source = v
-                    .regex
-                    .pattern
-                    .text
-                    .as_str()
-                    .encode_utf16()
-                    .collect::<Vec<_>>();
+                let source = crate::dynamic_source::units(v.regex.pattern.text.as_str());
                 let flags = v.regex.flags.to_string().encode_utf16().collect::<Vec<_>>();
                 rustscript_vm::js::validate_regex_literal(&source, &flags).map_err(|error| {
                     let mut diagnostic = self.err(span, error.message);
@@ -2592,11 +2814,52 @@ impl Compiler<'_> {
                 } else {
                     None
                 };
+                // PutValue throws for a strict Reference that was
+                // unresolvable when the assignment began, even when the right
+                // operand has created the binding since.
+                let unresolvable = if let Place::Name(name) = &place
+                    && left.is_none()
+                    && captured.is_none()
+                    && f.function.strict
+                    && !Self::declares(f, name)
+                    && !Self::creates_no_binding(f, &v.right)
+                {
+                    let dst = self.reg(f, span)?;
+                    self.emit(
+                        f,
+                        I::ProbeUnresolvableName {
+                            dst,
+                            name: name.clone(),
+                        },
+                        span,
+                    )?;
+                    Some((dst, name.clone()))
+                } else {
+                    None
+                };
                 let right = if left.is_none() {
                     self.assigned_value(f, &v.left, &v.right, v.span)?
                 } else {
                     self.expr(f, &v.right)?
                 };
+                if let Some((condition, name)) = unresolvable {
+                    let resolved = self.emit(
+                        f,
+                        I::JumpIfFalse {
+                            condition,
+                            target: 0,
+                        },
+                        span,
+                    )?;
+                    self.emit(
+                        f,
+                        I::ThrowReferenceError {
+                            message: format!("{name} is not defined"),
+                        },
+                        span,
+                    )?;
+                    Self::patch(f, resolved, f.function.code.len());
+                }
                 let value = if let Some(left) = left {
                     let op = self.binary(v.operator.as_str().trim_end_matches('='), span)?;
                     let dst = self.reg(f, span)?;

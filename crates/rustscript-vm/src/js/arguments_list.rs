@@ -723,7 +723,8 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
         let direct = if let JsValue::Object(id) = &callee {
-            matches!(&self.get_object(*id)?.kind, ObjectKind::Builtin(name) if name == "eval")
+            *id & realms::NAMESPACE_MASK == self.realm
+                && matches!(&self.get_object(*id)?.kind, ObjectKind::Builtin(name) if name == "eval")
         } else {
             false
         };
@@ -756,10 +757,8 @@ impl JsRuntime {
                 self.put(dst, args.first().cloned().unwrap_or(JsValue::Undefined))?;
             }
         } else {
-            match self.invoke(callee, JsValue::Undefined, args, Some(dst), false, host)? {
-                InvocationResult::Value(value) => self.put(dst, value)?,
-                InvocationResult::Frame => {}
-            }
+            // A name that only spells `eval` is an ordinary call.
+            self.call_or_tail_call(dst, callee, JsValue::Undefined, args, host)?;
         }
         Ok(())
     }

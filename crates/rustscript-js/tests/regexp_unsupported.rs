@@ -40,11 +40,10 @@ fn modern(source: &str, negative: Option<Value>) -> Value {
     panic!("modern regex test did not finish");
 }
 
-/// A matching protocol the engine still does not implement: a guest-defined
-/// `Symbol.replace` hook. It stands in for every remaining unsupported regexp
-/// capability in the evidence tests below.
-const PROBE: &str =
-    "var hook={};hook[Symbol.replace]=function(){return 'wrong';};'t'.replace(hook,'x');";
+/// An operation the engine still does not implement: converting a BigInt of
+/// more than 64 bits to the pattern of a synchronous String search. It stands
+/// in for every remaining unsupported capability in the evidence tests below.
+const PROBE: &str = "'x'.search(1267650600228229401496703205376n);";
 
 #[test]
 fn every_flag_and_modern_syntax_form_constructs_without_unsupported_evidence() {
@@ -189,7 +188,7 @@ fn literal_and_bytecode_admission_separate_syntax_from_resource_bounds() {
     .unwrap_err();
     assert_eq!(invalid.kind, DiagnosticKind::Syntax, "{invalid:?}");
     // Exceeding an engine bound is not: it must never read as a syntax error.
-    let bounded = format!("var r=/{}/;", "(a)".repeat(33));
+    let bounded = format!("var r=/{}/;", "(a)".repeat(257));
     let bounded = compile("fixture:literal.js", &bounded, SourceTrust::TrustedFixture).unwrap_err();
     assert_ne!(bounded.kind, DiagnosticKind::Syntax, "{bounded:?}");
 
@@ -247,14 +246,14 @@ fn modern_negative_and_optional_probes_cannot_pass_on_missing_regex_features() {
     assert_eq!(valid["verdict"]["category"], "fail", "{valid}");
     let early = modern("/(?<a>.)(?<a>.)/;", parse());
     assert_eq!(early["verdict"]["category"], "pass", "{early}");
-    let bounded = modern(&format!("/{}/;", "(a)".repeat(33)), parse());
+    let bounded = modern(&format!("/{}/;", "(a)".repeat(257)), parse());
     assert_ne!(bounded["verdict"]["category"], "pass", "{bounded}");
 }
 
 #[test]
 fn real_resource_failure_is_primary_with_secondary_unsupported_evidence() {
     let report = modern(
-        &format!("try{{{PROBE}}}catch(e){{}}new RegExp('x'.repeat(4097));"),
+        &format!("try{{{PROBE}}}catch(e){{}}new RegExp('x'.repeat(16385));"),
         None,
     );
     assert_eq!(report["verdict"]["category"], "resource", "{report}");

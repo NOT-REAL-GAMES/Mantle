@@ -287,14 +287,18 @@ impl JsRuntime {
                         )
                         .into());
                     }
-                    _ => match self.dynamic_function_state(id)?.kind {
-                        DynamicFunctionKind::Ordinary => self.function_prototype,
-                        DynamicFunctionKind::Generator => self.generator_function_prototype,
-                        DynamicFunctionKind::Async => self.async_function_prototype,
-                        DynamicFunctionKind::AsyncGenerator => {
-                            self.async_generator_function_prototype
-                        }
-                    },
+                    _ => {
+                        let fallback = match self.dynamic_function_state(id)?.kind {
+                            DynamicFunctionKind::Ordinary => self.function_prototype,
+                            DynamicFunctionKind::Generator => self.generator_function_prototype,
+                            DynamicFunctionKind::Async => self.async_function_prototype,
+                            DynamicFunctionKind::AsyncGenerator => {
+                                self.async_generator_function_prototype
+                            }
+                        };
+                        let target = args.get(2).cloned().unwrap_or(JsValue::Undefined);
+                        self.fallback_prototype(&target, fallback)?
+                    }
                 };
                 // The name is metadata, not a named-expression self binding.
                 let value = self.closure(program, function, self.global_env)?;
@@ -387,7 +391,7 @@ impl JsRuntime {
                 dst: 7,
                 callee: 5,
                 this: 6,
-                args: vec![0, 8],
+                args: vec![0, 8, 1],
             },
             I::Return { value: 7 },
         ]);
