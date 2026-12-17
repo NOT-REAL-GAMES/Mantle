@@ -43,8 +43,7 @@ const HOST_SOURCE: &str = r#"
 Object.defineProperty(globalThis, '$262', {value:{}, writable:true, configurable:true});
 Object.defineProperty($262, 'global', {value:globalThis, writable:true, configurable:true});
 Object.defineProperty($262, 'detachArrayBuffer', {value:__mantle262Detach, writable:true, configurable:true});
-Object.defineProperty($262, 'createRealm', {get:__mantle262MissingHost, configurable:true});
-Object.defineProperty($262, 'evalScript', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'evalScript', {value:__mantle262EvalScript, writable:true, configurable:true});
 Object.defineProperty($262, 'gc', {get:__mantle262MissingHost, configurable:true});
 Object.defineProperty($262, 'agent', {value:(function(start, broadcast, getReport, sleep, now, exported, S) {
   return {
@@ -58,6 +57,13 @@ Object.defineProperty($262, 'agent', {value:(function(start, broadcast, getRepor
    __mantle262AgentNow, __mantle262Exported, String), writable:true, configurable:true});
 Object.defineProperty($262, 'IsHTMLDDA', {value:__mantle262IsHTMLDDA, writable:true, configurable:true});
 Object.defineProperty($262, 'AbstractModuleSource', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'createRealm', {value:(function(create, source, detach, missing, agent, dda) {
+  return function createRealm() {
+    var evaluate = create();
+    return evaluate(source)(evaluate, create, source, detach, missing, agent, dda);
+  };
+})(__mantle262CreateRealm, __mantle262RealmSource, __mantle262Detach, __mantle262MissingHost, $262.agent,
+   __mantle262IsHTMLDDA), writable:true, configurable:true});
 Object.defineProperty(globalThis, 'print', {value:(function(S, emit) {
   return function print(value) { emit(S(value)); };
 })(String, __mantle262Print), writable:true, configurable:true});
@@ -71,6 +77,31 @@ delete globalThis.__mantle262AgentGetReport;
 delete globalThis.__mantle262AgentSleep;
 delete globalThis.__mantle262AgentNow;
 delete globalThis.__mantle262Exported;
+delete globalThis.__mantle262EvalScript;
+delete globalThis.__mantle262CreateRealm;
+delete globalThis.__mantle262RealmSource;
+"#;
+/// Evaluated as a Script in every realm `$262.createRealm` makes. Its value
+/// is a function of that realm; called with the host capabilities, it builds
+/// the realm's own `$262`. The harness files are not loaded there.
+const REALM_SOURCE: &str = r#"
+(function(evaluate, create, source, detach, missing, agent, dda) {
+  var define = Object.defineProperty;
+  var host = {};
+  define(globalThis, '$262', {value:host, writable:true, configurable:true});
+  define(host, 'global', {value:globalThis, writable:true, configurable:true});
+  define(host, 'evalScript', {value:evaluate, writable:true, configurable:true});
+  define(host, 'createRealm', {value:function createRealm() {
+    var next = create();
+    return next(source)(next, create, source, detach, missing, agent, dda);
+  }, writable:true, configurable:true});
+  define(host, 'detachArrayBuffer', {value:detach, writable:true, configurable:true});
+  define(host, 'gc', {get:missing, configurable:true});
+  define(host, 'agent', {value:agent, writable:true, configurable:true});
+  define(host, 'IsHTMLDDA', {value:dda, writable:true, configurable:true});
+  define(host, 'AbstractModuleSource', {get:missing, configurable:true});
+  return host;
+})
 "#;
 const HOST_URL: &str = "test262:host-setup";
 const ERRORS: &[&str] = &[
@@ -1012,6 +1043,10 @@ impl ModernTest262Runner {
                                 | "$262.detachArrayBuffer"
                                 | "IsHTMLDDA"
                                 | "$262.IsHTMLDDA"
+                                | "createRealm"
+                                | "$262.createRealm"
+                                | "evalScript"
+                                | "$262.evalScript"
                         )
                     })
                     .collect();
@@ -1130,6 +1165,22 @@ impl ModernTest262Runner {
                         return Some(self.finish(report));
                     }
                 }
+                // Realms of the test agent: `evalScript` evaluates a Script in
+                // the realm it belongs to, `createRealm` makes a realm in
+                // this runtime with the same limits and the same heap.
+                let realms = runtime.create_script_evaluator().and_then(|evaluate| {
+                    runtime.define_global("__mantle262EvalScript", evaluate);
+                    runtime.create_realm_creator()
+                });
+                match realms {
+                    Ok(create) => runtime.define_global("__mantle262CreateRealm", create),
+                    Err(error) => {
+                        let report = runtime_failure(&runtime, &error, "host_setup");
+                        self.runtime = Some(runtime);
+                        return Some(self.finish(report));
+                    }
+                }
+                runtime.define_global("__mantle262RealmSource", JsValue::string(REALM_SOURCE));
                 self.runtime = Some(runtime);
                 self.install_pending(Phase::RunHost)
             }
@@ -2156,7 +2207,7 @@ mod tests {
         );
         category(&case(async_input("$DONE();while(true){}")), "resource");
         category(
-            &case(async_input("$DONE();try{$262.createRealm();}catch(e){}")),
+            &case(async_input("$DONE();try{$262.gc();}catch(e){}")),
             "unsupported",
         );
     }
@@ -2230,10 +2281,10 @@ mod tests {
     #[test]
     fn missing_hosts_are_explicit_even_when_caught_or_computed_dynamically() {
         for source in [
-            "try{$262.createRealm();}catch(e){}",
-            "try{globalThis['$'+'262']['create'+'Realm'];}catch(e){}",
-            "try{eval('$262.evalScript');}catch(e){}",
             "try{$262.gc();}catch(e){}",
+            "try{globalThis['$'+'262']['g'+'c'];}catch(e){}",
+            "try{eval('$262.AbstractModuleSource');}catch(e){}",
+            "try{$262.createRealm().gc;}catch(e){}",
             "try{$262.AbstractModuleSource;}catch(e){}",
         ] {
             let report = case(input(source, "sloppy"));
@@ -2244,10 +2295,7 @@ mod tests {
         request["metadata"]["hostRequirements"] = json!(["gc"]);
         category(&case(request), "unsupported");
         // Mere text mentioning the API is not scanned or rejected.
-        category(
-            &case(input("var text='$262.createRealm()';", "sloppy")),
-            "pass",
-        );
+        category(&case(input("var text='$262.gc()';", "sloppy")), "pass");
     }
 
     #[test]
@@ -2259,7 +2307,8 @@ mod tests {
                 throw new Error('host is not ordinary');
             if (typeof $262.detachArrayBuffer !== 'function')
                 throw new Error('missing detach');
-            if ('__mantle262Detach' in globalThis || '__mantle262MissingHost' in globalThis || '__mantle262Print' in globalThis || '__mantle262IsHTMLDDA' in globalThis)
+            if ('__mantle262Detach' in globalThis || '__mantle262MissingHost' in globalThis || '__mantle262Print' in globalThis || '__mantle262IsHTMLDDA' in globalThis
+                || '__mantle262EvalScript' in globalThis || '__mantle262CreateRealm' in globalThis || '__mantle262RealmSource' in globalThis)
                 throw new Error('private host hooks leaked');
             var d = Object.getOwnPropertyDescriptor(globalThis, '$262');
             if (!d.writable || !d.configurable || d.enumerable)
@@ -2361,11 +2410,12 @@ mod tests {
         );
         request["metadata"]["hostRequirements"] = json!(["$262.global", "detachArrayBuffer"]);
         category(&case(request.clone()), "pass");
-        request["metadata"]["hostRequirements"] = json!(["$262.detachArrayBuffer", "createRealm"]);
+        request["metadata"]["hostRequirements"] =
+            json!(["$262.detachArrayBuffer", "createRealm", "gc"]);
         let report = case(request);
         category(&report, "unsupported");
         assert_eq!(report["missingCapability"], "host");
-        assert!(report["message"].as_str().unwrap().ends_with("createRealm"));
+        assert!(report["message"].as_str().unwrap().ends_with(": gc"));
     }
     #[test]
     fn print_coercion_is_yieldable_bounded_and_preserves_utf16() {

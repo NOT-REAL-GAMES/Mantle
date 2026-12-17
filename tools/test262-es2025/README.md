@@ -80,7 +80,12 @@ Execution plans follow the pinned `INTERPRETING.md`:
   otherwise completed. Agents share the case's heap, fuel and active-time
   limits. Cases that include `atomicsHelper.js` get a host `setTimeout`, which
   that helper uses when present; no other case does.
-- Async requires actual completion notification; cross-realm and GC
+- `$262.createRealm` makes a real realm in the test agent's runtime and returns
+  that realm's own `$262`; `$262.evalScript` evaluates a Script in the realm of
+  the `$262` it belongs to. Realms share the case's heap, fuel and active-time
+  limits, and one agent holds at most 16. The harness files are not loaded
+  into a created realm.
+- Async requires actual completion notification; GC
   requirements remain visible even when execution is currently unsupported.
   Remaining `$262` host operations terminate as unsupported on access, including
   inside catch blocks. These cases are not removed from the denominator.
@@ -166,7 +171,7 @@ The UI retains compact source paths, verdicts and bounded reasons, with full
 evidence in the native report. Navigation cancels and backgrounding pauses the
 worker. Full native self-tests have a separate two-hour suite deadline; the
 six-second active-work per-case deadline and global VM profile remain unchanged.
-Remaining host services (realms, GC) are further work.
+The remaining host service (GC) is further work.
 
 ### Harness capability admission
 

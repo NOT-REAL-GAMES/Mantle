@@ -257,6 +257,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "RegExp.prototype.get unicodeSets"
         | "Error.prototype.toString"
         | "Math.random"
+        | "realm.create"
         | "[[content.legacyProtoGet]]" => 0,
         "ArrayBuffer"
         | "DataView"
@@ -267,6 +268,7 @@ fn builtin_length(name: &str) -> Option<u8> {
         | "ArrayBuffer.prototype.resize"
         | "test262.detachArrayBuffer"
         | "sharedMemory.export"
+        | "realm.evalScript"
         | "DataView.prototype.getInt8"
         | "DataView.prototype.getUint8"
         | "DataView.prototype.getInt16"

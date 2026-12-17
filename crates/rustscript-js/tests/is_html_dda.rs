@@ -301,18 +301,17 @@ fn explicit_feature_and_host_requirements_admit_only_the_actual_capability() {
         assert_eq!(value["verdict"]["category"], "pass", "{value}");
     }
     let mut input = request("0;", "raw");
-    input["metadata"]["hostRequirements"] = json!(["IsHTMLDDA", "createRealm"]);
+    input["metadata"]["hostRequirements"] = json!(["IsHTMLDDA", "gc"]);
     let value = report(input);
     assert_eq!(value["verdict"]["category"], "unsupported", "{value}");
     assert_eq!(value["missingCapability"], "host");
-    assert!(value["message"].as_str().unwrap().ends_with("createRealm"));
+    assert!(value["message"].as_str().unwrap().ends_with("gc"));
 }
 
 #[test]
 fn unrelated_missing_hosts_remain_unsupported_even_when_caught() {
     for source in [
-        "try{$262.createRealm();}catch(e){}",
-        "try{$262['eval'+'Script'];}catch(e){}",
+        "try{$262['g'+'c'];}catch(e){}",
         "try{$262.gc();}catch(e){}",
         "try{$262.AbstractModuleSource;}catch(e){}",
     ] {
@@ -327,7 +326,7 @@ fn parse_negative_precedence_does_not_install_or_run_host_code() {
     for (source, expected) in [("var = ;", "pass"), ("throw 'must not run';", "fail")] {
         let mut input = request(source, "raw");
         input["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
-        input["metadata"]["hostRequirements"] = json!(["IsHTMLDDA", "createRealm"]);
+        input["metadata"]["hostRequirements"] = json!(["IsHTMLDDA", "gc"]);
         let value = report(input);
         assert_eq!(value["verdict"]["category"], expected, "{value}");
         assert_eq!(value["harnessScriptsCompleted"], 0);

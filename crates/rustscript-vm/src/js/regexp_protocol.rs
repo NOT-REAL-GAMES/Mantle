@@ -63,6 +63,33 @@ pub(super) struct RegExpProtocolState {
     /// a String method to its native implementation.
     hook_checked: bool,
 }
+impl RegExpProtocolState {
+    pub(super) fn swap_realm(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.intrinsic, &mut other.intrinsic);
+        std::mem::swap(&mut self.constructor, &mut other.constructor);
+        std::mem::swap(&mut self.iterator_prototype, &mut other.iterator_prototype);
+        std::mem::swap(&mut self.helpers, &mut other.helpers);
+    }
+    pub(super) fn realm_roots(&self, trace: &mut GcTrace) {
+        trace.extend(
+            [self.intrinsic, self.constructor, self.iterator_prototype]
+                .into_iter()
+                .filter(|id| *id != 0),
+        );
+        for (_, helper) in &self.helpers {
+            trace.value(helper);
+        }
+    }
+    /// The identity `other` holds where this realm holds `id`.
+    pub(super) fn realm_counterpart(&self, other: &Self, id: u64) -> Option<u64> {
+        [
+            (self.constructor, other.constructor),
+            (self.iterator_prototype, other.iterator_prototype),
+        ]
+        .into_iter()
+        .find_map(|(own, theirs)| (own == id).then_some(theirs))
+    }
+}
 
 // Only freshly allocated objects reach this helper.
 fn as_id(value: JsValue) -> u64 {

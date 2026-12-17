@@ -36,7 +36,9 @@ explicitly as unsupported even when caught. Modern async tests use the original
 completion-print protocol and drain the VM microtask checkpoint. Module tests
 load, link and evaluate real module graphs from the files the runner delivers
 with the case. `$262.agent` starts real agents on their own threads, described
-in SHARED_MEMORY.md. Foreign realms and GC host capabilities remain blockers.
+in SHARED_MEMORY.md. `$262.createRealm` and `$262.evalScript` use real realms of
+the test agent, described under Realms below. The GC host capability remains a
+blocker.
 Unsupported translation/resource failures cannot satisfy negative expectations.
 The native live fixture uses the same modern runner and all 80,410 primary
 variants from the pinned compressed package. Archived ES5 results remain
@@ -86,7 +88,8 @@ as the receiver of an ordinary set. A realm that never creates a Proxy only pays
 one counter comparison at these points. Remaining synchronous native builtins
 that would need a trap report an explicit unsupported operation rather than
 treating the Proxy as an empty object. Native host objects cannot be a target or
-handler, and cross-realm cases depend on the missing `$262.createRealm`.
+handler. A Proxy's internal methods run in the caller's realm, so their
+TypeErrors are the caller's.
 
 The collector treats a WeakMap value as reachable only if both the map and key
 are reachable. Its incidence index handles chains across maps without repeated
@@ -267,6 +270,33 @@ threads, and a waiting agent stays cancellable. Storage, accounting, waiting
 and the Test262 agents are described in [SHARED_MEMORY.md](SHARED_MEMORY.md).
 Browser Workers are not implemented.
 
+Realms. One runtime is one agent and can hold several realms (ES2025 section
+9.3). A runtime starts with one. An embedding may hand guest code the
+capability to make more with `JsRuntime::create_realm_creator`; the callable it
+returns creates a realm and returns that realm's script evaluator, which
+`JsRuntime::create_script_evaluator` also gives for the running realm. Neither
+is installed as a global, pages get no such capability, and `ShadowRealm` does
+not exist. Each realm has its own global object and intrinsics. The heap, the
+job queues, the Symbol registry, shared memory and every limit belong to the
+agent, so objects cross realms by identity and no realm has an allowance of
+its own. A realm's intrinsics take about half a mebibyte of the heap allowance
+and are roots for as long as the runtime lives; one agent holds at most 16
+realms.
+
+A function, builtin or bound function runs in the realm that created it:
+sloppy `this` becomes that realm's global, the objects it creates have that
+realm's prototypes, and the errors it throws are that realm's. Only the
+running realm's intrinsics are live in the runtime; the others are parked and
+exchanged when a call, a return, a resumed generator or a job crosses a realm
+boundary, so a single-realm runtime pays one comparison per call and per
+instruction. The fallback prototype of a constructor comes from the realm of
+`new.target`, found through bound functions and proxies. `new` checks
+constructability in the caller's realm, a derived constructor's result is
+checked after its realm is left, and another realm's `eval` is an indirect
+eval in that realm. The embedding always sees the first realm between runs.
+The module map belongs to the agent, not to each realm, so importing modules
+from a realm other than the first is not a supported arrangement.
+
 ## Reproduce
 
 Before direct Cargo commands on a fresh checkout:
@@ -430,7 +460,8 @@ Symbols have opaque identities and optional UTF-16 descriptions. The foundation
 includes `Symbol`, `Symbol.for`/`keyFor`, wrappers, the description getter and
 branded conversion methods, plus all thirteen well-known ES2025 Symbols. Registry
 storage is bounded and retained for its agent lifetime; fresh runtimes start
-separate agents. Related realms and their host services remain separate work.
+separate agents. The realms of one agent share its well-known Symbols and its
+registry.
 String and Symbol property keys remain distinct through descriptors, accessors,
 array/string exotic rules, class/super access and native DOM expandos. Own-key
 order is integer indices, other strings, then Symbols. `Reflect.ownKeys` and
@@ -589,8 +620,9 @@ ECMA-262 non-Intl algorithms: Array elements receive no locales/options argument
 and separators are commas. This does not establish ECMA-402 localization or Date
 locale formatting. Array.prototype[Symbol.unscopables] has the standard null
 prototype and sixteen data flags; the reserved name `with` is excluded.
-This does not complete all Array conformance: `Array.fromAsync` and cross-realm
-behavior remain unsupported.
+This does not complete all Array conformance: `Array.fromAsync` remains
+unsupported. ArraySpeciesCreate does not consult another realm's `%Array%` for
+its species and creates the running realm's default Array instead.
 
 The `with` statement is implemented for non-strict code. `with (value) body`
 converts the value with ToObject and enters an object Environment Record for the
@@ -679,8 +711,8 @@ validation. ArrayBuffer, DataView, typed arrays, Object, primitive wrappers,
 Date, RegExp and native Error constructors also preserve `newTarget`, including
 default derived constructors. Symbol, BigInt and abstract TypedArray can be
 superclasses, but their own construction throws as specified. Native-function
-superclasses, custom superclass prototype accessors and cross-realm object transfer
-remain explicit limitations. Ordinary guest functions have readonly,
+superclasses and custom superclass prototype accessors remain explicit
+limitations. Ordinary guest functions have readonly,
 configurable name/length properties and writable, nonconfigurable prototypes.
 
 `Function.prototype.bind` captures the target's internal prototype before any
@@ -700,8 +732,8 @@ Existing call and `newTarget` forwarding remain shared with the argument-list
 implementation. Opaque `HostFunction` values lack the required own-descriptor and
 prototype contract: binding them now reports explicit unsupported evidence before
 native invocation, replacing the earlier metadata-free admission. Heap-backed VM
-intrinsics remain bindable. Cross-realm transfer and inherited restricted
-Function `caller`/`arguments` accessors remain separate missing capabilities.
+intrinsics remain bindable. Inherited restricted Function `caller`/`arguments`
+accessors remain a separate missing capability.
 
 Short global identifier lookups convert names into fixed stack storage instead
 of repeatedly allocating property keys. Each read still checks the current own

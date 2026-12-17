@@ -116,6 +116,8 @@ mod promise_intrinsics;
 mod promises;
 #[path = "proxy.rs"]
 mod proxy;
+#[path = "realms.rs"]
+mod realms;
 #[path = "reflect_construct.rs"]
 mod reflect_construct;
 #[path = "reflect_operations.rs"]
@@ -630,6 +632,8 @@ struct Frame {
     promise_combinator_finish: Option<u64>,
     /// Keep a lazy helper executing across yielded callbacks; abandon it on unwind.
     iterator_helper_active: Option<u64>,
+    /// The namespace of the realm this frame's function belongs to.
+    realm: u64,
 }
 #[derive(Clone, Debug)]
 struct Invocation {
@@ -670,8 +674,9 @@ enum InvocationResult {
     Frame,
 }
 
-/// One document's JavaScript realm. Bytecode calls use explicit frames and
-/// yield without exposing a partially completed JS job to another JS job.
+/// One document's JavaScript agent: its first realm and any realm the
+/// embedding let it create. Bytecode calls use explicit frames and yield
+/// without exposing a partially completed JS job to another JS job.
 pub struct JsRuntime {
     realm: u64,
     next_id: u32,
@@ -726,6 +731,8 @@ pub struct JsRuntime {
     /// Module records, their link state and the cached evaluation helpers.
     modules: modules::ModuleState,
     shared: shared_buffers::SharedState,
+    /// The agent's other realms, parked while this one runs.
+    realms: realms::Realms,
     /// Every live WeakRef and FinalizationRegistry object; not a root.
     weak_cells: BTreeSet<u64>,
     /// KeptObjects of the running job: strong roots until it ends.
@@ -851,6 +858,7 @@ impl JsRuntime {
             regexp_protocol: regexp_protocol::RegExpProtocolState::default(),
             modules: modules::ModuleState::default(),
             shared: shared_buffers::SharedState::default(),
+            realms: realms::Realms::default(),
             weak_cells: BTreeSet::new(),
             kept_objects: BTreeSet::new(),
             finalization_pending: false,
@@ -1076,6 +1084,24 @@ impl JsRuntime {
         Ok(id)
     }
     fn add_helper_program(&mut self, program: JsProgram) -> Result<u32, JsError> {
+        // Every realm needs its own closures over the same private helpers.
+        // Their bytecode is immutable, so realms after the first share it.
+        if self.realm_count() > 1
+            && let [function] = program.functions.as_slice()
+            && let Some(id) = self.programs.iter().position(|existing| {
+                matches!(existing.functions.as_slice(), [other]
+                    if other.name == function.name
+                        && other.params == function.params
+                        && other.register_count == function.register_count
+                        && other.async_function == function.async_function
+                        && other.code.len() == function.code.len())
+            })
+            && self.helper_programs[id / 64] & (1 << (id % 64)) != 0
+            && format!("{:?}", self.programs[id].functions[0].code)
+                == format!("{:?}", function.code)
+        {
+            return Ok(id as u32);
+        }
         let id = self.add_program(program)?;
         self.helper_programs[id as usize / 64] |= 1 << (id % 64);
         Ok(id)
@@ -1171,6 +1197,8 @@ impl JsRuntime {
         let was_active = self.job_active;
         let completed_before = self.stats.jobs_completed;
         let result = self.run_quantum(host, started);
+        // Between slices the embedding always sees the agent's first realm.
+        self.enter_main_realm();
         let result = match self.release_argument_scratch() {
             Ok(()) => result,
             Err(error) => Err(error),
@@ -1295,6 +1323,9 @@ impl JsRuntime {
                 }
             }
             if self.frames.is_empty() {
+                // Jobs start in the agent's first realm; a callee of another
+                // realm switches when it is invoked.
+                self.enter_main_realm();
                 let invocation = if self.job_active {
                     if let Some(task) = self.microtasks.pop_front() {
                         Some(task)
@@ -1380,6 +1411,10 @@ impl JsRuntime {
                     Err(fault) => self.handle_fault(fault)?,
                 }
                 continue;
+            }
+            let realm = self.frames.last().expect("frame checked").realm;
+            if realm != self.realm {
+                self.enter_realm(realm);
             }
             if self
                 .frames
@@ -1882,6 +1917,9 @@ impl JsRuntime {
         constructed: Option<JsValue>,
         kind: FrameKind,
     ) -> Result<(), Fault> {
+        // A function runs in the realm that created its environment, so the
+        // objects set up below are that realm's.
+        self.enter_realm_of(parent);
         // A linked module body runs in the environment its record already owns.
         let linked = if kind == FrameKind::Module {
             self.modules.entering.take()
@@ -2174,6 +2212,7 @@ impl JsRuntime {
             array_copy_scratch: None,
             promise_combinator_finish: None,
             iterator_helper_active: None,
+            realm: self.realm,
         });
         Ok(())
     }
@@ -3558,6 +3597,9 @@ impl JsRuntime {
             if generator.is_some() {
                 value = self.generator_result(value, true)?;
             }
+            // The callee's execution context is gone: what follows, a derived
+            // constructor's result check included, belongs to the caller.
+            self.enter_caller_realm();
             if let Some(derived) = frame.class_derived {
                 if derived && !is_object(&value) && value != JsValue::Undefined {
                     return self.handle_fault(
@@ -3848,6 +3890,35 @@ impl JsRuntime {
         self.invoke_target(callee, this, args, destination, new_target, host)
     }
     fn invoke_target(
+        &mut self,
+        callee: JsValue,
+        this: JsValue,
+        args: Vec<JsValue>,
+        destination: Option<u16>,
+        new_target: Option<JsValue>,
+        host: &mut impl JsHost,
+    ) -> Result<InvocationResult, Fault> {
+        let previous = self.realm;
+        if let JsValue::Object(id) = &callee
+            && self.is_foreign_function(*id)
+        {
+            // A function runs in its own realm. A value comes back to the
+            // caller's realm; a pushed frame carries its realm, and a fault
+            // is materialized in the callee's. Whether the callee can be
+            // constructed at all is the caller's check, and its TypeError.
+            if new_target.is_some() && !self.is_constructor_object(*id) {
+                return Err(JsException::type_error("value is not a constructor").into());
+            }
+            self.enter_realm_of(*id);
+            let result = self.invoke_target_here(callee, this, args, destination, new_target, host);
+            if matches!(result, Ok(InvocationResult::Value(_))) {
+                self.enter_realm(previous);
+            }
+            return result;
+        }
+        self.invoke_target_here(callee, this, args, destination, new_target, host)
+    }
+    fn invoke_target_here(
         &mut self,
         callee: JsValue,
         this: JsValue,
@@ -5349,6 +5420,9 @@ impl JsRuntime {
         }
         if shared_buffers::is_shared_builtin(name) {
             return self.call_shared_builtin(name, &this, &args, destination, host);
+        }
+        if realms::is_realm_builtin(name) {
+            return self.call_realm_builtin(name, &args, destination, host);
         }
         if Self::is_regexp_protocol_builtin(name)
             && let Some(result) =
@@ -7384,6 +7458,7 @@ impl JsRuntime {
                 .filter(|id| *id != 0),
         );
         pending.extend(self.kept_objects.iter().copied());
+        self.realms.roots(&mut pending);
         if self.proxies.intrinsic != 0 {
             pending.push(self.proxies.intrinsic);
         }
@@ -7550,6 +7625,7 @@ impl JsRuntime {
             + self.module_environments.len() * std::mem::size_of::<u64>()
             + self.modules.bytes()
             + self.shared.bytes()
+            + self.realms.bytes()
             + self.template_objects.len() * TEMPLATE_SITE_BYTES;
         let visit = |value: &JsValue, pending: &mut GcTrace, bytes: &mut usize| {
             *bytes = bytes.saturating_add(value_bytes(value));
@@ -8764,7 +8840,8 @@ impl JsRuntime {
             .values()
             .find(|value| {
                 if let JsValue::Object(id) = value {
-                    self.get_object(*id).is_ok_and(|object| {
+                    *id & realms::NAMESPACE_MASK == self.realm
+                        && self.get_object(*id).is_ok_and(|object| {
                         matches!(object.kind, ObjectKind::Function { program, .. }
                             if self.helper_programs[program as usize / 64] & (1 << (program % 64)) != 0)
                             && object

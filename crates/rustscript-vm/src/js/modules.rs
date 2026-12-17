@@ -110,6 +110,23 @@ pub(super) struct ModuleState {
     next_order: u64,
 }
 impl ModuleState {
+    /// Exchanges what belongs to one realm. Module records stay with the
+    /// agent's first realm, the only one that loads modules.
+    pub(super) fn swap_realm(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.intrinsic, &mut other.intrinsic);
+        std::mem::swap(&mut self.handler_prototype, &mut other.handler_prototype);
+        std::mem::swap(&mut self.helpers, &mut other.helpers);
+    }
+    pub(super) fn realm_roots(&self, trace: &mut GcTrace) {
+        trace.extend(
+            [self.intrinsic, self.handler_prototype]
+                .into_iter()
+                .filter(|id| *id != 0),
+        );
+        for (_, helper) in &self.helpers {
+            trace.value(helper);
+        }
+    }
     pub(super) fn bytes(&self) -> usize {
         self.records.capacity() * std::mem::size_of::<Record>()
             + self
