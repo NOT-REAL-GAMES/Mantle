@@ -1184,7 +1184,22 @@ job budget, including compilation failures. Other targets use elapsed slices. Ex
 builtins must charge proportionally. Calibration and actual peaks are recorded
 in STATUS.md. The global compatibility profile is 10 million units per job,
 2 seconds of active work per job and 16 MiB retained VM heap, with no URL-specific
-overrides. The runtime's absolute configurable heap ceiling remains 32 MiB.
+overrides, and at most 256 compiled programs in one runtime. Page realms always
+run under it.
+
+An embedding may ask for more, up to the conformance profile
+(`JsLimits::conformance`): 400 million units and 40 seconds of active work per
+job, 128 MiB of retained VM heap and 131,072 compiled programs. `JsRuntime::new`
+clamps every request to those values, which replace the former ceilings of 10
+million units, 2 seconds and 32 MiB. The profile exists for conformance runs:
+the pinned Test262 corpus has tests that build strings over every code point,
+decode every four-byte UTF-8 sequence or compile a program for each of 65,536
+characters in one job. Measured peaks over the complete corpus are 326 million
+units, 18.9 seconds of active work, 81.2 MiB and 65,543 programs. Only the
+Test262 runner requests it, when its sender names it; the native on-device
+package and every page keep the compatibility profile. A larger budget changes
+no accounting: charges, yields and the matcher's ten million units per execution
+are the same under both.
 The active-job and 4 ms conditions share one clock sample between VM instructions,
 with a final active-time check when returning to the host. On 64-bit macOS and iOS,
 a checked raw-uptime bound can skip a CPU-clock read only when elapsed uptime plus

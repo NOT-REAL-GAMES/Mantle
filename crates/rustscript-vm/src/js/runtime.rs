@@ -158,8 +158,13 @@ mod weak_gc;
 mod weak_refs;
 pub use inspection::JsExceptionInfo;
 
-const MAX_HEAP: usize = 32 * 1024 * 1024;
-const MAX_PROGRAMS: usize = 256;
+// The most an embedding may ask for: the conformance profile below. A page
+// realm keeps the defaults, which are a small fraction of these ceilings.
+const MAX_FUEL: u64 = 400_000_000;
+const MAX_ACTIVE_TIME: Duration = Duration::from_secs(40);
+const MAX_HEAP: usize = 128 * 1024 * 1024;
+const MAX_PROGRAMS: usize = 131_072;
+const DEFAULT_PROGRAMS: usize = 256;
 static NEXT_REALM: AtomicU64 = AtomicU64::new(1);
 // 31 realm bits and 32 local bits leave the high identity bit to IsHTMLDDA.
 // Keep the terminal sentinel rather than wrapping/reusing a realm namespace.
@@ -176,6 +181,29 @@ pub struct JsLimits {
     pub frames: usize,
     pub registers: usize,
     pub pending_jobs: usize,
+    /// Compiled programs one runtime may hold, the VM's own helpers included.
+    /// Every `eval`, `Function` and module source adds one and none is
+    /// released, so their storage also counts toward `heap_bytes`.
+    pub programs: usize,
+}
+impl JsLimits {
+    /// The budget of a conformance run, for a test harness and never a page:
+    /// the pinned Test262 ES2025 corpus has tests that build strings over
+    /// every code point, or compile a program for each of 65,536 characters,
+    /// in one job. Measured peaks over the complete corpus: 326.0M units/job
+    /// (`Array.prototype.concat` of a large typed array), 18.9 s active/job in
+    /// the cloud (`decodeURIComponent` over all four-byte sequences), 81.2 MiB
+    /// accounted heap and 65,543 programs (`eval` once for each BMP code unit).
+    /// These values are also the ceilings that `JsRuntime::new` clamps to.
+    pub fn conformance() -> Self {
+        Self {
+            fuel: MAX_FUEL,
+            active_time: MAX_ACTIVE_TIME,
+            heap_bytes: MAX_HEAP,
+            programs: MAX_PROGRAMS,
+            ..Self::default()
+        }
+    }
 }
 impl Default for JsLimits {
     fn default() -> Self {
@@ -189,6 +217,7 @@ impl Default for JsLimits {
             frames: 128,
             registers: 20_000,
             pending_jobs: 128,
+            programs: DEFAULT_PROGRAMS,
         }
     }
 }
@@ -689,7 +718,8 @@ pub struct JsRuntime {
     arguments_unused: Vec<Vec<bool>>,
     // Only private helper admission sets these bits. Source URLs and function
     // names are guest-controlled and must never identify internal frames.
-    helper_programs: [u64; MAX_PROGRAMS / 64],
+    // One bit for each program the limits admit; 32 bytes under the defaults.
+    helper_programs: Box<[u64]>,
     // Installed bytecode is immutable and retained for the lifetime of the realm.
     // Count its storage once at admission, not on every heap collection.
     program_owned_bytes: usize,
@@ -806,11 +836,12 @@ pub struct JsRuntime {
 
 impl JsRuntime {
     pub fn new(mut limits: JsLimits) -> Self {
-        limits.fuel = limits.fuel.clamp(1, 10_000_000);
+        limits.fuel = limits.fuel.clamp(1, MAX_FUEL);
         limits.active_time = limits
             .active_time
-            .clamp(Duration::from_micros(1), Duration::from_secs(2));
+            .clamp(Duration::from_micros(1), MAX_ACTIVE_TIME);
         limits.heap_bytes = limits.heap_bytes.clamp(64 * 1024, MAX_HEAP);
+        limits.programs = limits.programs.clamp(1, MAX_PROGRAMS);
         limits.frames = limits.frames.clamp(1, 128);
         limits.registers = limits.registers.clamp(1, 100_000);
         limits.pending_jobs = limits.pending_jobs.clamp(1, 1024);
@@ -824,7 +855,7 @@ impl JsRuntime {
             heap: gc_heap::Heap::default(),
             programs: Vec::new(),
             arguments_unused: Vec::new(),
-            helper_programs: [0; MAX_PROGRAMS / 64],
+            helper_programs: vec![0; limits.programs.div_ceil(64)].into_boxed_slice(),
             program_owned_bytes: 0,
             global_env: 0,
             global_object: 0,
@@ -964,6 +995,10 @@ impl JsRuntime {
     pub fn limits(&self) -> &JsLimits {
         &self.limits
     }
+    /// Compiled programs this runtime holds, the VM's own helpers included.
+    pub fn program_count(&self) -> usize {
+        self.programs.len()
+    }
     pub fn last_result(&self) -> &JsValue {
         &self.last_result
     }
@@ -1080,7 +1115,7 @@ impl JsRuntime {
             ));
         }
         verify_js(&program)?;
-        if self.programs.len() >= MAX_PROGRAMS {
+        if self.programs.len() >= self.limits.programs {
             return Err(JsError::Resource("program count exceeded".into()));
         }
         self.charge_bytes(bytes)?;
@@ -5124,7 +5159,7 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.reflect_property_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.reflect_operations_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.argument_scratch))?;
-        self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
+        self.charge_bytes(std::mem::size_of_val(&*self.helper_programs))?;
         let as_id = |value| {
             if let JsValue::Object(id) = value {
                 id
@@ -7791,7 +7826,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.reflect_property_intrinsic)
             + std::mem::size_of_val(&self.reflect_operations_intrinsic)
             + std::mem::size_of_val(&self.array_values_function)
-            + std::mem::size_of_val(&self.helper_programs)
+            + std::mem::size_of_val(&*self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>()
             + self.modules.bytes()
             + self.shared.bytes()
