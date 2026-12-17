@@ -73,6 +73,8 @@ mod generators;
 #[cfg(test)]
 #[path = "generators_tests.rs"]
 mod generators_tests;
+#[path = "helper_asm.rs"]
+mod helper_asm;
 #[path = "inspection.rs"]
 mod inspection;
 #[cfg(test)]
@@ -88,8 +90,12 @@ mod json;
 mod legacy_builtins;
 #[path = "math_coercion.rs"]
 mod math_coercion;
+#[path = "modules.rs"]
+mod modules;
 #[path = "name_references.rs"]
 mod name_references;
+#[path = "number_arguments.rs"]
+mod number_arguments;
 #[path = "number_builtins.rs"]
 mod number_builtins;
 #[path = "number_format.rs"]
@@ -110,6 +116,10 @@ mod promise_combinators;
 mod promise_intrinsics;
 #[path = "promises.rs"]
 mod promises;
+#[path = "proxy.rs"]
+mod proxy;
+#[path = "realms.rs"]
+mod realms;
 #[path = "reflect_construct.rs"]
 mod reflect_construct;
 #[path = "reflect_operations.rs"]
@@ -120,14 +130,18 @@ mod reflect_properties;
 mod regexp_compile;
 #[path = "regexp_properties.rs"]
 mod regexp_properties;
+#[path = "regexp_protocol.rs"]
+mod regexp_protocol;
+#[path = "regexp_results.rs"]
+mod regexp_results;
+#[path = "shared_buffers.rs"]
+mod shared_buffers;
 #[path = "string_html.rs"]
 mod string_html;
 #[path = "strings_exotic.rs"]
 mod strings_exotic;
 #[path = "symbol_coercion.rs"]
 mod symbol_coercion;
-#[path = "symbol_protocol_guards.rs"]
-mod symbol_protocol_guards;
 #[path = "symbols.rs"]
 mod symbols;
 #[path = "typed_array_algorithms.rs"]
@@ -140,10 +154,17 @@ mod typed_arrays;
 mod weak_collections;
 #[path = "weak_gc.rs"]
 mod weak_gc;
+#[path = "weak_refs.rs"]
+mod weak_refs;
 pub use inspection::JsExceptionInfo;
 
-const MAX_HEAP: usize = 32 * 1024 * 1024;
-const MAX_PROGRAMS: usize = 256;
+// The most an embedding may ask for: the conformance profile below. A page
+// realm keeps the defaults, which are a small fraction of these ceilings.
+const MAX_FUEL: u64 = 400_000_000;
+const MAX_ACTIVE_TIME: Duration = Duration::from_secs(40);
+const MAX_HEAP: usize = 128 * 1024 * 1024;
+const MAX_PROGRAMS: usize = 131_072;
+const DEFAULT_PROGRAMS: usize = 256;
 static NEXT_REALM: AtomicU64 = AtomicU64::new(1);
 // 31 realm bits and 32 local bits leave the high identity bit to IsHTMLDDA.
 // Keep the terminal sentinel rather than wrapping/reusing a realm namespace.
@@ -160,6 +181,29 @@ pub struct JsLimits {
     pub frames: usize,
     pub registers: usize,
     pub pending_jobs: usize,
+    /// Compiled programs one runtime may hold, the VM's own helpers included.
+    /// Every `eval`, `Function` and module source adds one and none is
+    /// released, so their storage also counts toward `heap_bytes`.
+    pub programs: usize,
+}
+impl JsLimits {
+    /// The budget of a conformance run, for a test harness and never a page:
+    /// the pinned Test262 ES2025 corpus has tests that build strings over
+    /// every code point, or compile a program for each of 65,536 characters,
+    /// in one job. Measured peaks over the complete corpus: 326.0M units/job
+    /// (`Array.prototype.concat` of a large typed array), 18.9 s active/job in
+    /// the cloud (`decodeURIComponent` over all four-byte sequences), 81.2 MiB
+    /// accounted heap and 65,543 programs (`eval` once for each BMP code unit).
+    /// These values are also the ceilings that `JsRuntime::new` clamps to.
+    pub fn conformance() -> Self {
+        Self {
+            fuel: MAX_FUEL,
+            active_time: MAX_ACTIVE_TIME,
+            heap_bytes: MAX_HEAP,
+            programs: MAX_PROGRAMS,
+            ..Self::default()
+        }
+    }
 }
 impl Default for JsLimits {
     fn default() -> Self {
@@ -173,6 +217,7 @@ impl Default for JsLimits {
             frames: 128,
             registers: 20_000,
             pending_jobs: 128,
+            programs: DEFAULT_PROGRAMS,
         }
     }
 }
@@ -216,6 +261,9 @@ pub struct JsEvalContext {
     pub allow_super_call: bool,
     pub allow_new_target: bool,
     pub in_class_initializer: bool,
+    /// The eval call is lexically inside a `with` statement, so identifier
+    /// references in the evaluated code must consult its binding object.
+    pub in_with: bool,
 }
 pub trait JsHost {
     /// Work done since the last drain, excluding fixed dispatch cost. Hosts
@@ -287,6 +335,21 @@ pub trait JsHost {
     fn roots(&self) -> Vec<JsValue> {
         Vec::new()
     }
+    /// Resolve an import specifier against the URL of the importing script
+    /// or module. Equal results name the same module.
+    fn resolve_module(
+        &mut self,
+        _referrer: &str,
+        _specifier: &[u16],
+    ) -> Result<String, JsException> {
+        Err(JsException::type_error("module loading is unavailable"))
+    }
+    /// Fetch and compile the module at a resolved URL. `kind` is the value of
+    /// the request's `type` import attribute, empty when there is none. The
+    /// same bounded frontend policy as externally loaded scripts applies.
+    fn load_module(&mut self, _url: &str, _kind: &[u16]) -> Result<JsModuleSource, JsException> {
+        Err(JsException::type_error("module loading is unavailable"))
+    }
     /// Compiler callback for eval: implementations must apply exactly
     /// the same bounded frontend policy as externally loaded scripts.
     fn compile(&mut self, _source: &[u16], _url: &str) -> Result<JsProgram, JsException> {
@@ -320,6 +383,7 @@ pub trait JsHost {
             || context.allow_super_call
             || context.allow_new_target
             || context.in_class_initializer
+            || context.in_with
         {
             return Err(JsException::unsupported(
                 "host compiler does not support lexical eval context",
@@ -410,8 +474,14 @@ enum ObjectKind {
     IteratorRecord(Box<iterators::IteratorRecord>),
     IteratorHelper(Box<iterator_helpers::IteratorHelper>),
     IteratorWrapper(u64),
+    /// The private state array `[R, S, global, fullUnicode, done]`.
+    RegExpStringIterator(u64),
     Collection(Box<collections::Collection>),
     WeakCollection(Box<weak_collections::WeakCollection>),
+    /// None once the collector found the target unreachable.
+    WeakRef(Option<weak_refs::WeakTarget>),
+    FinalizationRegistry(Box<weak_refs::FinalizationRegistry>),
+    Proxy(Box<proxy::ProxyData>),
     CollectionIterator(Box<collections::CollectionIterator>),
     ArgumentList(Box<arguments_list::ArgumentList>),
     ObjectSpread(Box<object_spread::SpreadState>),
@@ -466,6 +536,9 @@ struct Binding {
     mutable: bool,
     lexical: bool,
     deletable: bool,
+    /// An import binding: the module record and the name of the binding in
+    /// that module's environment this one reads through.
+    alias: Option<Box<(u32, String)>>,
 }
 impl Binding {
     fn variable(value: JsValue, deletable: bool) -> Self {
@@ -474,6 +547,7 @@ impl Binding {
             mutable: true,
             lexical: false,
             deletable,
+            alias: None,
         }
     }
     fn lexical(mutable: bool) -> Self {
@@ -482,6 +556,7 @@ impl Binding {
             mutable,
             lexical: true,
             deletable: false,
+            alias: None,
         }
     }
 }
@@ -588,6 +663,8 @@ struct Frame {
     promise_combinator_finish: Option<u64>,
     /// Keep a lazy helper executing across yielded callbacks; abandon it on unwind.
     iterator_helper_active: Option<u64>,
+    /// The namespace of the realm this frame's function belongs to.
+    realm: u64,
 }
 #[derive(Clone, Debug)]
 struct Invocation {
@@ -628,16 +705,21 @@ enum InvocationResult {
     Frame,
 }
 
-/// One document's JavaScript realm. Bytecode calls use explicit frames and
-/// yield without exposing a partially completed JS job to another JS job.
+/// One document's JavaScript agent: its first realm and any realm the
+/// embedding let it create. Bytecode calls use explicit frames and yield
+/// without exposing a partially completed JS job to another JS job.
 pub struct JsRuntime {
     realm: u64,
     next_id: u32,
     heap: gc_heap::Heap,
     programs: Vec<JsProgram>,
+    // Per program and function: no code can observe an arguments object for
+    // a call of it, so a call does not build one.
+    arguments_unused: Vec<Vec<bool>>,
     // Only private helper admission sets these bits. Source URLs and function
     // names are guest-controlled and must never identify internal frames.
-    helper_programs: [u64; MAX_PROGRAMS / 64],
+    // One bit for each program the limits admit; 32 bytes under the defaults.
+    helper_programs: Box<[u64]>,
     // Installed bytecode is immutable and retained for the lifetime of the realm.
     // Count its storage once at admission, not on every heap collection.
     program_owned_bytes: usize,
@@ -675,6 +757,23 @@ pub struct JsRuntime {
     iterator_intrinsics: [u64; 9],
     collection_intrinsics: [u64; 7],
     weak_collection_intrinsics: [u64; 5],
+    /// WeakRef and FinalizationRegistry constructors, prototypes and operation.
+    weak_ref_intrinsics: [u64; 5],
+    /// Proxy creation count, private intrinsic and cached trap helpers.
+    proxies: proxy::ProxyState,
+    /// RegExp symbol protocol intrinsics and cached helpers.
+    regexp_protocol: regexp_protocol::RegExpProtocolState,
+    /// Module records, their link state and the cached evaluation helpers.
+    modules: modules::ModuleState,
+    shared: shared_buffers::SharedState,
+    /// The agent's other realms, parked while this one runs.
+    realms: realms::Realms,
+    /// Every live WeakRef and FinalizationRegistry object; not a root.
+    weak_cells: BTreeSet<u64>,
+    /// KeptObjects of the running job: strong roots until it ends.
+    kept_objects: BTreeSet<u64>,
+    /// A collection moved held values to a registry's ready queue.
+    finalization_pending: bool,
     iterator_constructor: u64,
     iterator_helper_prototype: u64,
     iterator_wrapper_prototype: u64,
@@ -737,11 +836,12 @@ pub struct JsRuntime {
 
 impl JsRuntime {
     pub fn new(mut limits: JsLimits) -> Self {
-        limits.fuel = limits.fuel.clamp(1, 10_000_000);
+        limits.fuel = limits.fuel.clamp(1, MAX_FUEL);
         limits.active_time = limits
             .active_time
-            .clamp(Duration::from_micros(1), Duration::from_secs(2));
+            .clamp(Duration::from_micros(1), MAX_ACTIVE_TIME);
         limits.heap_bytes = limits.heap_bytes.clamp(64 * 1024, MAX_HEAP);
+        limits.programs = limits.programs.clamp(1, MAX_PROGRAMS);
         limits.frames = limits.frames.clamp(1, 128);
         limits.registers = limits.registers.clamp(1, 100_000);
         limits.pending_jobs = limits.pending_jobs.clamp(1, 1024);
@@ -754,7 +854,8 @@ impl JsRuntime {
             next_id: 1,
             heap: gc_heap::Heap::default(),
             programs: Vec::new(),
-            helper_programs: [0; MAX_PROGRAMS / 64],
+            arguments_unused: Vec::new(),
+            helper_programs: vec![0; limits.programs.div_ceil(64)].into_boxed_slice(),
             program_owned_bytes: 0,
             global_env: 0,
             global_object: 0,
@@ -789,6 +890,15 @@ impl JsRuntime {
             iterator_intrinsics: [0; 9],
             collection_intrinsics: [0; 7],
             weak_collection_intrinsics: [0; 5],
+            weak_ref_intrinsics: [0; 5],
+            proxies: proxy::ProxyState::default(),
+            regexp_protocol: regexp_protocol::RegExpProtocolState::default(),
+            modules: modules::ModuleState::default(),
+            shared: shared_buffers::SharedState::default(),
+            realms: realms::Realms::default(),
+            weak_cells: BTreeSet::new(),
+            kept_objects: BTreeSet::new(),
+            finalization_pending: false,
             iterator_constructor: 0,
             iterator_helper_prototype: 0,
             iterator_wrapper_prototype: 0,
@@ -885,6 +995,10 @@ impl JsRuntime {
     pub fn limits(&self) -> &JsLimits {
         &self.limits
     }
+    /// Compiled programs this runtime holds, the VM's own helpers included.
+    pub fn program_count(&self) -> usize {
+        self.programs.len()
+    }
     pub fn last_result(&self) -> &JsValue {
         &self.last_result
     }
@@ -970,6 +1084,9 @@ impl JsRuntime {
         if let Some(entry) = program.functions.get_mut(program.entry as usize) {
             entry.strict = true;
         }
+        if program.module.is_some() {
+            return self.install_module_program(program);
+        }
         self.install_kind(program, true)
     }
     fn install_kind(&mut self, program: JsProgram, module: bool) -> Result<u32, JsError> {
@@ -998,18 +1115,53 @@ impl JsRuntime {
             ));
         }
         verify_js(&program)?;
-        if self.programs.len() >= MAX_PROGRAMS {
+        if self.programs.len() >= self.limits.programs {
             return Err(JsError::Resource("program count exceeded".into()));
         }
         self.charge_bytes(bytes)?;
         let id = self.programs.len() as u32;
+        self.arguments_unused.push(arguments_unused(&program));
         self.programs.push(program);
         self.program_owned_bytes = self.program_owned_bytes.saturating_add(bytes);
         Ok(id)
     }
     fn add_helper_program(&mut self, program: JsProgram) -> Result<u32, JsError> {
+        // Every realm needs its own closures over the same private helpers.
+        // Their bytecode is immutable, so realms after the first share it.
+        if self.realm_count() > 1
+            && let [function] = program.functions.as_slice()
+            && let Some(id) = self.programs.iter().position(|existing| {
+                matches!(existing.functions.as_slice(), [other]
+                    if other.name == function.name
+                        && other.params == function.params
+                        && other.register_count == function.register_count
+                        && other.async_function == function.async_function
+                        && other.code.len() == function.code.len())
+            })
+            && self.helper_programs[id / 64] & (1 << (id % 64)) != 0
+            && format!("{:?}", self.programs[id].functions[0].code)
+                == format!("{:?}", function.code)
+        {
+            return Ok(id as u32);
+        }
+        // Helpers are assembled without source text, so their instructions
+        // say whether one of them could reach an arguments object.
+        let unused = !program
+            .functions
+            .iter()
+            .any(|function| names_arguments(&function.code));
+        debug_assert!(
+            !unused
+                || program.functions.iter().all(|function| {
+                    let code = format!("{:?}", function.code);
+                    !code.contains("\"arguments\"") && !code.contains("DirectEval")
+                })
+        );
         let id = self.add_program(program)?;
         self.helper_programs[id as usize / 64] |= 1 << (id % 64);
+        if unused {
+            self.arguments_unused[id as usize].fill(true);
+        }
         Ok(id)
     }
     pub fn enqueue_call(
@@ -1082,10 +1234,16 @@ impl JsRuntime {
         self.jobs.clear();
         self.microtasks.clear();
         self.retained.clear();
+        self.cancel_weak_job();
+        self.shared.cancel();
         self.job_active = false;
     }
     pub fn run(&mut self, host: &mut impl JsHost) -> Result<JsRunResult, JsError> {
         if let Some(error) = self.deferred_fault.take() {
+            self.cancel();
+            return Err(error);
+        }
+        if let Err(error) = self.settle_async_waits() {
             self.cancel();
             return Err(error);
         }
@@ -1097,9 +1255,20 @@ impl JsRuntime {
         let was_active = self.job_active;
         let completed_before = self.stats.jobs_completed;
         let result = self.run_quantum(host, started);
+        // Between slices the embedding always sees the agent's first realm.
+        self.enter_main_realm();
         let result = match self.release_argument_scratch() {
             Ok(()) => result,
             Err(error) => Err(error),
+        };
+        // A job may have notified this agent's own asynchronous waiters.
+        let result = match result {
+            Ok(JsRunResult::Idle) => match self.settle_async_waits() {
+                Ok(()) if self.is_idle() => Ok(JsRunResult::Idle),
+                Ok(()) => Ok(JsRunResult::Yielded),
+                Err(error) => Err(error),
+            },
+            result => result,
         };
         let elapsed = started.elapsed();
         self.stats.active_micros = self
@@ -1173,6 +1342,12 @@ impl JsRuntime {
         started: JsActiveClock,
     ) -> Result<JsRunResult, JsError> {
         for _ in 0..1024 {
+            // A parked agent runs nothing else; return so the embedding can
+            // cancel it or let it keep waiting.
+            if std::mem::take(&mut self.shared.parked) {
+                self.stats.yields += 1;
+                return Ok(JsRunResult::Yielded);
+            }
             // Collection occurs only between instructions, when all temporary
             // guest values are back in registers/frames or host roots.
             if self.bytes_since_collection >= 256 * 1024
@@ -1206,10 +1381,14 @@ impl JsRuntime {
                 }
             }
             if self.frames.is_empty() {
+                // Jobs start in the agent's first realm; a callee of another
+                // realm switches when it is invoked.
+                self.enter_main_realm();
                 let invocation = if self.job_active {
                     if let Some(task) = self.microtasks.pop_front() {
                         Some(task)
                     } else {
+                        self.finish_weak_job()?;
                         self.job_active = false;
                         self.stats.jobs_completed += 1;
                         return Ok(if self.jobs.is_empty() {
@@ -1291,6 +1470,10 @@ impl JsRuntime {
                 }
                 continue;
             }
+            let realm = self.frames.last().expect("frame checked").realm;
+            if realm != self.realm {
+                self.enter_realm(realm);
+            }
             if self
                 .frames
                 .last()
@@ -1347,7 +1530,13 @@ impl JsRuntime {
         self.bytes_since_collection = self.bytes_since_collection.saturating_add(bytes);
         self.stats.owned_heap_bytes = self.stats.owned_heap_bytes.saturating_add(bytes);
         self.stats.peak_heap_bytes = self.stats.peak_heap_bytes.max(self.stats.owned_heap_bytes);
-        if self.stats.owned_heap_bytes > self.limits.heap_bytes {
+        self.shared.publish_heap(self.stats.owned_heap_bytes);
+        if self
+            .stats
+            .owned_heap_bytes
+            .saturating_add(self.shared.cluster_bytes())
+            > self.limits.heap_bytes
+        {
             Err(JsError::Resource("accounted heap exhausted".into()))
         } else {
             Ok(())
@@ -1455,7 +1644,7 @@ impl JsRuntime {
             object
                 .properties
                 .iter_mut()
-                .find(|p| p.key == key("length"))
+                .find(|p| key_is(&p.key, "length"))
                 .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
                 .value = value;
         }
@@ -1467,7 +1656,7 @@ impl JsRuntime {
             .get_object_mut(id)?
             .properties
             .iter_mut()
-            .find(|p| p.key == key(name))
+            .find(|p| key_is(&p.key, name))
         {
             property.enumerable = false;
         }
@@ -1505,7 +1694,11 @@ impl JsRuntime {
                     parent, bindings, ..
                 }) => {
                     if let Some(value) = bindings.get(name) {
-                        return Some((environment, value.clone()));
+                        let mut binding = value.clone();
+                        if let Some(alias) = &value.alias {
+                            binding.value = self.module_binding(alias.0, &alias.1);
+                        }
+                        return Some((environment, binding));
                     }
                     environment = (*parent)?;
                 }
@@ -1528,6 +1721,9 @@ impl JsRuntime {
         let Some((environment, binding)) = self.lexical_binding(environment, &name) else {
             return Err(JsError::Internal("missing local binding".into()).into());
         };
+        if binding.alias.is_some() {
+            return Err(JsException::type_error(format!("assignment to import {name}")).into());
+        }
         if binding.value.is_none() {
             return Err(
                 JsException::new("ReferenceError", format!("{name} is not initialized")).into(),
@@ -1574,7 +1770,9 @@ impl JsRuntime {
                     .get_object(self.global_object)?
                     .properties
                     .iter()
-                    .any(|property| property.key == key(&definition.name) && !property.configurable)
+                    .any(|property| {
+                        key_is(&property.key, &definition.name) && !property.configurable
+                    })
             {
                 return Err(JsException::syntax_error(format!(
                     "{} conflicts with a restricted global",
@@ -1640,7 +1838,7 @@ impl JsRuntime {
                 .any(|property| property.key == name)
             {
                 if !global.extensible {
-                    return Err(JsException::syntax_error("global object is not extensible").into());
+                    return Err(JsException::type_error("global object is not extensible").into());
                 }
                 self.own_set(self.global_object, name.clone(), JsValue::Undefined)?;
                 self.get_object_mut(self.global_object)?
@@ -1700,6 +1898,12 @@ impl JsRuntime {
             ),
         )?;
         if let JsValue::Object(id) = &function_value {
+            // Own keys follow creation order: length, name, then prototype.
+            let definition = &self.programs[program as usize].functions[function as usize];
+            let name = definition.name.clone();
+            let length = definition.expected_length();
+            self.hidden(*id, "length", JsValue::Number(length as f64))?;
+            self.hidden(*id, "name", JsValue::string(name))?;
             if !self.programs[program as usize].functions[function as usize].arrow
                 && (!self.programs[program as usize].functions[function as usize].async_function
                     || self.programs[program as usize].functions[function as usize].generator)
@@ -1729,14 +1933,10 @@ impl JsRuntime {
                 }
             }
             let definition = &self.programs[program as usize].functions[function as usize];
-            let name = definition.name.clone();
-            let length = definition.expected_length();
             let legacy = !definition.strict
                 && !definition.arrow
                 && !definition.generator
                 && !definition.async_function;
-            self.hidden(*id, "name", JsValue::string(name))?;
-            self.hidden(*id, "length", JsValue::Number(length as f64))?;
             // Permitted legacy policy for ordinary sloppy functions: fixed
             // undefined data properties, never live stack/argument reflection.
             // MakeMethod removes them before a method is published; modern and
@@ -1750,12 +1950,12 @@ impl JsRuntime {
             // Keeping this invariant also prevents impossible accessor-valued
             // ordinary constructor prototypes from entering construction.
             for property in &mut self.get_object_mut(*id)?.properties {
-                if property.key == key("name") || property.key == key("length") {
+                if key_is(&property.key, "name") || key_is(&property.key, "length") {
                     property.writable = false;
-                } else if property.key == key("prototype") {
+                } else if key_is(&property.key, "prototype") {
                     property.configurable = false;
                 } else if legacy
-                    && (property.key == key("caller") || property.key == key("arguments"))
+                    && (key_is(&property.key, "caller") || key_is(&property.key, "arguments"))
                 {
                     property.writable = false;
                     property.configurable = false;
@@ -1777,6 +1977,15 @@ impl JsRuntime {
         constructed: Option<JsValue>,
         kind: FrameKind,
     ) -> Result<(), Fault> {
+        // A function runs in the realm that created its environment, so the
+        // objects set up below are that realm's.
+        self.enter_realm_of(parent);
+        // A linked module body runs in the environment its record already owns.
+        let linked = if kind == FrameKind::Module {
+            self.modules.entering.take()
+        } else {
+            None
+        };
         let definition = &self.programs[program as usize].functions[function as usize];
         let strict = definition.strict;
         let forward_arguments = matches!(
@@ -1833,6 +2042,8 @@ impl JsRuntime {
         }
         let mut environment = if kind == FrameKind::Script {
             parent
+        } else if let Some(environment) = linked {
+            environment
         } else {
             self.allocate(HeapEntry::Environment {
                 private_names: None,
@@ -1861,10 +2072,12 @@ impl JsRuntime {
                     parent, bindings, ..
                 }) = self.heap.get(&current)
                 {
-                    if bindings
-                        .get(name)
-                        .is_some_and(|binding| current != variable || binding.lexical)
-                    {
+                    // Annex B lets eval-declared names reuse the name of a
+                    // simple catch parameter, and of nothing else in between.
+                    if bindings.get(name).is_some_and(|binding| {
+                        binding.lexical
+                            || current != variable && !bindings.contains_key(CATCH_SCOPE)
+                    }) {
                         return Err(JsException::syntax_error(format!(
                             "eval var conflicts with lexical {name}"
                         ))
@@ -1898,13 +2111,36 @@ impl JsRuntime {
                     && !global
                         .properties
                         .iter()
-                        .any(|property| property.key == key(name))
+                        .any(|property| key_is(&property.key, name))
                 {
-                    return Err(JsException::syntax_error("global object is not extensible").into());
+                    return Err(JsException::type_error("global object is not extensible").into());
+                }
+            }
+            // CanDeclareGlobalFunction: a function declaration may replace a
+            // configurable property or assign a writable, enumerable data
+            // property, and nothing else.
+            for instruction in &self.programs[program as usize].functions[function as usize].code {
+                let JsInstruction::DeclareFunction { name, .. } = instruction else {
+                    continue;
+                };
+                let units = key(name);
+                let admitted = global
+                    .properties
+                    .iter()
+                    .find(|property| property.key == units)
+                    .is_none_or(|property| {
+                        property.configurable
+                            || !property.accessor && property.writable && property.enumerable
+                    });
+                if !admitted {
+                    return Err(JsException::type_error(format!(
+                        "{name} cannot be declared as a global function"
+                    ))
+                    .into());
                 }
             }
         }
-        if !non_simple {
+        if !non_simple && linked.is_none() {
             self.declare_lexicals(environment, &lexicals)?;
             for name in locals {
                 self.declare(
@@ -1914,23 +2150,36 @@ impl JsRuntime {
                 )?;
             }
         }
-        if kind == FrameKind::Module {
+        if kind == FrameKind::Module && linked.is_none() {
             self.charge_bytes(std::mem::size_of::<u64>())?;
             self.module_environments.push(environment);
         }
         if non_simple {
             self.declare_parameters(environment, &params)?;
         } else {
+            let global_env = self.global_env;
             for (index, name) in params.iter().enumerate() {
+                let value = args.get(index).cloned().unwrap_or(JsValue::Undefined);
+                // A name that is new to the function's own environment gets
+                // its binding and its value in one step, with the same
+                // charges as the declaration and the assignment below.
+                let value_bytes = value_bytes(&value);
+                if environment != global_env
+                    && let Some(HeapEntry::Environment { bindings, .. }) =
+                        self.heap.get_mut(&environment)
+                    && !bindings.contains_key(name)
+                {
+                    bindings.insert(name.clone(), Binding::variable(value, false));
+                    self.charge_bytes(name.len() + 32)?;
+                    self.charge_bytes(name.len() + value_bytes)?;
+                    continue;
+                }
                 self.declare(environment, name.clone(), false)?;
-                self.set_name(
-                    environment,
-                    name.clone(),
-                    args.get(index).cloned().unwrap_or(JsValue::Undefined),
-                )?;
+                self.set_name(environment, name.clone(), value)?;
             }
         }
         let arguments = if kind == FrameKind::Function
+            && !self.arguments_unused[program as usize][function as usize]
             && !params.iter().any(|name| name == "arguments")
             && (parameter_expressions
                 || (!lexicals.iter().any(|binding| binding.name == "arguments")
@@ -1970,7 +2219,7 @@ impl JsRuntime {
                     .get_object_mut(id)?
                     .properties
                     .iter_mut()
-                    .find(|property| property.key == key("callee"))
+                    .find(|property| key_is(&property.key, "callee"))
                     .expect("strict arguments callee");
                 callee.enumerable = false;
                 callee.configurable = false;
@@ -2036,6 +2285,7 @@ impl JsRuntime {
             array_copy_scratch: None,
             promise_combinator_finish: None,
             iterator_helper_active: None,
+            realm: self.realm,
         });
         Ok(())
     }
@@ -2250,9 +2500,66 @@ impl JsRuntime {
             JsInstruction::TypeOfName { dst, name } => {
                 self.read_name(dst, &name, true, host)?;
             }
+            JsInstruction::ProbeUnresolvableName { dst, name } => {
+                let environment = self.frames.last().expect("frame").environment;
+                // The same resolution a strict SetName performs.
+                let unresolvable = self.lexical_binding(environment, &name).is_none()
+                    && self.descriptor(self.global_object, &pkey(&name))?.is_none();
+                self.put(dst, JsValue::Boolean(unresolvable))?;
+            }
             JsInstruction::DeleteName { dst, name } => {
                 let removed = self.delete_name(&name, host)?;
                 self.put(dst, JsValue::Boolean(removed))?;
+            }
+            JsInstruction::DeclareFunction { name, src } => {
+                let frame = self.frames.last().expect("frame");
+                let variable_environment = frame.variable_environment;
+                if variable_environment != self.global_env {
+                    // The binding lives in the variable environment even when
+                    // a catch parameter of the same name is nearer.
+                    if self.lexical_binding(variable_environment, &name).is_some() {
+                        let value = self.reg(src);
+                        return self.set_name(variable_environment, name, value);
+                    }
+                    return self.execute(JsInstruction::SetName { name, src }, host);
+                }
+                let configurable = matches!(frame.kind, FrameKind::Eval { .. });
+                let value = self.reg(src);
+                let key = pkey(&name);
+                self.charge(1)?;
+                self.charge_bytes(key.owned_bytes() + value_bytes(&value) + 96)?;
+                let global = self.global_object;
+                let existing = self
+                    .get_object(global)?
+                    .properties
+                    .iter()
+                    .position(|property| property.key == key);
+                match existing {
+                    // Frame entry admitted this name, so a property that is
+                    // not configurable is writable data and keeps its attributes.
+                    Some(index) if !self.get_object(global)?.properties[index].configurable => {
+                        self.get_object_mut(global)?.properties[index].value = value;
+                    }
+                    Some(index) => {
+                        let property = &mut self.get_object_mut(global)?.properties[index];
+                        property.value = value;
+                        property.getter = None;
+                        property.setter = None;
+                        property.accessor = false;
+                        property.writable = true;
+                        property.enumerable = true;
+                        property.configurable = configurable;
+                    }
+                    None => {
+                        self.own_set(global, key.clone(), value)?;
+                        self.get_object_mut(global)?
+                            .properties
+                            .iter_mut()
+                            .find(|property| property.key == key)
+                            .expect("declared property")
+                            .configurable = configurable;
+                    }
+                }
             }
             JsInstruction::SetName { name, src } => {
                 let frame = self.frames.last().expect("frame");
@@ -2379,10 +2686,14 @@ impl JsRuntime {
                     return Err(JsError::Resource("lexical scope depth exceeded".into()).into());
                 }
                 let parent = self.frames.last().expect("frame").environment;
+                // The marker identifies a simple catch parameter scope to
+                // direct eval, whose declarations may reuse the parameter name.
                 let bindings = names
                     .into_iter()
+                    .chain([CATCH_SCOPE.to_owned()])
                     .map(|name| (name, Binding::variable(JsValue::Undefined, false)))
                     .collect();
+                self.charge_bytes(CATCH_SCOPE.len() + 32)?;
                 let env = self.allocate(HeapEntry::Environment {
                     private_names: None,
                     parent: Some(parent),
@@ -2392,6 +2703,14 @@ impl JsRuntime {
                 let frame = self.frames.last_mut().expect("frame");
                 frame.scopes.push(parent);
                 frame.environment = env;
+            }
+            JsInstruction::EnterWith { object } => self.enter_with(self.reg(object))?,
+            JsInstruction::WithObject { dst, depth, name } => {
+                let value = self.with_object(&self.reg(depth), &name)?;
+                self.put(dst, value)?;
+            }
+            JsInstruction::WithReference { dst, base, name } => {
+                self.with_reference(dst, self.reg(base), name)?;
             }
             JsInstruction::ExitScope => {
                 let frame = self.frames.last_mut().expect("frame");
@@ -2570,6 +2889,21 @@ impl JsRuntime {
             JsInstruction::MakeMethod { function, home } => {
                 self.make_method(self.reg(function), self.reg(home))?;
             }
+            JsInstruction::LiteralPrototype { object, value } => {
+                let prototype = self.reg(value);
+                if let (JsValue::Object(id), true) = (
+                    self.reg(object),
+                    matches!(
+                        prototype,
+                        JsValue::Object(_)
+                            | JsValue::Null
+                            | JsValue::HostObject(_)
+                            | JsValue::HostFunction(_)
+                    ),
+                ) {
+                    self.set_prototype_internal(id, prototype)?;
+                }
+            }
             JsInstruction::SetFunctionName {
                 function,
                 key,
@@ -2596,6 +2930,19 @@ impl JsRuntime {
             JsInstruction::GetProperty { dst, object, key } => {
                 let object = self.reg(object);
                 let key = self.coerce_property_key(&self.reg(key))?;
+                if self.proxies_exist()
+                    && let Some(proxy) = self.proxy_on_lookup(&object, &key)?
+                {
+                    if let InvocationResult::Value(value) = self.proxy_run(
+                        "get",
+                        vec![JsValue::Object(proxy), key.to_value(), object],
+                        Some(dst),
+                        host,
+                    )? {
+                        self.put(dst, value)?;
+                    }
+                    return Ok(());
+                }
                 if let Some(getter) = self.property_accessor(&object, &key, true, host)? {
                     match self.invoke(getter, object, Vec::new(), Some(dst), false, host)? {
                         InvocationResult::Value(value) => self.put(dst, value)?,
@@ -2638,8 +2985,37 @@ impl JsRuntime {
                 let object = self.reg(object);
                 let key = self.coerce_property_key(&self.reg(key))?;
                 let value = self.reg(value);
+                if self.proxies_exist()
+                    && let Some(proxy) = self.proxy_on_lookup(&object, &key)?
+                {
+                    let strict = self.frames.last().is_some_and(|frame| {
+                        self.programs[frame.program as usize].functions[frame.function as usize]
+                            .strict
+                    });
+                    self.proxy_run(
+                        "assign",
+                        vec![
+                            JsValue::Object(proxy),
+                            key.to_value(),
+                            value,
+                            object,
+                            JsValue::Boolean(strict),
+                        ],
+                        None,
+                        host,
+                    )?;
+                    return Ok(());
+                }
                 if let Some((id, index)) = self.typed_numeric(&object, &key)? {
                     self.typed_set_call(id, index, value, None, host)?;
+                } else if self.array_length_needs_frame(&object, &key, &value)? {
+                    // ArraySetLength converts the value twice, and either
+                    // conversion may call guest code.
+                    let strict = self.frames.last().is_some_and(|frame| {
+                        self.programs[frame.program as usize].functions[frame.function as usize]
+                            .strict
+                    });
+                    self.receiver_set(object.clone(), object, key, value, strict, host)?;
                 } else if let Some(setter) = self.property_accessor(&object, &key, false, host)? {
                     self.invoke(setter, object, vec![value], None, false, host)?;
                 } else {
@@ -2648,6 +3024,21 @@ impl JsRuntime {
             }
             JsInstruction::DeleteProperty { dst, object, key } => {
                 let key = self.coerce_property_key(&self.reg(key))?;
+                if self.is_proxy(&self.reg(object)) {
+                    let frame = self.frames.last().expect("frame");
+                    let strict = self.programs[frame.program as usize].functions
+                        [frame.function as usize]
+                        .strict;
+                    if let InvocationResult::Value(value) = self.proxy_run(
+                        "remove",
+                        vec![self.reg(object), key.to_value(), JsValue::Boolean(strict)],
+                        Some(dst),
+                        host,
+                    )? {
+                        self.put(dst, value)?;
+                    }
+                    return Ok(());
+                }
                 let value = self.delete(&self.reg(object), &key, host)?;
                 let frame = self.frames.last().expect("frame");
                 if !value
@@ -2790,6 +3181,17 @@ impl JsRuntime {
                 let left = self.reg(left);
                 let right = self.reg(right);
                 if matches!(op, JsBinaryOp::In)
+                    && matches!(right, JsValue::Object(_))
+                    && self.chain_has_proxy(&right)
+                {
+                    if let InvocationResult::Value(value) =
+                        self.proxy_run("in", vec![left, right], Some(dst), host)?
+                    {
+                        self.put(dst, value)?;
+                    }
+                    return Ok(());
+                }
+                if matches!(op, JsBinaryOp::In)
                     && (is_object(&left) || matches!(left, JsValue::BigInt(_)))
                 {
                     match self.in_property_conversion(left, right, dst, host)? {
@@ -2798,7 +3200,9 @@ impl JsRuntime {
                     }
                     return Ok(());
                 }
-                if matches!(op, JsBinaryOp::InstanceOf) && !self.instance_of_is_ordinary(&right)? {
+                if matches!(op, JsBinaryOp::InstanceOf)
+                    && (!self.instance_of_is_ordinary(&right)? || self.chain_has_proxy(&left))
+                {
                     if let InvocationResult::Value(value) =
                         self.instance_of(left, right, true, Some(dst), host)?
                     {
@@ -2874,17 +3278,7 @@ impl JsRuntime {
                 args,
             } => {
                 let args = self.fixed_arguments(&args)?;
-                match self.invoke(
-                    self.reg(callee),
-                    self.reg(this),
-                    args,
-                    Some(dst),
-                    false,
-                    host,
-                )? {
-                    InvocationResult::Value(value) => self.put(dst, value)?,
-                    InvocationResult::Frame => {}
-                }
+                self.call_or_tail_call(dst, self.reg(callee), self.reg(this), args, host)?;
             }
             JsInstruction::DirectEval { dst, callee, args } => {
                 let args = self.fixed_arguments(&args)?;
@@ -2905,17 +3299,7 @@ impl JsRuntime {
                 list,
             } => {
                 let args = self.arguments_take_for_call(&self.reg(list))?;
-                match self.invoke(
-                    self.reg(callee),
-                    self.reg(this),
-                    args,
-                    Some(dst),
-                    false,
-                    host,
-                )? {
-                    InvocationResult::Value(value) => self.put(dst, value)?,
-                    InvocationResult::Frame => {}
-                }
+                self.call_or_tail_call(dst, self.reg(callee), self.reg(this), args, host)?;
             }
             JsInstruction::ConstructArguments { dst, callee, list } => {
                 let args = self.arguments_take_for_call(&self.reg(list))?;
@@ -3067,7 +3451,39 @@ impl JsRuntime {
             JsInstruction::IteratorClose { iterator } => {
                 self.iterator_close(self.reg(iterator), host)?;
             }
+            JsInstruction::ImportCall {
+                dst,
+                specifier,
+                options,
+            } => self.import_call(dst, self.reg(specifier), self.reg(options), host)?,
+            JsInstruction::ImportMeta { dst } => {
+                let value = self.import_meta()?;
+                self.put(dst, value)?;
+            }
+            JsInstruction::ForInPresent { dst, object, key } => {
+                // Proxy chains keep the keys their traps reported: asking
+                // again would run observable traps a second time.
+                let present = match (self.reg(object), self.reg(key)) {
+                    (JsValue::Object(id), JsValue::String(units))
+                        if !self.chain_has_proxy(&JsValue::Object(id)) =>
+                    {
+                        self.charge(1)?;
+                        self.descriptor(id, &Key::String(units.to_vec()))?.is_some()
+                    }
+                    _ => true,
+                };
+                self.put(dst, JsValue::Boolean(present))?;
+            }
             JsInstruction::ForInKeys { dst, object } => {
+                if self.chain_has_proxy(&self.reg(object)) {
+                    let object = self.box_value(self.reg(object))?;
+                    if let InvocationResult::Value(value) =
+                        self.proxy_run("forIn", vec![object], Some(dst), host)?
+                    {
+                        self.put(dst, value)?;
+                    }
+                    return Ok(());
+                }
                 let keys = self.keys(&self.reg(object), true, host)?;
                 let value = self.array(
                     keys.into_iter()
@@ -3249,6 +3665,9 @@ impl JsRuntime {
             if generator.is_some() {
                 value = self.generator_result(value, true)?;
             }
+            // The callee's execution context is gone: what follows, a derived
+            // constructor's result check included, belongs to the caller.
+            self.enter_caller_realm();
             if let Some(derived) = frame.class_derived {
                 if derived && !is_object(&value) && value != JsValue::Undefined {
                     return self.handle_fault(
@@ -3526,6 +3945,97 @@ impl JsRuntime {
         }
         result.map_err(Into::into)
     }
+    /// Whether the call whose result goes to `dst` is a proper tail call
+    /// (PrepareForTailCall): the next instruction returns that result, the
+    /// running strict function has nothing left that a return would consult,
+    /// and the callee is an ordinary function that runs in a frame of its
+    /// own. No catch or pending finally may be open, because either would
+    /// still see the callee's completion. A finally that is already running
+    /// only holds a completion this return overrides.
+    fn tail_call_ready(&self, dst: u16, callee: &JsValue) -> Result<bool, Fault> {
+        let frame = self.frames.last().expect("frame");
+        let function = &self.programs[frame.program as usize].functions[frame.function as usize];
+        if !function.strict
+            || function.generator
+            || function.async_function
+            || !matches!(
+                function.code.get(frame.pc),
+                Some(JsInstruction::Return { value }) if *value == dst
+            )
+            || !matches!(frame.kind, FrameKind::Function | FrameKind::Arrow)
+            || self.helper_programs[frame.program as usize / 64] & (1 << (frame.program % 64)) != 0
+        {
+            return Ok(false);
+        }
+        // A frame whose return is more than handing a value to its caller,
+        // or which still owns native state, finishes in the ordinary way.
+        if frame.class_derived.is_some()
+            || frame.constructed.is_some()
+            || frame.super_return.is_some()
+            || frame.pending_class_init.is_some()
+            || frame.typeof_return
+            || frame.generator.is_some()
+            || frame.async_state.is_some()
+            || frame.parameters.is_some()
+            || frame.caught_origin.is_some()
+            || frame.spread_state.is_some()
+            || frame.binary_scratch.is_some()
+            || frame.typed_list.is_some()
+            || frame.bigint_scratch.is_some()
+            || frame.typed_method_scratch.is_some()
+            || frame.array_copy_scratch.is_some()
+            || frame.promise_combinator_finish.is_some()
+            || frame.iterator_helper_active.is_some()
+            || frame
+                .handlers
+                .iter()
+                .any(|handler| !matches!(handler.kind, HandlerKind::ActiveFinally(_)))
+        {
+            return Ok(false);
+        }
+        let JsValue::Object(id) = callee else {
+            return Ok(false);
+        };
+        let ObjectKind::Function {
+            program,
+            function,
+            class_derived: None,
+            ..
+        } = &self.get_object(*id)?.kind
+        else {
+            return Ok(false);
+        };
+        let callee = &self.programs[*program as usize].functions[*function as usize];
+        Ok(!callee.generator && !callee.async_function)
+    }
+    /// A call instruction of the running frame. In tail position the frame
+    /// is finished first, so the callee returns to this frame's caller and
+    /// a chain of tail calls never deepens the stack.
+    fn call_or_tail_call(
+        &mut self,
+        dst: u16,
+        callee: JsValue,
+        this: JsValue,
+        args: Vec<JsValue>,
+        host: &mut impl JsHost,
+    ) -> Result<(), Fault> {
+        if !self.tail_call_ready(dst, &callee)? {
+            if let InvocationResult::Value(value) =
+                self.invoke(callee, this, args, Some(dst), false, host)?
+            {
+                self.put(dst, value)?;
+            }
+            return Ok(());
+        }
+        let mut frame = self.frames.pop().expect("frame");
+        self.release_frame_owners(&mut frame);
+        match self.invoke(callee, this, args, frame.destination, false, host)? {
+            InvocationResult::Frame => Ok(()),
+            InvocationResult::Value(_) => {
+                Err(JsError::Internal("tail callee did not enter a frame".into()).into())
+            }
+        }
+    }
     fn invoke(
         &mut self,
         callee: JsValue,
@@ -3539,6 +4049,35 @@ impl JsRuntime {
         self.invoke_target(callee, this, args, destination, new_target, host)
     }
     fn invoke_target(
+        &mut self,
+        callee: JsValue,
+        this: JsValue,
+        args: Vec<JsValue>,
+        destination: Option<u16>,
+        new_target: Option<JsValue>,
+        host: &mut impl JsHost,
+    ) -> Result<InvocationResult, Fault> {
+        let previous = self.realm;
+        if let JsValue::Object(id) = &callee
+            && self.is_foreign_function(*id)
+        {
+            // A function runs in its own realm. A value comes back to the
+            // caller's realm; a pushed frame carries its realm, and a fault
+            // is materialized in the callee's. Whether the callee can be
+            // constructed at all is the caller's check, and its TypeError.
+            if new_target.is_some() && !self.is_constructor_object(*id) {
+                return Err(JsException::type_error("value is not a constructor").into());
+            }
+            self.enter_realm_of(*id);
+            let result = self.invoke_target_here(callee, this, args, destination, new_target, host);
+            if matches!(result, Ok(InvocationResult::Value(_))) {
+                self.enter_realm(previous);
+            }
+            return result;
+        }
+        self.invoke_target_here(callee, this, args, destination, new_target, host)
+    }
+    fn invoke_target_here(
         &mut self,
         callee: JsValue,
         this: JsValue,
@@ -3591,6 +4130,19 @@ impl JsRuntime {
                         return self.call_promise_function(id, args, destination, host);
                     }
                     ObjectKind::Builtin(name) => Some(name.clone()),
+                    ObjectKind::Proxy(data) => {
+                        if !data.callable {
+                            return Err(JsException::type_error("value is not callable").into());
+                        }
+                        if construct && !data.constructor {
+                            return Err(JsException::type_error(
+                                "Proxy target is not a constructor",
+                            )
+                            .into());
+                        }
+                        self.charge_category(args.len() as u64 + 1, ChargeKind::Arguments)?;
+                        return self.proxy_invoke(id, this, args, destination, new_target, host);
+                    }
                     ObjectKind::Bound { .. } => {
                         let (callee, this, args, new_target) = self.flatten_bound_arguments(
                             JsValue::Object(id),
@@ -3654,6 +4206,9 @@ impl JsRuntime {
                 if construct && let Some(kind) = typed_arrays::Element::from_name(&name) {
                     return self.construct_typed_array(kind, args, new_target, destination, host);
                 }
+                if name == "SharedArrayBuffer" {
+                    return self.construct_shared_buffer(args, new_target, destination, host);
+                }
                 if matches!(name.as_str(), "ArrayBuffer" | "DataView") {
                     return self.call_binary_constructor(
                         &name,
@@ -3672,6 +4227,15 @@ impl JsRuntime {
                 if matches!(name.as_str(), "WeakMap" | "WeakSet") {
                     return self.construct_weak_collection(
                         name == "WeakMap",
+                        args,
+                        new_target,
+                        destination,
+                        host,
+                    );
+                }
+                if matches!(name.as_str(), "WeakRef" | "FinalizationRegistry") {
+                    return self.construct_weak_ref(
+                        name == "FinalizationRegistry",
                         args,
                         new_target,
                         destination,
@@ -3730,29 +4294,27 @@ impl JsRuntime {
     fn is_callable(&self, value: &JsValue) -> bool {
         match value {
             JsValue::HostFunction(_) => true,
-            JsValue::Object(id) => self.get_object(*id).is_ok_and(|object| {
-                matches!(
-                    object.kind,
-                    ObjectKind::Function { .. }
-                        | ObjectKind::Builtin(_)
-                        | ObjectKind::Bound { .. }
-                        | ObjectKind::IsHtmlDda
-                        | ObjectKind::PromiseFunction(_)
-                )
+            JsValue::Object(id) => self.get_object(*id).is_ok_and(|object| match &object.kind {
+                ObjectKind::Function { .. }
+                | ObjectKind::Builtin(_)
+                | ObjectKind::Bound { .. }
+                | ObjectKind::IsHtmlDda
+                | ObjectKind::PromiseFunction(_) => true,
+                ObjectKind::Proxy(data) => data.callable,
+                _ => false,
             }),
             _ => false,
         }
     }
     fn type_of(&self, value: &JsValue) -> &'static str {
         if let JsValue::Object(id) = value
-            && self.get_object(*id).is_ok_and(|object| {
-                matches!(
-                    object.kind,
-                    ObjectKind::Function { .. }
-                        | ObjectKind::Builtin(_)
-                        | ObjectKind::Bound { .. }
-                        | ObjectKind::PromiseFunction(_)
-                )
+            && self.get_object(*id).is_ok_and(|object| match &object.kind {
+                ObjectKind::Function { .. }
+                | ObjectKind::Builtin(_)
+                | ObjectKind::Bound { .. }
+                | ObjectKind::PromiseFunction(_) => true,
+                ObjectKind::Proxy(data) => data.callable,
+                _ => false,
             })
         {
             return "function";
@@ -3780,7 +4342,7 @@ impl JsRuntime {
             if object
                 .properties
                 .iter()
-                .any(|p| p.key == key("valueOf") || p.key == key("toString"))
+                .any(|p| key_is(&p.key, "valueOf") || key_is(&p.key, "toString"))
             {
                 return Err(JsException::unsupported("user-defined primitive conversion in this synchronous builtin requires yielding conversion").into());
             }
@@ -4094,6 +4656,9 @@ impl JsRuntime {
             {
                 return self.typed_descriptor(view, name, index);
             }
+            if matches!(object.kind, ObjectKind::Proxy(_)) {
+                return Err(proxy::native_path());
+            }
             if let Some(property) = Self::object_own_descriptor(object, name) {
                 return Ok(Some(property));
             }
@@ -4154,6 +4719,7 @@ impl JsRuntime {
                 "typed-array elements cannot contain literal accessors".into(),
             ));
         }
+        let index = property_index(&name);
         if let Some(property) = object
             .properties
             .iter_mut()
@@ -4179,6 +4745,21 @@ impl JsRuntime {
                 enumerable: true,
                 configurable: true,
             });
+            // An Array's length stays above every index it owns, here as in
+            // `own_set`: an absent index is recognized by the length alone.
+            if let ObjectKind::Array(length) = &mut object.kind
+                && let Some(index) = index
+                && index >= *length
+            {
+                *length = index + 1;
+                let value = JsValue::Number(f64::from(*length));
+                object
+                    .properties
+                    .iter_mut()
+                    .find(|p| key_is(&p.key, "length"))
+                    .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
+                    .value = value;
+            }
         }
         Ok(())
     }
@@ -4578,7 +5159,7 @@ impl JsRuntime {
         self.charge_bytes(std::mem::size_of_val(&self.reflect_property_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.reflect_operations_intrinsic))?;
         self.charge_bytes(std::mem::size_of_val(&self.argument_scratch))?;
-        self.charge_bytes(std::mem::size_of_val(&self.helper_programs))?;
+        self.charge_bytes(std::mem::size_of_val(&*self.helper_programs))?;
         let as_id = |value| {
             if let JsValue::Object(id) = value {
                 id
@@ -4610,7 +5191,7 @@ impl JsRuntime {
                 .get_object_mut(self.function_prototype)?
                 .properties
                 .iter_mut()
-                .find(|property| property.key == key(name))
+                .find(|property| key_is(&property.key, name))
                 .expect("restricted function property");
             property.enumerable = false;
             property.configurable = true;
@@ -4645,7 +5226,7 @@ impl JsRuntime {
                 .get_object_mut(self.global_object)?
                 .properties
                 .iter_mut()
-                .find(|property| property.key == key(name))
+                .find(|property| key_is(&property.key, name))
             {
                 property.writable = false;
                 property.configurable = false;
@@ -4709,7 +5290,8 @@ impl JsRuntime {
                 if name == "Error" {
                     self.method(prototype, "toString", "Error.prototype.toString")?;
                 }
-                if name == "AggregateError" {
+                if name != "Error" {
+                    // Every other error constructor inherits from %Error%.
                     let JsValue::Object(error_constructor) = self.get_global("Error") else {
                         return Err(JsError::Verification("missing Error intrinsic".into()));
                     };
@@ -4815,6 +5397,7 @@ impl JsRuntime {
                     "toLocaleLowerCase",
                     "toLocaleUpperCase",
                     "localeCompare",
+                    "normalize",
                 ][..],
                 "String.prototype",
             ),
@@ -4965,6 +5548,7 @@ impl JsRuntime {
         self.initialize_number_parsers()?;
         self.initialize_binary_data()?;
         self.initialize_typed_arrays()?;
+        self.initialize_atomics()?;
         self.finish_intrinsic_metadata()?;
         self.initialize_symbols()?;
         self.initialize_symbol_protocols()?;
@@ -4972,6 +5556,9 @@ impl JsRuntime {
         self.initialize_iterator_helpers()?;
         self.initialize_collections()?;
         self.initialize_weak_collections()?;
+        self.initialize_weak_refs()?;
+        self.initialize_proxy()?;
+        self.initialize_regexp_protocol()?;
         self.initialize_generators()?;
         self.initialize_promises()?;
         self.initialize_async_generators()?;
@@ -4991,6 +5578,40 @@ impl JsRuntime {
     ) -> Result<InvocationResult, Fault> {
         if Self::is_weak_collection_builtin(name) {
             return self.call_weak_collection_builtin(name, this, args, destination, host);
+        }
+        if Self::is_weak_ref_builtin(name) {
+            return self.call_weak_ref_builtin(name, this, args);
+        }
+        if Self::is_proxy_builtin(name) {
+            return self.call_proxy_builtin(name, this, args, destination, construct, host);
+        }
+        if self.proxies_exist()
+            && let Some(result) = self.proxy_builtin(name, &this, &args, destination, host)?
+        {
+            return Ok(result);
+        }
+        if modules::is_module_builtin(name) {
+            return self.call_module_builtin(name, &this, &args, destination, host);
+        }
+        if shared_buffers::is_shared_builtin(name) {
+            return self.call_shared_builtin(name, &this, &args, destination, host);
+        }
+        if realms::is_realm_builtin(name) {
+            return self.call_realm_builtin(name, &args, destination, host);
+        }
+        if Self::is_number_arguments_builtin(name) {
+            return self.call_number_arguments_builtin(name, this, args, destination, host);
+        }
+        if let Some(result) =
+            self.convert_number_arguments(name, &this, &args, destination, host)?
+        {
+            return Ok(result);
+        }
+        if Self::is_regexp_protocol_builtin(name)
+            && let Some(result) =
+                self.call_regexp_protocol(name, &this, &args, destination, host)?
+        {
+            return Ok(result);
         }
         if matches!(
             name,
@@ -5108,7 +5729,6 @@ impl JsRuntime {
         if self.needs_bigint_string_coercion(name, &this, &args)? {
             return self.call_bigint_string_coercion(name, this, args, destination, host);
         }
-        self.guard_symbol_builtin(name, &this, &args, host)?;
         if matches!(name, "Reflect.get" | "Reflect.set" | "[[Reflect.property]]") {
             return self.call_reflect_property(name, args, destination, host);
         }
@@ -5122,7 +5742,7 @@ impl JsRuntime {
             return self.call_object_spread_builtin(name, args);
         }
         if name == "[[arrayGeneric]]" {
-            return self.call_array_generic_intrinsic(args);
+            return self.call_array_generic_intrinsic(args, destination, host);
         }
         if name == "[[arrayCopy]]" {
             return self.call_array_copy_intrinsic(args, destination, host);
@@ -5381,11 +6001,45 @@ impl JsRuntime {
                 if !self.is_callable(&this) {
                     return Err(JsException::type_error("receiver is not callable").into());
                 }
-                if matches!(&this, JsValue::Object(id) if self.get_object(*id).is_ok_and(|object|matches!(object.kind,ObjectKind::Function { .. })))
-                {
-                    return Err(JsException::type_error("original guest function source is not yet retained for Function.prototype.toString").into());
+                // Guest functions report the exact text that defined them.
+                // Built-ins and programs assembled without source text use
+                // the NativeFunction form instead.
+                let retained = match &this {
+                    JsValue::Object(id) => match &self.get_object(*id)?.kind {
+                        ObjectKind::Function {
+                            program, function, ..
+                        } => self.programs[*program as usize]
+                            .source
+                            .as_ref()
+                            .and_then(|source| {
+                                let (start, end) = (*source.spans.get(*function as usize)?)?;
+                                let text = source.text.get(start as usize..end as usize)?;
+                                Some((text.to_owned(), source.lone_surrogates))
+                            }),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if let Some((text, lone_surrogates)) = retained {
+                    self.charge(1 + text.len() as u64 / 64)?;
+                    self.charge_bytes(text.len() * 2)?;
+                    if lone_surrogates {
+                        // Each placeholder code point is one unpaired
+                        // surrogate of the code units that were compiled.
+                        let mut units = Vec::with_capacity(text.len());
+                        for ch in text.chars() {
+                            match (ch as u32).checked_sub(0xf_0000) {
+                                Some(unit @ 0xd800..=0xdfff) => units.push(unit as u16),
+                                _ => units.extend_from_slice(ch.encode_utf16(&mut [0; 2])),
+                            }
+                        }
+                        JsValue::utf16(units)
+                    } else {
+                        JsValue::string(&text)
+                    }
+                } else {
+                    JsValue::string("function () { [native code] }")
                 }
-                JsValue::string("function () { [native code] }")
             }
             "Object.is"
             | "Object.hasOwn"
@@ -5468,7 +6122,7 @@ impl JsRuntime {
                 if name.ends_with("test") {
                     JsValue::Boolean(matched.is_some())
                 } else {
-                    self.match_array(matched, &text)?
+                    self.match_array(matched, &text, &this)?
                 }
             }
             "RegExp.prototype.toString"
@@ -5642,7 +6296,15 @@ impl JsRuntime {
                     JsValue::utf16(name)
                 }
             }
-            "Object.prototype.valueOf" => self.box_value(this)?,
+            "Object.prototype.valueOf" => {
+                if matches!(this, JsValue::Null | JsValue::Undefined) {
+                    return Err(JsException::type_error(
+                        "cannot convert null or undefined to object",
+                    )
+                    .into());
+                }
+                self.box_value(this)?
+            }
             "Object.prototype.hasOwnProperty" | "Object.prototype.propertyIsEnumerable" => {
                 let property = self.coerce_property_key(&arg(0))?;
                 if matches!(this, JsValue::Null | JsValue::Undefined) {
@@ -5669,6 +6331,13 @@ impl JsRuntime {
             }
             "Object.prototype.isPrototypeOf" => {
                 let mut current = if let JsValue::Object(id) = arg(0) {
+                    // The receiver is only converted for an object argument.
+                    if matches!(this, JsValue::Null | JsValue::Undefined) {
+                        return Err(JsException::type_error(
+                            "cannot convert null or undefined to object",
+                        )
+                        .into());
+                    }
                     self.get_object(id)?.prototype
                 } else {
                     None
@@ -5706,8 +6375,17 @@ impl JsRuntime {
                     )
                     .into());
                 }
+                // A String primitive has the own keys of its wrapper,
+                // which include the non-enumerable "length".
+                let target = if name.ends_with("getOwnPropertyNames")
+                    && matches!(arg(0), JsValue::String(_))
+                {
+                    self.box_value(arg(0))?
+                } else {
+                    arg(0)
+                };
                 let keys = if name.ends_with("getOwnPropertyNames")
-                    && let JsValue::Object(id) = arg(0)
+                    && let JsValue::Object(id) = target
                 {
                     self.own_keys(id)?
                         .into_iter()
@@ -6180,7 +6858,7 @@ impl JsRuntime {
             object
                 .properties
                 .iter_mut()
-                .find(|p| p.key == key("length"))
+                .find(|p| key_is(&p.key, "length"))
                 .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
                 .value = value;
         }
@@ -6458,7 +7136,7 @@ impl JsRuntime {
                     .map_err(Into::into);
             }
             let matched = self.regex_exec(&pattern, &text)?;
-            return self.match_array(matched, &text);
+            return self.match_array(matched, &text, &pattern);
         }
         if name == "String.prototype.split"
             && let Some(mut regex) = self.regex(&arg(0))
@@ -6488,7 +7166,8 @@ impl JsRuntime {
                     return self.array(Vec::new()).map_err(Into::into);
                 }
                 if matched.end == cursor {
-                    search += 1;
+                    search =
+                        regexp_results::advance_string_index(&text, search, regex.full_unicode());
                     continue;
                 }
                 if matched.start == text.len() {
@@ -6708,6 +7387,31 @@ impl JsRuntime {
             "String.prototype.isWellFormed" => {
                 JsValue::Boolean(char::decode_utf16(text.iter().copied()).all(|unit| unit.is_ok()))
             }
+            "String.prototype.normalize" => {
+                let form = match arg(0) {
+                    JsValue::Undefined => key("NFC"),
+                    other => self.coerce_string_key(&other)?,
+                };
+                let form = String::from_utf16_lossy(&form);
+                let (compatibility, compose) = match form.as_str() {
+                    "NFC" => (false, true),
+                    "NFD" => (false, false),
+                    "NFKC" => (true, true),
+                    "NFKD" => (true, false),
+                    _ => {
+                        return Err(JsException::new(
+                            "RangeError",
+                            "The normalization form should be one of NFC, NFD, NFKC, NFKD",
+                        )
+                        .into());
+                    }
+                };
+                // Decomposition can expand one code unit to at most eighteen.
+                self.charge_category(length as u64 * 4, ChargeKind::String)?;
+                let normalized = super::unicode_normalize::normalize(&text, compatibility, compose);
+                self.charge_bytes(normalized.len() * 2)?;
+                JsValue::utf16(normalized)
+            }
             "String.prototype.toWellFormed" => {
                 self.charge_bytes(length * 2)?;
                 JsValue::utf16(
@@ -6723,14 +7427,19 @@ impl JsRuntime {
             }
             "String.prototype.localeCompare" => {
                 // Without locale data the host-defined order is the code
-                // point order, which is consistent and total as required.
+                // point order of the canonical decompositions: consistent
+                // and total as required, and canonically equivalent strings
+                // compare equal.
                 let that = self.coerce_string_key(&arg(0))?;
-                self.charge_category(that.len() as u64, ChargeKind::String)?;
-                let order = char::decode_utf16(text.iter().copied())
-                    .map(|unit| unit.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from))
-                    .cmp(char::decode_utf16(that.iter().copied()).map(|unit| {
-                        unit.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from)
-                    }));
+                self.charge_category((length + that.len()) as u64 * 4, ChargeKind::String)?;
+                let points = |units: &[u16]| {
+                    char::decode_utf16(super::unicode_normalize::normalize(units, false, false))
+                        .map(|unit| {
+                            unit.map_or_else(|e| u32::from(e.unpaired_surrogate()), u32::from)
+                        })
+                        .collect::<Vec<_>>()
+                };
+                let order = points(&text).cmp(&points(&that));
                 JsValue::Number(match order {
                     std::cmp::Ordering::Less => -1.0,
                     std::cmp::Ordering::Equal => 0.0,
@@ -6791,6 +7500,7 @@ impl JsRuntime {
                 }
                 let replacement = self.coerce_string_key(&arg(1))?;
                 let matches = self.replacement_matches(&arg(0), &text)?;
+                let regex = self.regex(&arg(0));
                 let mut output = Vec::new();
                 let mut cursor = 0;
                 for matched in matches {
@@ -6819,6 +7529,22 @@ impl JsRuntime {
                                     output.extend(&text[matched.end..]);
                                     index += 2;
                                     continue;
+                                }
+                                60 => {
+                                    if let Some((capture, consumed)) =
+                                        regexp_results::named_reference(
+                                            regex.as_ref(),
+                                            &matched,
+                                            &replacement,
+                                            index,
+                                        )
+                                    {
+                                        if let Some((a, b)) = capture {
+                                            output.extend(&text[a..b]);
+                                        }
+                                        index += consumed;
+                                        continue;
+                                    }
                                 }
                                 48..=57 => {
                                     let mut capture = usize::from(next - 48);
@@ -6929,6 +7655,26 @@ impl JsRuntime {
                 .iter()
                 .copied()
                 .filter(|id| *id != 0),
+        );
+        pending.extend(
+            self.weak_ref_intrinsics
+                .iter()
+                .copied()
+                .filter(|id| *id != 0),
+        );
+        pending.extend(self.kept_objects.iter().copied());
+        self.realms.roots(&mut pending);
+        if self.proxies.intrinsic != 0 {
+            pending.push(self.proxies.intrinsic);
+        }
+        pending.extend(
+            [
+                self.regexp_protocol.intrinsic,
+                self.regexp_protocol.constructor,
+                self.regexp_protocol.iterator_prototype,
+            ]
+            .into_iter()
+            .filter(|id| *id != 0),
         );
         pending.extend(
             self.iterator_intrinsics
@@ -7055,6 +7801,7 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.iterator_intrinsics)
             + std::mem::size_of_val(&self.collection_intrinsics)
             + std::mem::size_of_val(&self.weak_collection_intrinsics)
+            + self.weak_ref_root_bytes()
             + 4 * std::mem::size_of::<u64>()
             + std::mem::size_of_val(&self.spread_intrinsics)
             + std::mem::size_of_val(&self.object_utility_intrinsics)
@@ -7079,8 +7826,11 @@ impl JsRuntime {
             + std::mem::size_of_val(&self.reflect_property_intrinsic)
             + std::mem::size_of_val(&self.reflect_operations_intrinsic)
             + std::mem::size_of_val(&self.array_values_function)
-            + std::mem::size_of_val(&self.helper_programs)
+            + std::mem::size_of_val(&*self.helper_programs)
             + self.module_environments.len() * std::mem::size_of::<u64>()
+            + self.modules.bytes()
+            + self.shared.bytes()
+            + self.realms.bytes()
             + self.template_objects.len() * TEMPLATE_SITE_BYTES;
         let visit = |value: &JsValue, pending: &mut GcTrace, bytes: &mut usize| {
             *bytes = bytes.saturating_add(value_bytes(value));
@@ -7227,13 +7977,25 @@ impl JsRuntime {
                         ObjectKind::PromiseCombinator(state) => state.trace(&mut pending),
                         ObjectKind::IteratorRecord(state) => state.trace(&mut pending),
                         ObjectKind::IteratorHelper(state) => state.trace(&mut pending),
-                        ObjectKind::IteratorWrapper(record) => pending.push(*record),
+                        ObjectKind::IteratorWrapper(record)
+                        | ObjectKind::RegExpStringIterator(record) => pending.push(*record),
                         ObjectKind::Collection(state) => state.trace(&mut pending),
                         ObjectKind::WeakCollection(state) => {
                             for (key, value) in state.iter() {
                                 if weak_gc::Edges::key_live(key, &self.heap, &pending) {
                                     pending.weak_value(value);
                                 }
+                            }
+                        }
+                        // A WeakRef never traces its object target.
+                        ObjectKind::WeakRef(Some(weak_refs::WeakTarget::Symbol(symbol))) => {
+                            pending.value(&JsValue::Symbol(symbol.clone()))
+                        }
+                        ObjectKind::FinalizationRegistry(state) => state.trace(&mut pending),
+                        ObjectKind::Proxy(data) => {
+                            if let Some((target, handler)) = data.pair {
+                                pending.push(target);
+                                pending.push(handler);
                             }
                         }
                         ObjectKind::CollectionIterator(state) => state.trace(&mut pending),
@@ -7275,10 +8037,13 @@ impl JsRuntime {
                 bytes = bytes.saturating_sub(before.saturating_sub(state.heap_bytes()));
             }
         }
+        self.prune_weak_refs();
         self.heap.sweep();
+        self.sweep_weak_refs();
         self.async_states.retain(|id| self.heap.get(id).is_some());
         bytes = bytes.saturating_add(self.program_owned_bytes);
         self.stats.owned_heap_bytes = bytes;
+        self.shared.publish_heap(bytes);
         self.stats.peak_heap_bytes = self.stats.peak_heap_bytes.max(bytes);
         self.stats.collections += 1;
         self.stats.gc_entries_visited = self.stats.gc_entries_visited.saturating_add(visited);
@@ -7325,6 +8090,76 @@ fn constant_string_bytes(units: usize) -> usize {
 /// Shared string operands are conservatively counted per operand; remaining
 /// buffers retain capacity-sensitive accounting. A large constant must not
 /// escape admission merely because its instruction fits in a few bytes.
+/// Whether assembled code names `arguments` or holds a direct eval, which
+/// could name it.
+fn names_arguments(code: &[JsInstruction]) -> bool {
+    code.iter().any(|instruction| match instruction {
+        JsInstruction::GetName { name, .. }
+        | JsInstruction::ResolveNameReference { name, .. }
+        | JsInstruction::DeleteName { name, .. }
+        | JsInstruction::WithObject { name, .. }
+        | JsInstruction::WithReference { name, .. }
+        | JsInstruction::TypeOfName { name, .. }
+        | JsInstruction::ProbeUnresolvableName { name, .. }
+        | JsInstruction::SetName { name, .. }
+        | JsInstruction::DeclareFunction { name, .. }
+        | JsInstruction::InitializeName { name, .. }
+        | JsInstruction::DeclareAnnexB { name, .. }
+        | JsInstruction::SetAnnexB { name, .. }
+        | JsInstruction::DeclareName { name }
+        | JsInstruction::NamedClosure { name, .. }
+        | JsInstruction::PrivateGet { name, .. }
+        | JsInstruction::PrivateSet { name, .. }
+        | JsInstruction::PrivateIn { name, .. }
+        | JsInstruction::ClassPrivateMethod { name, .. }
+        | JsInstruction::Class { name, .. }
+        | JsInstruction::ClassWithPrototype { name, .. } => name == "arguments",
+        JsInstruction::EnterScope { names }
+        | JsInstruction::CloneScope { names }
+        | JsInstruction::EnterPrivateScope { names } => {
+            names.iter().any(|name| name == "arguments")
+        }
+        JsInstruction::EnterLexicalScope { bindings } => {
+            bindings.iter().any(|binding| binding.name == "arguments")
+        }
+        JsInstruction::DirectEval { .. } | JsInstruction::DirectEvalArguments { .. } => true,
+        _ => false,
+    })
+}
+/// Marks each function whose source text holds neither the word `arguments`
+/// nor the word `eval`, nor a Unicode escape that could spell one. Only such
+/// a word can reach the arguments object of a call: nested arrow functions
+/// and direct eval code lie inside the function's own text, and every other
+/// function has an arguments binding of its own. The test is textual, so a
+/// string or comment that holds the word keeps the object too. A function
+/// without retained source text is never marked.
+fn arguments_unused(program: &JsProgram) -> Vec<bool> {
+    let mut unused = vec![false; program.functions.len()];
+    let Some(source) = &program.source else {
+        return unused;
+    };
+    let text = source.text.as_bytes();
+    let part = |at: Option<&u8>| {
+        at.is_some_and(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$'))
+    };
+    let word = |at: usize, word: &[u8]| {
+        text[at..].starts_with(word)
+            && !part(at.checked_sub(1).and_then(|before| text.get(before)))
+            && !part(text.get(at + word.len()))
+    };
+    let marks: Vec<usize> = (0..text.len())
+        .filter(|&at| text[at..].starts_with(b"\\u") || word(at, b"arguments") || word(at, b"eval"))
+        .collect();
+    for (unused, span) in unused.iter_mut().zip(&source.spans) {
+        if let Some((start, end)) = *span {
+            let next = marks.partition_point(|&at| at < start as usize);
+            *unused = start <= end
+                && end as usize <= text.len()
+                && marks.get(next).is_none_or(|&at| at >= end as usize);
+        }
+    }
+    unused
+}
 fn program_bytes(program: &JsProgram) -> usize {
     fn names_bytes(names: &Vec<String>) -> usize {
         names.iter().fold(
@@ -7341,7 +8176,16 @@ fn program_bytes(program: &JsProgram) -> usize {
     }
     let mut bytes = std::mem::size_of::<JsProgram>()
         .saturating_add(program.source_url.capacity())
-        .saturating_add(program.functions.capacity() * std::mem::size_of::<JsFunction>());
+        .saturating_add(program.source.as_ref().map_or(0, |source| {
+            source
+                .text
+                .len()
+                .saturating_add(source.spans.capacity() * std::mem::size_of::<Option<(u32, u32)>>())
+        }))
+        .saturating_add(program.functions.capacity() * std::mem::size_of::<JsFunction>())
+        // One `arguments_unused` flag per function.
+        .saturating_add(program.functions.len())
+        .saturating_add(program.module.as_ref().map_or(0, modules::module_bytes));
     for function in &program.functions {
         bytes = bytes
             .saturating_add(function.name.capacity())
@@ -7376,8 +8220,12 @@ fn program_bytes(program: &JsProgram) -> usize {
                 JsInstruction::GetName { name, .. }
                 | JsInstruction::ResolveNameReference { name, .. }
                 | JsInstruction::DeleteName { name, .. }
+                | JsInstruction::WithObject { name, .. }
+                | JsInstruction::WithReference { name, .. }
                 | JsInstruction::TypeOfName { name, .. }
+                | JsInstruction::ProbeUnresolvableName { name, .. }
                 | JsInstruction::SetName { name, .. }
+                | JsInstruction::DeclareFunction { name, .. }
                 | JsInstruction::InitializeName { name, .. }
                 | JsInstruction::DeclareAnnexB { name, .. }
                 | JsInstruction::SetAnnexB { name, .. }
@@ -7439,9 +8287,11 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::RequireObjectCoercible { .. }
                 | JsInstruction::WellKnownSymbol { .. }
                 | JsInstruction::ExitScope
+                | JsInstruction::EnterWith { .. }
                 | JsInstruction::Object { .. }
                 | JsInstruction::Closure { .. }
                 | JsInstruction::MakeMethod { .. }
+                | JsInstruction::LiteralPrototype { .. }
                 | JsInstruction::SetFunctionName { .. }
                 | JsInstruction::DefineAccessor { .. }
                 | JsInstruction::DefineDataProperty { .. }
@@ -7479,7 +8329,10 @@ fn program_bytes(program: &JsProgram) -> usize {
                 | JsInstruction::IteratorSkip { .. }
                 | JsInstruction::IteratorValue { .. }
                 | JsInstruction::IteratorClose { .. }
-                | JsInstruction::ForInKeys { .. } => 0,
+                | JsInstruction::ForInKeys { .. }
+                | JsInstruction::ForInPresent { .. }
+                | JsInstruction::ImportCall { .. }
+                | JsInstruction::ImportMeta { .. } => 0,
             };
             bytes = bytes.saturating_add(owned);
         }
@@ -7487,8 +8340,16 @@ fn program_bytes(program: &JsProgram) -> usize {
     bytes
 }
 
+/// Marker binding of the environment that holds a simple catch parameter.
+/// No identifier can spell it.
+const CATCH_SCOPE: &str = "\0catch";
 fn key(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
+}
+/// `candidate == key(text)` without building the code units, for the
+/// property scans that run on every call and every function object.
+fn key_is(candidate: &Key, text: &str) -> bool {
+    matches!(candidate, Key::String(units) if units.iter().copied().eq(text.encode_utf16()))
 }
 fn pkey(text: &str) -> Key {
     Key::String(key(text))
@@ -7560,7 +8421,7 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         })
                         .sum::<usize>()
                     + match &object.kind {
-                        ObjectKind::RegExp(regex) => regex.source.len() * 16 + 4096,
+                        ObjectKind::RegExp(regex) => regex.heap_bytes(),
                         ObjectKind::ArrayBuffer(buffer) => {
                             buffer.heap_bytes()
                                 + (object.properties.capacity() * std::mem::size_of::<Property>())
@@ -7637,12 +8498,24 @@ fn entry_bytes(entry: &HeapEntry) -> usize {
                         ObjectKind::IteratorHelper(state) => {
                             state.heap_bytes() + property_spare_bytes(object)
                         }
-                        ObjectKind::IteratorWrapper(_) => property_spare_bytes(object),
+                        ObjectKind::IteratorWrapper(_) | ObjectKind::RegExpStringIterator(_) => {
+                            property_spare_bytes(object)
+                        }
                         ObjectKind::Collection(state) => {
                             state.heap_bytes() + property_spare_bytes(object)
                         }
                         ObjectKind::WeakCollection(state) => {
                             state.heap_bytes() + property_spare_bytes(object)
+                        }
+                        ObjectKind::WeakRef(_) => {
+                            std::mem::size_of::<weak_refs::WeakTarget>()
+                                + property_spare_bytes(object)
+                        }
+                        ObjectKind::FinalizationRegistry(state) => {
+                            state.heap_bytes() + property_spare_bytes(object)
+                        }
+                        ObjectKind::Proxy(_) => {
+                            std::mem::size_of::<proxy::ProxyData>() + property_spare_bytes(object)
                         }
                         ObjectKind::CollectionIterator(state) => {
                             state.heap_bytes() + property_spare_bytes(object)
@@ -7897,7 +8770,7 @@ impl JsRuntime {
                 .get_object(*id)?
                 .properties
                 .iter()
-                .find(|p| p.key == key("lastIndex"))
+                .find(|p| key_is(&p.key, "lastIndex"))
                 .map(|p| p.value.clone())
                 .unwrap_or(JsValue::Number(0.0));
             self.number_value(&value)?.max(0.0) as usize
@@ -7915,37 +8788,6 @@ impl JsRuntime {
             )?
         }
         Ok(result)
-    }
-    fn match_array(&mut self, matched: Option<Match>, text: &Arc<[u16]>) -> ResultValue {
-        let Some(matched) = matched else {
-            return Ok(JsValue::Null);
-        };
-        self.charge_category(
-            matched
-                .captures
-                .iter()
-                .flatten()
-                .map(|(start, end)| (end - start) as u64)
-                .sum(),
-            ChargeKind::String,
-        )?;
-        let array = self.array(
-            matched
-                .captures
-                .iter()
-                .map(|capture| {
-                    Some(capture.map_or(JsValue::Undefined, |(a, b)| {
-                        JsValue::utf16(text[a..b].to_vec())
-                    }))
-                })
-                .collect(),
-        )?;
-        let JsValue::Object(id) = array else {
-            unreachable!()
-        };
-        self.own_set(id, key("index"), JsValue::Number(matched.start as f64))?;
-        self.own_set(id, key("input"), JsValue::utf16(text.clone()))?;
-        Ok(array)
     }
     fn replacement_matches(
         &mut self,
@@ -7972,7 +8814,9 @@ impl JsRuntime {
                     let JsValue::Object(id) = pattern else {
                         unreachable!()
                     };
-                    self.own_set(*id, key("lastIndex"), JsValue::Number((end + 1) as f64))?;
+                    let next =
+                        regexp_results::advance_string_index(text, end, regex.full_unicode());
+                    self.own_set(*id, key("lastIndex"), JsValue::Number(next as f64))?;
                 }
             }
             Ok(result)
@@ -8000,13 +8844,15 @@ impl JsRuntime {
         let pattern = args.first().cloned().unwrap_or(JsValue::Undefined);
         let callback = args.get(1).cloned().unwrap_or(JsValue::Undefined);
         let matches = self.replacement_matches(&pattern, &text)?;
+        let regex = self.regex(&pattern);
         let mut cursor = 0;
         let mut entries = Vec::new();
         for matched in matches {
             let prefix = JsValue::utf16(text[cursor..matched.start].to_vec());
             let mut args = matched
                 .captures
-                .into_iter()
+                .iter()
+                .copied()
                 .map(|capture| {
                     Some(capture.map_or(JsValue::Undefined, |(a, b)| {
                         JsValue::utf16(text[a..b].to_vec())
@@ -8015,6 +8861,14 @@ impl JsRuntime {
                 .collect::<Vec<_>>();
             args.push(Some(JsValue::Number(matched.start as f64)));
             args.push(Some(JsValue::utf16(text.clone())));
+            if let Some(regex) = &regex {
+                let groups = self.regex_groups(regex, &matched, |_, _, (a, b)| {
+                    Ok(JsValue::utf16(text[a..b].to_vec()))
+                })?;
+                if !matches!(groups, JsValue::Undefined) {
+                    args.push(Some(groups));
+                }
+            }
             let args = self.array(args)?;
             let entry = self.array(vec![Some(prefix), Some(args)])?;
             entries.push(Some(entry));
@@ -8040,7 +8894,7 @@ impl JsRuntime {
                     object
                         .properties
                         .iter()
-                        .any(|p| p.key == key("name") && p.value == JsValue::string(name))
+                        .any(|p| key_is(&p.key, "name") && p.value == JsValue::string(name))
                 })
             } else {
                 false
@@ -8176,6 +9030,8 @@ impl JsRuntime {
             locations: Vec::new(),
         };
         let id = self.add_helper_program(JsProgram {
+            module: None,
+            source: None,
             source_url: "rustscript:builtin".into(),
             functions: vec![function],
             entry: 0,
@@ -8267,13 +9123,14 @@ impl JsRuntime {
             .values()
             .find(|value| {
                 if let JsValue::Object(id) = value {
-                    self.get_object(*id).is_ok_and(|object| {
+                    *id & realms::NAMESPACE_MASK == self.realm
+                        && self.get_object(*id).is_ok_and(|object| {
                         matches!(object.kind, ObjectKind::Function { program, .. }
                             if self.helper_programs[program as usize / 64] & (1 << (program % 64)) != 0)
                             && object
                             .properties
                             .iter()
-                            .any(|p| p.key == key("name") && p.value == JsValue::string(name))
+                            .any(|p| key_is(&p.key, "name") && p.value == JsValue::string(name))
                     })
                 } else {
                     false
@@ -8322,6 +9179,8 @@ impl JsRuntime {
             locations: Vec::new(),
         };
         let id = self.add_helper_program(JsProgram {
+            module: None,
+            source: None,
             source_url: "rustscript:builtin".into(),
             functions: vec![function],
             entry: 0,

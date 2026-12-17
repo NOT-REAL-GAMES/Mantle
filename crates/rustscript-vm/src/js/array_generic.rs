@@ -143,6 +143,8 @@ impl JsRuntime {
     pub(super) fn call_array_generic_intrinsic(
         &mut self,
         args: Vec<JsValue>,
+        destination: Option<u16>,
+        host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         let arg = |i: usize| args.get(i).cloned().unwrap_or(JsValue::Undefined);
         let JsValue::String(operation) = arg(0) else {
@@ -207,6 +209,9 @@ impl JsRuntime {
                 // A nonnegative safe integer has at most sixteen decimal units.
                 self.charge(16)?;
                 self.charge_bytes(32)?;
+                if self.chain_has_proxy(&arg(1)) {
+                    return self.internal_has(id, pkey(&number_string(index)), destination, host);
+                }
                 JsValue::Boolean(self.reflect_has(id, &pkey(&number_string(index)))?)
             }
             _ => return Err(invalid().into()),

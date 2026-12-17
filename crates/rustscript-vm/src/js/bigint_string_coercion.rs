@@ -13,6 +13,7 @@ enum Mode {
     Range,
     Search,
     Compare,
+    Normalize,
     Input,
     Exec,
     Test,
@@ -26,6 +27,7 @@ impl Mode {
             Self::Range => "[[StringNormalize.range]]",
             Self::Search => "[[StringNormalize.search]]",
             Self::Compare => "[[StringNormalize.compare]]",
+            Self::Normalize => "[[StringNormalize.normalize]]",
             Self::Input => "[[StringNormalize.input]]",
             Self::Exec => "[[StringNormalize.exec]]",
             Self::Test => "[[StringNormalize.test]]",
@@ -49,6 +51,7 @@ fn mode(name: &str) -> Option<Mode> {
         | "String.prototype.startsWith"
         | "String.prototype.endsWith" => Mode::Search,
         "String.prototype.localeCompare" => Mode::Compare,
+        "String.prototype.normalize" => Mode::Normalize,
         "String.prototype.toLowerCase"
         | "String.prototype.toUpperCase"
         | "String.prototype.toLocaleLowerCase"
@@ -111,6 +114,10 @@ impl JsRuntime {
             Some(Mode::Compare) => {
                 !matches!(this, JsValue::String(_)) || !matches!(a, JsValue::String(_))
             }
+            Some(Mode::Normalize) => {
+                !matches!(this, JsValue::String(_))
+                    || !matches!(a, JsValue::String(_) | JsValue::Undefined)
+            }
             Some(Mode::Search) => {
                 !matches!(this, JsValue::String(_))
                     || !matches!(a, JsValue::String(_))
@@ -168,7 +175,7 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         if name == "[[string.coerce]]" {
-            return self.string_normalization_terminal(args, host);
+            return self.string_normalization_terminal(args);
         }
         let mode = mode(name).ok_or_else(invalid)?;
         if mode == Mode::Exec {
@@ -239,7 +246,6 @@ impl JsRuntime {
     fn string_normalization_terminal(
         &mut self,
         args: Vec<JsValue>,
-        host: &mut impl JsHost,
     ) -> Result<InvocationResult, Fault> {
         let arg = |i: usize| args.get(i).unwrap_or(&JsValue::Undefined);
         let Some(JsValue::Number(operation)) = args.first() else {
@@ -250,95 +256,15 @@ impl JsRuntime {
                 let JsValue::String(name) = arg(3) else {
                     return Err(invalid().into());
                 };
-                let name = match name.as_ref() {
-                    [
-                        83,
-                        116,
-                        114,
-                        105,
-                        110,
-                        103,
-                        46,
-                        112,
-                        114,
-                        111,
-                        116,
-                        111,
-                        116,
-                        121,
-                        112,
-                        101,
-                        46,
-                        115,
-                        116,
-                        97,
-                        114,
-                        116,
-                        115,
-                        87,
-                        105,
-                        116,
-                        104,
-                    ] => "String.prototype.startsWith",
-                    [
-                        83,
-                        116,
-                        114,
-                        105,
-                        110,
-                        103,
-                        46,
-                        112,
-                        114,
-                        111,
-                        116,
-                        111,
-                        116,
-                        121,
-                        112,
-                        101,
-                        46,
-                        101,
-                        110,
-                        100,
-                        115,
-                        87,
-                        105,
-                        116,
-                        104,
-                    ] => "String.prototype.endsWith",
-                    [
-                        83,
-                        116,
-                        114,
-                        105,
-                        110,
-                        103,
-                        46,
-                        112,
-                        114,
-                        111,
-                        116,
-                        111,
-                        116,
-                        121,
-                        112,
-                        101,
-                        46,
-                        105,
-                        110,
-                        99,
-                        108,
-                        117,
-                        100,
-                        101,
-                        115,
-                    ] => "String.prototype.includes",
-                    _ => return Ok(InvocationResult::Value(JsValue::Undefined)),
-                };
-                // The receiver string was obtained first. Missing @@match
-                // execution remains an explicit capability boundary.
-                self.guard_symbol_builtin(name, arg(1), args.get(2..3).ok_or_else(invalid)?, host)?;
+                let named = |text: &str| name.iter().copied().eq(text.encode_utf16());
+                if !(named("String.prototype.startsWith")
+                    || named("String.prototype.endsWith")
+                    || named("String.prototype.includes"))
+                {
+                    return Ok(InvocationResult::Value(JsValue::Undefined));
+                }
+                // The receiver string was obtained first. IsRegExp already ran
+                // in the protocol helper for any argument but a pristine RegExp.
                 if let JsValue::Object(id) = arg(2)
                     && matches!(self.get_object(*id)?.kind, ObjectKind::RegExp(_))
                 {
@@ -359,7 +285,7 @@ impl JsRuntime {
                 if arg(3).is_truthy() {
                     JsValue::Boolean(matched.is_some())
                 } else {
-                    self.match_array(matched, text)?
+                    self.match_array(matched, text, target)?
                 }
             }
             2 => {
@@ -497,6 +423,19 @@ impl JsRuntime {
                     c.number(1);
                 } else if mode == Mode::Compare {
                     c.text(1);
+                } else if mode == Mode::Normalize {
+                    // An undefined form selects NFC and is never converted.
+                    c.0.push(I::Binary {
+                        dst: 7,
+                        op: B::StrictEqual,
+                        left: 1,
+                        right: 6,
+                    });
+                    let convert = c.unless(7);
+                    let skip = c.jump();
+                    c.patch(convert);
+                    c.text(1);
+                    c.patch(skip);
                 }
                 if matches!(mode, Mode::Range | Mode::Search) {
                     c.0.push(I::Binary {

@@ -452,7 +452,10 @@ impl JsRuntime {
                     )
                     .into());
                 }
-                _ => JsValue::Object(self.collection_intrinsics[if b.is_truthy() { 1 } else { 4 }]),
+                _ => JsValue::Object(self.fallback_prototype(
+                    &c,
+                    self.collection_intrinsics[if b.is_truthy() { 1 } else { 4 }],
+                )?),
             }
         } else if is("new") {
             let prototype = if let JsValue::Object(id) = b {
