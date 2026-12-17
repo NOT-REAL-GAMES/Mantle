@@ -53,6 +53,15 @@ Execution plans follow the pinned `INTERPRETING.md`:
 - `module` selects Module grammar. `raw` independently prohibits rewriting and
   harness injection; the two actual `[module, raw]` files are therefore raw
   Modules, not Scripts. `_FIXTURE` files and JSON/data resources are not cases.
+  A module case is sent to the driver with its importable files as `resources`:
+  every `_FIXTURE` file of its directory, plus sibling files that the test or
+  those files name as `'./<file>'`, transitively. The driver resolves relative
+  specifiers against the importing file's URL and loads only from that list, so
+  a module never reads the file system. Loading and linking errors are the
+  `resolution` phase; errors thrown while a module evaluates are `runtime`.
+  A request with no `resources` member at all comes from a sender that cannot
+  deliver files (the native package streams resources after the cases); an
+  import in such a case is reported as unsupported, never as a failure.
 - Nonraw harness order is `assert.js`, `sta.js`, `doneprintHandle.js` for async,
   then includes in source order, including duplicates. Harness files execute as
   separate global Scripts before the test Script/Module in the same realm.
@@ -64,7 +73,7 @@ Execution plans follow the pinned `INTERPRETING.md`:
   applying Annex B Boolean, `typeof` and loose-nullish-equality behavior. These
   trusted capabilities are installed only in test realms, not ordinary page
   realms; `IsHTMLDDA` does not supply DOM `document.all` or HTMLAllCollection.
-- Async requires actual completion notification; modules, cross-realm,
+- Async requires actual completion notification; cross-realm,
   shared-memory/agents, GC and CanBlock requirements remain visible even when
   execution is currently unsupported. Remaining `$262` host operations terminate
   as unsupported on access, including inside catch blocks. These cases are not
@@ -88,7 +97,7 @@ without changing the verdict. This applies uniformly, with no source/ID exceptio
 A handler attached during the same checkpoint clears its pending diagnostic.
 It does not weaken failure notifications, missing/duplicate completion checks,
 or actual runtime exceptions. Waiting for external services would require a
-different completion policy; modules, agents and unavailable hosts remain explicit.
+different completion policy; agents and unavailable hosts remain explicit.
 
 The package stores every selected original test source once with its metadata
 and variant list. All pinned fixture/data resources are stored once as base64,
@@ -150,7 +159,7 @@ The UI retains compact source paths, verdicts and bounded reasons, with full
 evidence in the native report. Navigation cancels and backgrounding pauses the
 worker. Full native self-tests have a separate two-hour suite deadline; the
 six-second active-work per-case deadline and global VM profile remain unchanged.
-Async completion and module/host services remain further work.
+Remaining host services (realms, agents, GC) are further work.
 
 ### Harness capability admission
 

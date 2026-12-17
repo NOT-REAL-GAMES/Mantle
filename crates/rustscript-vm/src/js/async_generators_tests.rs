@@ -26,6 +26,7 @@ fn function(vm: &mut JsRuntime, generator: bool, params: Vec<String>, code: Vec<
     };
     let program = vm
         .add_program(JsProgram {
+            module: None,
             source: None,
             source_url: "fixture:async-generator-storage.js".into(),
             functions: vec![f],

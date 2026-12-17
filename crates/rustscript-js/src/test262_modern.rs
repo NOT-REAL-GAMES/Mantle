@@ -4,7 +4,9 @@
 //! scripts. Only strict variants receive the prefix mandated by INTERPRETING.md;
 //! diagnostics retain that explicit line/byte offset. One fresh realm executes
 //! all harness scripts and the test, with unchanged production compiler/VM limits.
-//! Module evaluation/linking and agents remain explicit blockers. Async cases
+//! A module test loads its imports from the request's `resources` (the fixtures
+//! of its own directory) and itself; nothing is read from disk. Agents remain
+//! an explicit blocker. Async cases
 //! require the unchanged harness print protocol after the VM job and microtasks
 //! drain; quiescence without notification is an explicit incomplete-test failure. The runner's $262 object exposes its actual realm global and the
 //! VM's real buffer-detach operation and branded callable IsHTMLDDA object.
@@ -16,13 +18,15 @@ use crate::test262::{
 };
 use crate::{CompileGoal, CompileLimits, CompilePhase, SourceTrust, compile_profiled};
 use rustscript_vm::js::{
-    JsActiveClock, JsDynamicFunction, JsError, JsException, JsHost, JsLimits, JsProgram,
-    JsRunResult, JsRuntime, JsValue,
+    JsActiveClock, JsDynamicFunction, JsError, JsException, JsHost, JsLimits, JsModuleSource,
+    JsProgram, JsRunResult, JsRuntime, JsValue,
 };
 use serde_json::{Value, json};
 use std::time::Duration;
 
 pub const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
+/// Fixtures of one test directory; the largest pinned directory has 85.
+const MAX_RESOURCES: usize = 256;
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HARNESS: usize = 64;
@@ -66,6 +70,10 @@ struct Script {
 struct Request {
     test: Script,
     harness: Vec<Script>,
+    /// Module and data fixtures the test may import, by URL.
+    resources: Vec<Script>,
+    /// The request has a `resources` member, even an empty one.
+    resources_delivered: bool,
     harness_names: Vec<String>,
     variant: String,
     metadata: Value,
@@ -193,7 +201,22 @@ fn request(input: &[u8]) -> Result<Request, String> {
     {
         return Err("harness must be assert.js, sta.js, async helper if needed, then exact includes; raw must be empty".into());
     }
-    let total = test.source.len() + harness.iter().map(|s| s.source.len()).sum::<usize>();
+    let resources = match value.get("resources") {
+        None => Vec::new(),
+        Some(items) => {
+            let items = items.as_array().ok_or("resources must be an array")?;
+            if items.len() > MAX_RESOURCES {
+                return Err("resource count exceeded".into());
+            }
+            items.iter().map(script).collect::<Result<Vec<_>, _>>()?
+        }
+    };
+    let total = test.source.len()
+        + harness
+            .iter()
+            .chain(&resources)
+            .map(|s| s.source.len())
+            .sum::<usize>();
     if total > MAX_TOTAL_SOURCE_BYTES {
         return Err("combined test/harness source limit exceeded".into());
     }
@@ -203,6 +226,8 @@ fn request(input: &[u8]) -> Result<Request, String> {
     Ok(Request {
         test,
         harness,
+        resources_delivered: value.get("resources").is_some(),
+        resources,
         harness_names: expected,
         variant: variant.into(),
         metadata: metadata.clone(),
@@ -215,7 +240,8 @@ fn verdict(category: &str, reason: &str) -> Value {
 }
 /// Exact modern phase and intrinsic-identity classification. Display names,
 /// harness exceptions, translation rejections and resource failures never pass
-/// a negative test. Module resolution is currently never emitted as successful.
+/// a negative test. A `resolution` negative is satisfied only by an error thrown
+/// while the module graph loads and links, before any module body runs.
 pub fn classify_result(metadata: &Value, result: &Value) -> Value {
     let status = result["status"].as_str().unwrap_or("");
     let phase = result["phase"].as_str().unwrap_or("");
@@ -540,7 +566,8 @@ fn has_harness_intrinsic(runtime: &JsRuntime, path: &str, callable: bool) -> boo
 #[derive(Default)]
 struct ModernHost {
     compiler: Host,
-    missing: Option<String>,
+    /// A capability the case needs and this host lacks, with its message.
+    missing: Option<(&'static str, String)>,
     prints: Vec<Vec<u16>>,
     print_units: usize,
     charged: u64,
@@ -548,8 +575,74 @@ struct ModernHost {
     async_successes: u16,
     async_failures: u16,
     async_first_failure_print: Option<usize>,
+    /// The test and its fixtures by URL: everything a module may import.
+    modules: Vec<(String, String)>,
+    /// The sender delivers importable files with each case. A sender that
+    /// cannot (no `resources` member) makes every other import unsupported
+    /// instead of a load failure the test could observe.
+    modules_delivered: bool,
+}
+/// Resolves a relative specifier against the URL of the importing file.
+fn resolve_specifier(referrer: &str, specifier: &str) -> Option<String> {
+    if specifier.contains("://") {
+        return Some(specifier.into());
+    }
+    if !["./", "../", "/"]
+        .iter()
+        .any(|prefix| specifier.starts_with(prefix))
+    {
+        return None;
+    }
+    let authority = referrer.find("://")? + 3;
+    let root = authority + referrer[authority..].find('/')? + 1;
+    let mut segments: Vec<&str> = if specifier.starts_with('/') {
+        Vec::new()
+    } else {
+        let mut segments: Vec<&str> = referrer[root..].split('/').collect();
+        segments.pop();
+        segments
+    };
+    for part in specifier.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            part => segments.push(part),
+        }
+    }
+    Some(format!("{}{}", &referrer[..root], segments.join("/")))
 }
 impl JsHost for ModernHost {
+    fn resolve_module(&mut self, referrer: &str, specifier: &[u16]) -> Result<String, JsException> {
+        String::from_utf16(specifier)
+            .ok()
+            .and_then(|specifier| resolve_specifier(referrer, &specifier))
+            .ok_or_else(|| JsException::type_error("cannot resolve the module specifier"))
+    }
+    fn load_module(&mut self, url: &str, kind: &[u16]) -> Result<JsModuleSource, JsException> {
+        let Some((_, source)) = self.modules.iter().find(|(known, _)| known == url) else {
+            if !self.modules_delivered {
+                let message = "Test262 module resources are not delivered with this case";
+                self.missing = Some(("module-resources", message.into()));
+                return Err(JsException::resource(message));
+            }
+            return Err(JsException::type_error(format!(
+                "module {} does not exist",
+                bounded(url, 256)
+            )));
+        };
+        if kind.is_empty() {
+            let source = source.clone();
+            self.compiler
+                .compile_module_source(&source, url)
+                .map(JsModuleSource::Program)
+        } else if kind == "json".encode_utf16().collect::<Vec<_>>() {
+            Ok(JsModuleSource::Json(source.encode_utf16().collect()))
+        } else {
+            Err(JsException::type_error("unsupported module type"))
+        }
+    }
     fn take_external_active_time(&mut self) -> Duration {
         self.compiler.take_external_active_time()
     }
@@ -565,7 +658,7 @@ impl JsHost for ModernHost {
         match name {
             "test262.missingHost" => {
                 let message = "Requested Test262 $262 host capability is not implemented";
-                self.missing = Some(message.into());
+                self.missing = Some(("$262", message.into()));
                 Err(JsException::resource(message))
             }
             "test262.print" => {
@@ -694,13 +787,22 @@ pub struct ModernTest262Runner {
 impl ModernTest262Runner {
     pub fn start(input: &[u8]) -> Result<Self, Value> {
         let request=request(input).map_err(|message|json!({"status":"error","phase":"input","category":"protocol","message":bounded(&message,2048),"protocolVersion":2}))?;
+        let modules = std::iter::once(&request.test)
+            .chain(&request.resources)
+            .map(|script| (script.url.clone(), script.source.clone()))
+            .collect();
+        let modules_delivered = request.resources_delivered;
         Ok(Self {
             request,
             phase: Phase::CompileTest,
             test_program: None,
             pending_program: None,
             runtime: None,
-            host: ModernHost::default(),
+            host: ModernHost {
+                modules,
+                modules_delivered,
+                ..ModernHost::default()
+            },
             harness_error: None,
             harness_index: 0,
             unhandled_rejection_count: 0,
@@ -794,13 +896,6 @@ impl ModernTest262Runner {
                         self.finish(json!({"status":"ok","phase":"complete","parseOnly":true})),
                     );
                 }
-                if self.request.variant == "module" {
-                    return Some(self.unsupported(
-                        "test_resolution",
-                        "Module linking and evaluation are not implemented by this runner",
-                        "module",
-                    ));
-                }
                 let missing_hosts: Vec<_> = self
                     .request
                     .host_requirements
@@ -848,6 +943,7 @@ impl ModernTest262Runner {
                         ![
                             "onlyStrict",
                             "noStrict",
+                            "module",
                             "raw",
                             "non-deterministic",
                             "generated",
@@ -956,6 +1052,9 @@ impl ModernTest262Runner {
                 }
                 self.host.async_active = self.request.flags.iter().any(|f| f == "async");
                 self.pending_program = self.test_program.take();
+                if self.request.variant == "module" {
+                    return self.install_module();
+                }
                 self.install_pending(Phase::RunTest)
             }
             Phase::RunTest => match self.run_slice("test_runtime") {
@@ -1043,6 +1142,35 @@ impl ModernTest262Runner {
         self.phase = next;
         None
     }
+    /// Loads and links the test module and its imports, then queues its
+    /// evaluation. A failure here is a module resolution error.
+    fn install_module(&mut self) -> Option<Value> {
+        let program = self.pending_program.take().expect("compiled test module");
+        let runtime = self.runtime.as_mut().expect("fresh modern realm");
+        let prepared = runtime.prepare_module(program, &mut self.host);
+        let result = match prepared {
+            Ok(module) => runtime
+                .evaluate_module(module)
+                .map_err(|error| (error, "test_runtime")),
+            Err(error) => Err((error, "test_resolution")),
+        };
+        let Err((error, phase)) = result else {
+            self.phase = Phase::RunTest;
+            return None;
+        };
+        let report = if let Some((capability, message)) = self.host.missing.take() {
+            json!({"status":"error","phase":phase,"category":"unsupported","message":message,"missingCapability":capability})
+        } else if let Some(report) = unsupported_evidence(runtime, phase) {
+            report
+        } else if let Some(failure) = self.host.compiler.dynamic_failure.take() {
+            let mut report = failure.report(phase);
+            report["dynamicCompilation"] = json!(true);
+            report
+        } else {
+            runtime_failure(runtime, &error, phase)
+        };
+        Some(self.finish(report))
+    }
     fn run_slice(&mut self, phase: &str) -> Option<Result<(), Value>> {
         let runtime = self.runtime.as_mut().expect("installed modern realm");
         let before = runtime.stats().external_active_micros;
@@ -1060,9 +1188,9 @@ impl ModernTest262Runner {
         {
             return Some(Err(report));
         }
-        if let Some(message) = self.host.missing.take() {
+        if let Some((capability, message)) = self.host.missing.take() {
             return Some(Err(
-                json!({"status":"error","phase":phase,"category":"unsupported","message":message,"missingCapability":"$262"}),
+                json!({"status":"error","phase":phase,"category":"unsupported","message":message,"missingCapability":capability}),
             ));
         }
         if let Some(error) = self.host.compiler.dynamic_failure.take() {
@@ -1482,17 +1610,131 @@ mod tests {
         category(&report, "unsupported");
         assert_eq!(report["dynamicCompilation"], true);
     }
+    /// A module request at a hierarchical URL, with importable resources.
+    fn module_input(source: &str, resources: &[(&str, &str)]) -> Value {
+        let mut request = input(source, "module");
+        request["url"] = json!("test262://corpus/test/case.js");
+        request["resources"] = resources
+            .iter()
+            .map(|(name, source)| json!({"url":format!("test262://corpus/test/{name}"),"source":source}))
+            .collect();
+        request
+    }
+    fn negative(mut request: Value, phase: &str, kind: &str) -> Value {
+        request["metadata"]["negative"] = json!({"phase":phase,"type":kind});
+        case(request)
+    }
     #[test]
-    fn module_parse_is_distinct_from_unimplemented_linking_and_evaluation() {
-        let mut request = input("export {", "module");
-        request["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
-        category(&case(request), "pass");
+    fn module_parse_resolution_and_runtime_phases_are_distinct() {
+        category(
+            &negative(input("export {", "module"), "parse", "SyntaxError"),
+            "pass",
+        );
         let report = case(input("0;", "module"));
-        category(&report, "unsupported");
-        assert_eq!(report["missingCapability"], "module");
-        let mut request = input("0;", "module");
-        request["metadata"]["negative"] = json!({"phase":"resolution","type":"SyntaxError"});
-        category(&case(request), "unsupported");
+        category(&report, "pass");
+        assert_eq!(report["harnessScriptsCompleted"], 2);
+        // A sender that delivers no module files cannot run an import, and
+        // that is neither a pass nor a failure of the engine.
+        for (source, phase) in [
+            ("import './dep_FIXTURE.js';", "test_resolution"),
+            (
+                "await import('./dep_FIXTURE.js').catch(function(){});",
+                "test_runtime",
+            ),
+        ] {
+            let mut request = input(source, "module");
+            request["url"] = json!("test262://corpus/test/case.js");
+            let report = case(request);
+            category(&report, "unsupported");
+            assert_eq!(report["missingCapability"], "module-resources");
+            assert_eq!(report["phase"], phase);
+        }
+        // A module that links and evaluates never satisfies a negative.
+        category(
+            &negative(input("0;", "module"), "resolution", "SyntaxError"),
+            "fail",
+        );
+        // A missing export is found while linking, before any module runs.
+        let missing = "import {absent} from './dep_FIXTURE.js';globalThis.ran=1;";
+        let fixture = [("dep_FIXTURE.js", "export var present=1;")];
+        let report = negative(module_input(missing, &fixture), "resolution", "SyntaxError");
+        category(&report, "pass");
+        assert_eq!(report["phase"], "test_resolution");
+        category(
+            &negative(module_input(missing, &fixture), "runtime", "SyntaxError"),
+            "fail",
+        );
+        category(
+            &negative(module_input(missing, &fixture), "resolution", "TypeError"),
+            "fail",
+        );
+        category(&case(module_input(missing, &fixture)), "fail");
+        // An evaluation error is a runtime error, never a resolution error.
+        let throws = "throw new TypeError('evaluation');";
+        let report = negative(module_input(throws, &[]), "runtime", "TypeError");
+        category(&report, "pass");
+        assert_eq!(report["phase"], "test_runtime");
+        category(
+            &negative(module_input(throws, &[]), "resolution", "TypeError"),
+            "fail",
+        );
+        // A syntax error in a dependency surfaces while loading the graph.
+        let broken = [("dep_FIXTURE.js", "export {")];
+        let imports = "import './dep_FIXTURE.js';";
+        category(
+            &negative(module_input(imports, &broken), "resolution", "SyntaxError"),
+            "pass",
+        );
+        category(
+            &negative(module_input(imports, &broken), "parse", "SyntaxError"),
+            "fail",
+        );
+    }
+    #[test]
+    fn module_imports_come_only_from_the_request_resources() {
+        let live = "import {count,bump} from './dep_FIXTURE.js';\
+                    import * as ns from './dep_FIXTURE.js';\
+                    assert(count===0);bump();assert(count===1&&ns.count===1);\
+                    assert(typeof order==='string');";
+        let fixture = [(
+            "dep_FIXTURE.js",
+            "export var count=0;export function bump(){count++;}",
+        )];
+        category(&case(module_input(live, &fixture)), "pass");
+        // The same test without its fixture cannot load, and that is a
+        // TypeError from the host, not the SyntaxError a negative may expect.
+        let report = case(module_input(live, &[]));
+        category(&report, "fail");
+        assert_eq!(report["phase"], "test_resolution");
+        category(
+            &negative(module_input(live, &[]), "resolution", "SyntaxError"),
+            "fail",
+        );
+        // Bare specifiers and files outside the request never resolve.
+        for source in ["import 'bare';", "import '../other/dep_FIXTURE.js';"] {
+            category(&case(module_input(source, &fixture)), "fail");
+        }
+        let json = "import value from './data_FIXTURE.json' with {type:'json'};\
+                    assert(value.answer===42);";
+        let data = [("data_FIXTURE.json", "{\"answer\":42}")];
+        category(&case(module_input(json, &data)), "pass");
+        let mut request = module_input("0;", &[]);
+        request["resources"] =
+            json!((0..=MAX_RESOURCES)
+            .map(|index| json!({"url":format!("test262://corpus/test/{index}.js"),"source":""}))
+            .collect::<Vec<_>>());
+        assert!(ModernTest262Runner::start(request.to_string().as_bytes()).is_err());
+    }
+    #[test]
+    fn module_top_level_await_and_dynamic_import_settle_before_the_verdict() {
+        let source = "var ns=await import('./dep_FIXTURE.js');assert(ns.default===7);\
+                      await Promise.resolve();throw new RangeError('late');";
+        let fixture = [("dep_FIXTURE.js", "export default await Promise.resolve(7);")];
+        category(
+            &negative(module_input(source, &fixture), "runtime", "RangeError"),
+            "pass",
+        );
+        category(&case(module_input(source, &fixture)), "fail");
     }
     #[test]
     fn raw_module_keeps_module_goal_and_omits_harness() {
@@ -1509,7 +1751,13 @@ mod tests {
         request["metadata"]["flags"] = json!(["raw", "module"]);
         request["metadata"]["negative"] = json!({"phase":"resolution","type":"SyntaxError"});
         request["harness"] = json!([]);
-        category(&case(request), "unsupported");
+        category(&case(request), "fail");
+        let mut request = input("if(typeof assert!=='undefined')throw 1;", "module");
+        request["metadata"]["flags"] = json!(["raw", "module"]);
+        request["harness"] = json!([]);
+        let report = case(request);
+        category(&report, "pass");
+        assert_eq!(report["harnessScriptsCompleted"], 0);
     }
     #[test]
     fn async_requires_notification_and_agent_constraints_remain_unsupported() {

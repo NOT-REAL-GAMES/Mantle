@@ -91,7 +91,7 @@ fn run_native(source: &str) -> JsValue {
 fn native_optional_language_probes_distinguish_unsupported_from_syntax() {
     assert_eq!(
         run_native(
-            "var names=[];try{eval('var probe = /a/u;');}catch(e){names.push(e.name);}try{eval('var = ;');}catch(e){names.push(e.name);}try{eval('var s=\"'+String.fromCharCode(55296)+'\";');}catch(e){names.push(e.name);}var result=names.join(',');",
+            "var names=[];try{eval('var probe = @decorator class {};');}catch(e){names.push(e.name);}try{eval('var = ;');}catch(e){names.push(e.name);}try{eval('var s=\"'+String.fromCharCode(55296)+'\";');}catch(e){names.push(e.name);}var result=names.join(',');",
         ),
         JsValue::string("UnsupportedError,SyntaxError,UnsupportedError")
     );
@@ -117,7 +117,7 @@ fn native_function_compiler_preserves_fragments_and_argument_conversion_order() 
 fn native_function_compiler_distinguishes_missing_translation_from_syntax() {
     assert_eq!(
         run_native(
-            "var names=[];try{Function('return /a/u;');}catch(e){names.push(e.name);}try{Function(')');}catch(e){names.push(e.name);}var result=names.join(',');"
+            "var names=[];try{Function('return @decorator class {};');}catch(e){names.push(e.name);}try{Function(')');}catch(e){names.push(e.name);}var result=names.join(',');"
         ),
         JsValue::string("UnsupportedError,SyntaxError")
     );
