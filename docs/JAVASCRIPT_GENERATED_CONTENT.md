@@ -25,8 +25,9 @@ A dependency-free module is a useful first slice because this audited landing
 bundle has no import/export declarations, dynamic imports, or import.meta.
 Its module still requires strict semantics, isolated top-level bindings,
 undefined top-level this, proper document readiness/order, cancellation, and
-HTTP module MIME validation. Imports, exports, import maps, top-level await and
-asynchronous module graphs remain explicit unsupported cases until implemented.
+HTTP module MIME validation. The engine now links and evaluates module graphs,
+but the document loader does not fetch them: static imports, top-level await and
+import maps remain explicit unsupported cases in a document until it does.
 The initial Apple loader accepts modules only from the document origin,
 including redirects. Classic-script policy is separate. Module CORS support
 must not be inferred from classic cross-origin loading.
@@ -132,10 +133,10 @@ ToPrimitive and toStringTag; existing Math methods use yielding numeric
 conversion with the specified consumed arguments. These foundations do not prove
 unchanged-bundle initialization or ES2025 conformance.
 
-Custom hasInstance, concat spreadability, species and regex
-match/matchAll/search/replace/split protocols remain deferred. Their guarded paths report
-sticky unsupported evidence when a custom hook is consulted; some synchronous
-builtins also explicitly reject coercion hooks they cannot yet suspend for.
+The regex match/matchAll/search/replace/split protocols now run custom hooks
+(see [JAVASCRIPT.md](JAVASCRIPT.md)). Some synchronous builtins still explicitly
+reject coercion hooks they cannot yet suspend for and report sticky unsupported
+evidence.
 Exposing well-known Symbols does not provide iterator/async-iterator execution.
 Existing descriptor, ordinary array/string, Date and Math code can be reused
 where its semantics match. Weak references must integrate with GC, not simply
