@@ -13,6 +13,7 @@ Mantle for Linux. URL is an https:// address or a bundled fixture such as
 mantle://fixture/counter/index.html (the default). Bare hosts become https://.
 
 Window mode (default):
+  --x11                   Use X11 (XWayland) instead of Wayland for the window
   Ctrl+L address bar, Enter go, Alt+Left/Right back/forward, F5 or Ctrl+R reload,
   wheel/PageUp/PageDown/Space/Home/End scroll, Tab moves focus, Ctrl+Q quits.
 
@@ -41,6 +42,7 @@ Common:
 struct Options {
     address: String,
     headless: bool,
+    x11: bool,
     actions: Vec<Action>,
     dump_scene: bool,
     dump_text: bool,
@@ -64,6 +66,7 @@ fn parse(args: Vec<String>) -> Result<Option<Options>, String> {
     let mut options = Options {
         address: "mantle://fixture/counter/index.html".into(),
         headless: false,
+        x11: false,
         actions: Vec::new(),
         dump_scene: false,
         dump_text: false,
@@ -96,6 +99,7 @@ fn parse(args: Vec<String>) -> Result<Option<Options>, String> {
                 return Ok(None);
             }
             "--headless" => options.headless = true,
+            "--x11" => options.x11 = true,
             "--dump-scene" => options.dump_scene = true,
             "--dump-text" => options.dump_text = true,
             "--dump-frame" => options.dump_frame = true,
@@ -270,6 +274,7 @@ fn main() -> ExitCode {
     {
         match mantle_linux::window::run(
             &options.address,
+            options.x11,
             options.fixtures.clone(),
             options.width,
             options.height,

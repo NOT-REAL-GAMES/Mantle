@@ -89,6 +89,16 @@ or placeholder (exact, then case-insensitive substring) or a node id as
 text metrics. The exit status is 1 when an action fails, the screenshot fails or
 the page runtime ends in `error`.
 
+## Troubleshooting
+
+- **Wayland `importing the supplied dmabufs failed` / `Protocol error 7`:**
+  the compositor rejected the Vulkan swapchain buffers. Run
+  `./target/release/mantle --x11` to open the window through XWayland instead
+  (needs `DISPLAY`). You can also choose the adapter with `WGPU_POWER_PREF`
+  (`none`, `low`, `high`; the Linux default is `none`) or the backend with
+  `WGPU_BACKEND` (default `vulkan`). Linux windows prefer opaque swapchain
+  buffers when the surface supports them.
+
 ## Known limits
 
 - Text: no complex shaping or bidi reordering (Arabic, Indic), no color emoji;

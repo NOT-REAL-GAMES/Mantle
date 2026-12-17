@@ -822,10 +822,26 @@ impl Drop for App {
 }
 
 /// Open the window and run until it closes.
-pub fn run(address: &str, fixtures: PathBuf, width: f32, height: f32) -> Result<(), String> {
-    let event_loop = EventLoop::<UserEvent>::with_user_event()
-        .build()
-        .map_err(|e| format!("no display available ({e}); is WAYLAND_DISPLAY or DISPLAY set?"))?;
+pub fn run(
+    address: &str,
+    force_x11: bool,
+    fixtures: PathBuf,
+    width: f32,
+    height: f32,
+) -> Result<(), String> {
+    let mut builder = EventLoop::<UserEvent>::with_user_event();
+    if force_x11 {
+        // XWayland path for Wayland sessions whose compositor or driver cannot
+        // import the Vulkan swapchain's dmabufs.
+        winit::platform::x11::EventLoopBuilderExtX11::with_x11(&mut builder);
+    }
+    let event_loop = builder.build().map_err(|e| {
+        if force_x11 {
+            format!("no X11 display available ({e}); --x11 needs DISPLAY set")
+        } else {
+            format!("no display available ({e}); is WAYLAND_DISPLAY or DISPLAY set?")
+        }
+    })?;
     let mut app = App {
         page: Page::new(fixtures),
         client: Client::new(),
