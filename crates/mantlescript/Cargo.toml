@@ -1,0 +1,10 @@
+[package]
+name = "mantlescript"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Mantlescript: Mantle's Rust-native script operation engine and JavaScript-to-Mantlescript emulation layer. Contains no JavaScript engine."
+
+[dependencies]
+rustscript-core = { path = "../rustscript-core" }

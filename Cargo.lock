@@ -201,6 +201,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "47d9d19d1d6efa0109d2f65ff4c85cddd50bd572e5a00127ab10987290bcefae"
 
 [[package]]
+name = "mantle-browser"
+version = "0.1.0"
+dependencies = [
+ "mantlescript",
+ "rustscript-core",
+ "url",
+]
+
+[[package]]
+name = "mantlescript"
+version = "0.1.0"
+dependencies = [
+ "rustscript-core",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"

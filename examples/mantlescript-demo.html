@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Mantle &amp; Mantlescript demo</title>
+</head>
+<body>
+  <h1>Mantle lightweight browser</h1>
+  <p id="status">Waiting for Mantlescript...</p>
+  <ul id="list"><li>Static item</li></ul>
+  <button id="go">Click me</button>
+  <p class="note">Rendered as <strong>text</strong>. <a href="second.html">Next page</a></p>
+  <div id="out"></div>
+  <script>
+    const status = document.getElementById("status");
+    status.textContent = "Hello from Mantlescript";
+    let total = 0;
+    for (let i = 1; i <= 4; i++) {
+      const item = document.createElement("li");
+      item.textContent = "Item " + i;
+      item.setAttribute("data-index", String(i));
+      document.querySelector("#list").appendChild(item);
+      total += i;
+    }
+    if (total === 10) {
+      console.log("sum is", total);
+    } else {
+      console.log("unexpected", total);
+    }
+    function greet(name) {
+      return "Hi, " + name;
+    }
+    console.log(greet("Mantle"));
+    document.getElementById("out").innerHTML = "<em>inner</em> HTML &lt;ok&gt;";
+    document.getElementById("go").addEventListener("click", function () {
+      document.querySelector(".note").textContent = "Button clicked";
+      console.log("clicked");
+    });
+    console.log("rustscript abi:", navigator.rustscript.abiVersion());
+    const re = /abc/gi;
+    const obj = { a: 1 };
+    fetch("/data").then(r => r.json());
+  </script>
+</body>
+</html>

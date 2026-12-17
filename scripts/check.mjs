@@ -11,7 +11,7 @@ const commands = [
   ['cargo', ['build', '--locked', '--release', '-p', 'bridge-probe', '--target', 'wasm32-unknown-unknown']],
   ['cargo', ['clippy', '--locked', '-p', 'bridge-probe', '-p', 'rustscript-sdk', '--target', 'wasm32-unknown-unknown', '--', '-D', 'warnings']],
   ['cargo', ['run', '--locked', '-p', 'native-probe', '--', 'target/wasm32-unknown-unknown/release/bridge_probe.wasm']],
-  [process.execPath, ['--test', 'tests/fixture.test.mjs']],
+  [process.execPath, ['--test', 'tests/*.test.mjs']],
 ];
 const report = { product: 'Mantle', scope: 'portable-feasibility-only', recordedAt: new Date().toISOString(),
   platform: process.platform, architecture: process.arch, browserPageRuntimeVerified: false, appleBuildVerified: false, checks: [] };

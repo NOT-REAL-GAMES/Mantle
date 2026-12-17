@@ -7,6 +7,21 @@ Custom browser research for macOS, iPhone and iPad. **Rustscript** is its propos
 page-WASM native capability API. This repository implements the portable part of
 the first feasibility milestone, not a usable browser or an ARKit integration.
 
+## Linux lightweight browser
+
+Mantle on Linux includes `mantle`, an extremely lightweight browser with **zero
+JavaScript implementation**: no JavaScript engine is linked or written, and page
+`<script>` JavaScript is always **emulated** by Mantlescript, Mantle's own
+Rust-native operation engine. See [Mantlescript](docs/MANTLESCRIPT.md) and
+[Linux notes](docs/LINUX.md).
+
+```sh
+cargo build --release --locked -p mantle-browser
+./target/release/mantle examples/mantlescript-demo.html
+./target/release/mantle --dump-emulation examples/mantlescript-demo.html
+./target/release/mantle --dump-dom examples/mantlescript-demo.html
+```
+
 Read [the design](docs/DESIGN.md), [implementation status](docs/STATUS.md), and
 [engine/distribution assessment](docs/FEASIBILITY.md) before continuing on a Mac.
 
@@ -94,6 +109,9 @@ that gate. See FEASIBILITY.md for primary sources and explicit stop conditions.
 - `bridge-probe`: compiled Rust guest with no wasm-bindgen or JS glue.
 - `rustscript-core`: native page authority, ephemeral grants and buffer bounds.
 - `native-probe`: bounded standalone WASM test bench using wasmi, not the page runtime.
+- `mantlescript`: lightweight DOM, HTML parser, Mantlescript operations and the JavaScript-to-Mantlescript emulation layer; no JavaScript engine.
+- `mantle-browser`: the `mantle` Linux binary; text rendering, `--dump-dom`, `--dump-emulation`, interactive navigation.
+- `examples/mantlescript-demo.html`: sample page with emulated and unemulated script patterns.
 - `web/`: compatibility page and isolated workers.
 - `engine/servo.json`: fixed upstream revision; no moving-branch build claims.
 

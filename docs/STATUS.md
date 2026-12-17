@@ -57,3 +57,16 @@ do not pass page-provided origin strings or install JavaScript forwarding closur
 Stop and report a failed gate before extending the product. A regional entitlement,
 simulator, separate WASM interpreter or working WebKit message bridge does not
 satisfy the selected worldwide page-runtime requirement.
+
+## Linux lightweight browser and Mantlescript (2026-12-17)
+
+Added `crates/mantlescript` and `crates/mantle-browser` (`mantle` binary), plus
+Linux support in `scripts/servo.mjs`. Page scripts are emulated by Mantlescript;
+no JavaScript engine is included or implemented. Verified on Debian 13 x86_64
+with Rust 1.99.0 and Node 24: workspace formatting, tests and Clippy, the WASM
+build, the native test bench and Node tests pass, and `mantle` renders
+`examples/mantlescript-demo.html` from a local file and over `http://`, applying
+emulated DOM changes, loops, functions, `innerHTML` and click listeners, and
+reporting unemulated constructs. HTTPS loading is unsupported. Servo was not
+bootstrapped, built or run on Linux. No Gate A result is claimed. The existing
+Apple product design in DESIGN.md is unchanged by this Linux work.
