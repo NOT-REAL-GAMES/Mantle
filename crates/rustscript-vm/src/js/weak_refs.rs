@@ -333,9 +333,10 @@ impl JsRuntime {
                     "native weak reference prototype is unavailable",
                 )
                 .into()),
-                _ => Ok(JsValue::Object(
+                _ => Ok(JsValue::Object(self.fallback_prototype(
+                    &c,
                     self.weak_ref_intrinsics[if b.is_truthy() { 3 } else { 1 }],
-                )),
+                )?)),
             };
         }
         if is("callback") {
@@ -399,7 +400,7 @@ impl JsRuntime {
         c.constant(3, C::Undefined);
         c.constant(41, C::String(key("prototype").into()));
         c.get(7, 0, 41);
-        c.native(7, "prototype", &[7, 11]);
+        c.native(7, "prototype", &[7, 11, 0]);
         c.native(0, "new", &[11, 7, 1]);
         c.ret(0);
         self.save_helper(

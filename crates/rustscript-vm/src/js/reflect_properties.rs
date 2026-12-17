@@ -175,6 +175,14 @@ impl JsRuntime {
     ) -> Result<InvocationResult, Fault> {
         let mut id = Self::receiver_target(target)?;
         for _ in 0..128 {
+            if self.is_proxy(&JsValue::Object(id)) {
+                return self.proxy_run(
+                    "get",
+                    vec![JsValue::Object(id), name.to_value(), receiver],
+                    destination,
+                    host,
+                );
+            }
             self.receiver_property_charge(id, &name, 1)?;
             let typed_barrier = self.typed_numeric(&JsValue::Object(id), &name)?.is_some();
             if let Some(property) = self.own_descriptor(id, &name)? {
@@ -237,6 +245,14 @@ impl JsRuntime {
     ) -> Result<InvocationResult, Fault> {
         let mut id = Self::receiver_target(target)?;
         for depth in 0..128 {
+            if self.is_proxy(&JsValue::Object(id)) {
+                return self.proxy_run(
+                    "set",
+                    vec![JsValue::Object(id), name.to_value(), value, receiver],
+                    destination,
+                    host,
+                );
+            }
             self.receiver_property_charge(id, &name, 1)?;
             if let Some((_, index)) = self.typed_numeric(&JsValue::Object(id), &name)? {
                 // IntegerIndexed [[Set]] with the same Receiver always converts
@@ -291,6 +307,14 @@ impl JsRuntime {
             }
             _ => return Ok(InvocationResult::Value(JsValue::Boolean(false))),
         };
+        if self.is_proxy(&JsValue::Object(id)) {
+            return self.proxy_run(
+                "setReceiver",
+                vec![JsValue::Object(id), name.to_value(), value],
+                destination,
+                host,
+            );
+        }
         self.receiver_property_charge(id, &name, 4)?;
         let own = self.own_descriptor(id, &name)?;
         if own
@@ -529,7 +553,24 @@ impl JsRuntime {
         value: JsValue,
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
-        let helper_name = "[[ReceiverSet:strict]]";
+        self.receiver_set(target, receiver, name, value, true, host)
+    }
+    /// Set through an explicit receiver. Strict code throws a TypeError when
+    /// the assignment is rejected and sloppy code ignores the rejection.
+    pub(super) fn receiver_set(
+        &mut self,
+        target: JsValue,
+        receiver: JsValue,
+        name: Key,
+        value: JsValue,
+        strict: bool,
+        host: &mut impl JsHost,
+    ) -> Result<(), Fault> {
+        let helper_name = if strict {
+            "[[ReceiverSet:strict]]"
+        } else {
+            "[[ReceiverSet:sloppy]]"
+        };
         let helper = if let Some(helper) = self.cached_helper(helper_name) {
             helper
         } else {
@@ -550,18 +591,22 @@ impl JsRuntime {
                     this: 5,
                     args: vec![6, 0, 1, 2, 3],
                 },
-                I::Constant {
-                    dst: 6,
-                    value: C::String(key("strict").into()),
-                },
-                I::Call {
-                    dst: 0,
-                    callee: 4,
-                    this: 5,
-                    args: vec![6, 0],
-                },
-                I::Return { value: 0 },
             ]);
+            if strict {
+                code.extend([
+                    I::Constant {
+                        dst: 6,
+                        value: C::String(key("strict").into()),
+                    },
+                    I::Call {
+                        dst: 0,
+                        callee: 4,
+                        this: 5,
+                        args: vec![6, 0],
+                    },
+                ]);
+            }
+            code.push(I::Return { value: 0 });
             self.save_helper(
                 helper_name.into(),
                 params.map(str::to_owned).into(),

@@ -1,4 +1,4 @@
-use rustscript_js::{DiagnosticKind, SourceTrust, compile};
+use rustscript_js::{SourceTrust, compile};
 use rustscript_vm::js::{
     JsEmptyHost, JsError, JsInstruction as I, JsLimits, JsRunResult, JsRuntime, JsValue,
 };
@@ -290,17 +290,12 @@ fn fatal_resources_and_cancellation_bypass_guest_catch_and_finally() {
 }
 
 #[test]
-fn prototype_initializer_syntax_remains_explicitly_unsupported() {
-    for source in [
-        "var o={...{},__proto__:null};",
-        "var o={'__proto__':null,...{}};",
-    ] {
-        let error = compile(
-            "fixture:remaining-object-syntax.js",
-            source,
-            SourceTrust::TrustedFixture,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, DiagnosticKind::Unsupported, "{error:?}");
-    }
+fn prototype_initializers_combine_with_spread_in_source_order() {
+    result(
+        "var p={inherited:1},a={...{x:1},__proto__:p},b={'__proto__':null,...{y:2}};\
+         var result=Object.getPrototypeOf(a)===p&&a.x===1&&a.inherited===1&&\
+         Object.getPrototypeOf(b)===null&&b.y===2&&\
+         !Object.hasOwn({...{__proto__:p}},'inherited');",
+        JsValue::Boolean(true),
+    );
 }

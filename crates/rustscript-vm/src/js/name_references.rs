@@ -7,6 +7,8 @@ use super::*;
 enum ReferenceBase {
     Environment(u64),
     Global(u64),
+    /// The binding object of a `with` environment.
+    With(u64),
     Unresolvable,
 }
 
@@ -19,7 +21,9 @@ pub(super) struct NameReference {
 impl NameReference {
     pub(super) fn trace(&self, pending: &mut GcTrace) {
         match self.base {
-            ReferenceBase::Environment(id) | ReferenceBase::Global(id) => pending.push(id),
+            ReferenceBase::Environment(id)
+            | ReferenceBase::Global(id)
+            | ReferenceBase::With(id) => pending.push(id),
             ReferenceBase::Unresolvable => {}
         }
     }
@@ -27,6 +31,10 @@ impl NameReference {
         std::mem::size_of::<Self>().saturating_add(self.name.capacity())
     }
 }
+
+/// The binding under which a `with` environment holds its object. It starts
+/// with a NUL, which no IdentifierName contains.
+const WITH_OBJECT: &str = "\0with";
 
 fn invalid() -> JsError {
     JsError::Verification("invalid captured name reference".into())
@@ -125,6 +133,118 @@ impl JsRuntime {
         .map_err(Into::into)
     }
 
+    /// ECMA-262 14.11.2: push an object Environment Record whose binding
+    /// object is ToObject(value). The record is an ordinary environment that
+    /// holds the object under a name no identifier can spell, so declarative
+    /// lookups pass through it unchanged.
+    pub(super) fn enter_with(&mut self, value: JsValue) -> Result<(), Fault> {
+        if self.frames.last().ok_or_else(invalid)?.scopes.len() >= 256 {
+            return Err(JsError::Resource("lexical scope depth exceeded".into()).into());
+        }
+        if matches!(value, JsValue::Undefined | JsValue::Null) {
+            return Err(
+                JsException::type_error("with statement object is null or undefined").into(),
+            );
+        }
+        let object = self.box_value(value)?;
+        let parent = self.frames.last().ok_or_else(invalid)?.environment;
+        self.charge_bytes(WITH_OBJECT.len() + value_bytes(&object) + 96)?;
+        let mut bindings = BTreeMap::new();
+        bindings.insert(WITH_OBJECT.to_owned(), Binding::variable(object, false));
+        let environment = self.allocate(HeapEntry::Environment {
+            private_names: None,
+            parent: Some(parent),
+            bindings,
+        })?;
+        self.charge_bytes(std::mem::size_of::<u64>())?;
+        let frame = self.frames.last_mut().ok_or_else(invalid)?;
+        frame.scopes.push(parent);
+        frame.environment = environment;
+        Ok(())
+    }
+
+    /// True when the running code is lexically inside a `with` statement.
+    pub(super) fn inside_with(&self) -> bool {
+        let Some(frame) = self.frames.last() else {
+            return false;
+        };
+        let mut environment = frame.environment;
+        while let Some(HeapEntry::Environment {
+            bindings, parent, ..
+        }) = self.heap.get(&environment)
+        {
+            if bindings.contains_key(WITH_OBJECT) {
+                return true;
+            }
+            let Some(parent) = *parent else { break };
+            environment = parent;
+        }
+        false
+    }
+
+    /// The binding object of the `with` environment that follows `depth`
+    /// nearer ones, unless a declarative binding for `name` comes first.
+    pub(super) fn with_object(&mut self, depth: &JsValue, name: &str) -> Result<JsValue, Fault> {
+        let JsValue::Number(depth) = depth else {
+            return Err(invalid().into());
+        };
+        let mut remaining = *depth as u64;
+        let mut environment = self.frames.last().ok_or_else(invalid)?.environment;
+        loop {
+            self.name_reference_environment_charge(environment, name)?;
+            let Some(HeapEntry::Environment {
+                bindings, parent, ..
+            }) = self.heap.get(&environment)
+            else {
+                return Err(invalid().into());
+            };
+            if let Some(binding) = bindings.get(WITH_OBJECT) {
+                if remaining == 0 {
+                    return Ok(binding.value.clone().unwrap_or(JsValue::Undefined));
+                }
+                remaining -= 1;
+            } else if bindings.contains_key(name) {
+                return Ok(JsValue::Undefined);
+            }
+            let Some(parent) = *parent else {
+                return Ok(JsValue::Undefined);
+            };
+            environment = parent;
+        }
+    }
+
+    pub(super) fn with_reference(
+        &mut self,
+        dst: u16,
+        base: JsValue,
+        name: String,
+    ) -> Result<(), Fault> {
+        let object = match base {
+            JsValue::Undefined => return self.resolve_name_reference(dst, name),
+            JsValue::Object(id) => id,
+            _ => {
+                return Err(JsException::unsupported(
+                    "a with statement over a native object cannot be an assignment target",
+                )
+                .into());
+            }
+        };
+        let frame = self.frames.last().ok_or_else(invalid)?;
+        let strict =
+            self.programs[frame.program as usize].functions[frame.function as usize].strict;
+        self.charge_bytes(name.len())?;
+        let reference = self.object(
+            ObjectKind::NameReference(Box::new(NameReference {
+                base: ReferenceBase::With(object),
+                name,
+                strict,
+            })),
+            None,
+        )?;
+        self.put(dst, reference)?;
+        Ok(())
+    }
+
     pub(super) fn resolve_name_reference(&mut self, dst: u16, name: String) -> Result<(), Fault> {
         let frame = self.frames.last().ok_or_else(invalid)?;
         let environment = frame.environment;
@@ -212,7 +332,7 @@ impl JsRuntime {
                 }
                 Ok(())
             }
-            ReferenceBase::Global(global) => {
+            ReferenceBase::Global(global) | ReferenceBase::With(global) => {
                 let key = self.name_reference_key(&name)?;
                 if strict && !self.name_reference_global_has(global, &key)? {
                     return Err(JsException::new(

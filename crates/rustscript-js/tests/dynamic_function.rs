@@ -231,6 +231,17 @@ fn dynamic_functions_keep_normal_metadata_constructibility_and_new_target() {
 }
 
 #[test]
+fn dynamic_functions_report_the_synthesized_source_text() {
+    check(
+        r#"
+        var plain = Function("a", "b", "return a + b"), empty = new Function();
+        var result = plain.toString() === "function anonymous(a,b\n) {\nreturn a + b\n}"
+            && empty.toString() === "function anonymous(\n) {\n\n}";
+    "#,
+    );
+}
+
+#[test]
 fn derived_function_constructor_uses_derived_prototype_after_compilation() {
     check(
         r#"
@@ -325,16 +336,18 @@ fn dynamic_syntax_is_catchable_but_missing_translation_cannot_pass_negative_test
         None,
     );
     assert_eq!(caught["verdict"]["category"], "pass", "{caught}");
-    for source in [
-        "try{Function('return /a/u;');}catch(e){}",
-        "Function('return \"'+String.fromCharCode(55296)+'\";');",
-    ] {
-        for negative in [None, Some(json!({"phase":"runtime","type":"SyntaxError"}))] {
-            let report = modern(source, negative);
-            assert_eq!(report["verdict"]["category"], "unsupported", "{report}");
-            assert_eq!(report["dynamicCompilation"], true);
-        }
+    let source = "Function('return \"'+String.fromCharCode(55296)+'\";');";
+    for negative in [None, Some(json!({"phase":"runtime","type":"SyntaxError"}))] {
+        let report = modern(source, negative);
+        assert_eq!(report["verdict"]["category"], "unsupported", "{report}");
+        assert_eq!(report["dynamicCompilation"], true);
     }
+    // Unicode-mode literals are implemented, so dynamic code may use them.
+    let unicode = modern(
+        "if(!Function('return /^.$/u;')().test('\\uD83D\\uDE00'))throw new Error('unicode');",
+        None,
+    );
+    assert_eq!(unicode["verdict"]["category"], "pass", "{unicode}");
 }
 
 #[test]

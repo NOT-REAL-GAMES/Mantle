@@ -1,4 +1,4 @@
-use rustscript_js::{DiagnosticKind, SourceTrust, compile};
+use rustscript_js::{SourceTrust, compile};
 use rustscript_vm::js::{
     JsEmptyHost, JsError, JsException, JsHost, JsLimits, JsRunResult, JsRuntime, JsValue,
 };
@@ -433,7 +433,7 @@ fn fatal_resources_and_cancellation_do_not_run_iterator_or_guest_cleanup() {
 }
 
 #[test]
-fn from_entries_requires_sync_iteration_while_literal_proto_remains_unsupported() {
+fn from_entries_requires_sync_iteration_and_literal_proto_objects_have_no_own_keys() {
     result(
         r#"var created=0,body=0,keys=0,caught=false,result=false;
         var key={toString:function(){keys++;return 'x';}},entry=[key,1];
@@ -447,11 +447,8 @@ fn from_entries_requires_sync_iteration_while_literal_proto_remains_unsupported(
           step.value===entry && step.done===false && Object.fromEntries([['ok',42]]).ok===42;});"#,
         JsValue::Boolean(true),
     );
-    let error = compile(
-        "fixture:unsupported-object-context.js",
-        "Object.hasOwn({__proto__:null},'x');",
-        SourceTrust::TrustedFixture,
-    )
-    .unwrap_err();
-    assert_eq!(error.kind, DiagnosticKind::Unsupported, "{error:?}");
+    result(
+        "var result=!Object.hasOwn({__proto__:null},'x')&&!Object.hasOwn({__proto__:{x:1}},'x');",
+        JsValue::Boolean(true),
+    );
 }

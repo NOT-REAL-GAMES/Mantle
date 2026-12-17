@@ -161,9 +161,27 @@ fn async_iteration_is_admitted_while_module_await_remains_explicit() {
                     .any(|i| matches!(i, I::GetAsyncIterator { .. }))
         }));
     }
-    let error = compile_module(URL, "await 1;", SourceTrust::UntrustedDocument).unwrap_err();
-    assert_eq!(error.kind, DiagnosticKind::Unsupported);
-    assert!(error.message.contains("await outside an async function"));
+    // Top-level await makes the module entry an async function, and only then.
+    for (source, asynchronous) in [("await 1;", true), ("1;", false)] {
+        let program = compile_module(URL, source, SourceTrust::UntrustedDocument).unwrap();
+        let module = program.module.as_ref().unwrap();
+        assert_eq!(module.top_level_await, asynchronous, "{source}");
+        let entry = &program.functions[program.entry as usize];
+        assert_eq!(entry.async_function, asynchronous, "{source}");
+        assert_eq!(
+            entry.code.iter().any(|i| matches!(i, I::Await { .. })),
+            asynchronous,
+            "{source}"
+        );
+    }
+    // A function inside a module is still not an await context.
+    let error = compile_module(
+        URL,
+        "function f(){await 1;}",
+        SourceTrust::UntrustedDocument,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, DiagnosticKind::Syntax);
 }
 
 #[test]
