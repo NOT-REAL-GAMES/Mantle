@@ -83,8 +83,13 @@ impl JsRuntime {
         let ObjectKind::Array(old_length) = object.kind else {
             return Err(JsError::Internal("array length target is not array".into()).into());
         };
-        let count = object.properties.len();
-        self.charge((count as u64).saturating_mul(3))?;
+        // Only a shrinking length inspects and removes elements.
+        let work = if requested < old_length {
+            (object.properties.len() as u64).saturating_mul(3)
+        } else {
+            1
+        };
+        self.charge(work)?;
         // Ordinary array indices have no observable deletion hooks. Finding the
         // highest nonconfigurable index is equivalent to descending deletion and
         // stopping there, without allocating or walking billions of absent slots.
@@ -131,14 +136,15 @@ impl JsRuntime {
                 JsError::Verification("array length receiver is not an array".into()).into(),
             );
         };
-        self.charge(object.properties.len() as u64 + 1)?;
-        let mut property = self
-            .get_object(id)?
+        // An Array is created with its length first, so the search for the
+        // descriptor normally ends at the first property.
+        let position = object
             .properties
             .iter()
-            .find(|property| property.key == LENGTH)
-            .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
-            .clone();
+            .position(|property| property.key == LENGTH)
+            .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?;
+        let mut property = object.properties[position].clone();
+        self.charge(position as u64 + 1)?;
         if !property.writable && length != old_length {
             return Ok(false);
         }
