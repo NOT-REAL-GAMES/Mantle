@@ -318,16 +318,21 @@ fn compiler_worker_reports_active_time_for_success_and_rejected_input() {
 }
 
 #[test]
-fn unsupported_prototype_syntax_is_not_silently_reinterpreted() {
-    for source in ["var o={__proto__:null};", "var o={'__proto__':null};"] {
-        let error = compile(
-            "fixture:unsupported.js",
-            source,
-            SourceTrust::UntrustedDocument,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind, rustscript_js::DiagnosticKind::Unsupported);
-    }
+fn literal_prototype_entries_set_the_prototype_without_defining_a_property() {
+    number(
+        "var p={x:42},a={__proto__:p},b={'__proto__':null},c={__proto__:7,y:1};\
+         var result=Object.getPrototypeOf(a)===p&&Object.getPrototypeOf(b)===null&&\
+         Object.getPrototypeOf(c)===Object.prototype&&Object.keys(a).length===0&&\
+         Object.keys(c).join()==='y'&&({__proto__:function(){}}).__proto__.name===''?a.x:0;",
+        42.0,
+    );
+    let error = compile(
+        "fixture:duplicate-proto.js",
+        "var o={__proto__:null,'__proto__':null};",
+        SourceTrust::UntrustedDocument,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind, rustscript_js::DiagnosticKind::Syntax);
     // Computed keys and shorthand use ordinary data-property semantics.
     number("var __proto__=42;var result=({__proto__}).__proto__;", 42.0);
     number("var result=({['__proto__']:42}).__proto__;", 42.0);
@@ -594,4 +599,118 @@ fn block_functions_pass_untrusted_source_guards() {
         )
         .unwrap();
     }
+}
+
+#[test]
+fn nullish_coalescing_selects_only_undefined_and_null() {
+    number("var result=(null??40)+(undefined??2);", 42.0);
+    number("var result=(0??7)+(''??7).length+(false??7?1:42);", 42.0);
+    number(
+        "var calls=0;function f(){calls++;return 1;}var a=5??f();var b=null??f();var result=a*8+b+calls;",
+        42.0,
+    );
+}
+#[test]
+fn logical_assignment_short_circuits_before_evaluating_and_storing() {
+    number(
+        "var a=1,b=0,c=null;a&&=40;b||=2;c??=0;var result=a+b+c;",
+        42.0,
+    );
+    number(
+        "var sets=0;var o={get x(){return 42;},set x(v){sets++;}};o.x||=1;o.x??=1;var result=o.x+sets;",
+        42.0,
+    );
+    number(
+        "var o={x:0,y:1,z:undefined};o.x&&=9;o.y||=9;o.z??=41;var result=o.x+o.y+o.z;",
+        42.0,
+    );
+    number(
+        "'use strict';var o=Object.freeze({x:42});o.x||=1;o.x??=1;var result=0;try{o.x&&=1;}catch(e){result=e instanceof TypeError?42:-1;}",
+        42.0,
+    );
+}
+#[test]
+fn assignment_names_anonymous_functions_for_plain_identifiers_only() {
+    number(
+        "var a,b,c,d,e;a=function(){};b=()=>{};c??=function(){};d||=class{};(e)=function(){};\
+         var result=(a.name==='a')+(b.name==='b')+(c.name==='c')+(d.name==='d')+(e.name==='')+37;",
+        42.0,
+    );
+}
+#[test]
+fn optional_chains_short_circuit_the_whole_chain() {
+    number(
+        "var n=null,calls=0;function f(){calls++;return 1;}\
+         var a=n?.x.y.z;var b=n?.[f()];var c=n?.(f());var d=n?.x(f());\
+         var result=(a===undefined)+(b===undefined)+(c===undefined)+(d===undefined)+calls+38;",
+        42.0,
+    );
+    number(
+        "var o={v:40,m(){return this.v;},n:null};\
+         var result=o?.m()+(o.m?.()===40)+((o?.m)()===40)+(o.n?.()===undefined?0:9)+(o?.['v']===40?0:9);",
+        42.0,
+    );
+    number(
+        "var o={x:1};var a=delete o?.x;var n;var b=delete n?.x;var result=(a===true)+(b===true)+('x' in o?9:40);",
+        42.0,
+    );
+    number(
+        "var result=0;try{(void 0)?.x.y;result=40;(null?.x).y;}catch(e){result+=e instanceof TypeError?2:0;}",
+        42.0,
+    );
+}
+#[test]
+fn annex_b_for_in_var_initializer_runs_before_the_object_expression() {
+    number(
+        "var log='';for(var x=(log+='i',40) in (log+='o',{}));var result=log==='io'?x+2:-1;",
+        42.0,
+    );
+    number(
+        "var seen='';for(var key='unused' in {a:1,b:2})seen+=key;var result=seen==='ab'&&key==='b'?42:-1;",
+        42.0,
+    );
+    assert!(
+        compile(
+            "fixture:test.js",
+            "'use strict';for(var x=1 in {});",
+            SourceTrust::TrustedFixture
+        )
+        .is_err()
+    );
+}
+#[test]
+fn strict_assignment_keeps_an_unresolvable_reference_unresolvable() {
+    // PutValue throws although the right operand created the property.
+    number(
+        "'use strict';var result=0;try{undeclared=(this.undeclared=5);}catch(error){result=error instanceof ReferenceError&&this.undeclared===5?42:-1;}",
+        42.0,
+    );
+    number(
+        "'use strict';var result=0;function make(){globalThis.later=1;return 2;}(function(){try{later=make();}catch(error){result=error instanceof ReferenceError&&later===1?42:-1;}})();",
+        42.0,
+    );
+    // Resolvable targets assign as before, and the sloppy form creates the global.
+    number(
+        "'use strict';var outer=0;let lexical=0;globalThis.property=0;function v(){return 14;}(function(){var local;local=v();outer=v();lexical=v();property=v();outer+=local;})();var result=outer+lexical;",
+        42.0,
+    );
+    number("created=(this.created=5,42);var result=created;", 42.0);
+    // Only a strict assignment whose target and operand could differ pays the probe.
+    use rustscript_vm::js::JsInstruction as I;
+    let probes = |source: &str| {
+        compile("fixture:test.js", source, SourceTrust::TrustedFixture)
+            .unwrap()
+            .functions
+            .iter()
+            .flat_map(|function| &function.code)
+            .filter(|op| matches!(op, I::ProbeUnresolvableName { .. }))
+            .count()
+    };
+    assert_eq!(
+        probes(
+            "'use strict';var a;function f(p){var b;let c;a=1;a=p;a=function(){};b=f();c=f();p=f();a=f();}"
+        ),
+        1
+    );
+    assert_eq!(probes("var a;function f(){a=f();}"), 0);
 }

@@ -371,6 +371,21 @@ final class Browser: NSObject, NSWindowDelegate {
     @objc private func scrollChanged(_ notification: Notification) { canvas.invalidate() }
     func gpuFailed(_ message: String) { status.stringValue = "GPU renderer: \(message)" }
     func windowDidResize(_ notification: Notification) { scheduleFrame() }
+    /// Resizes the window for Mantle's own reasons (never a user drag) so that
+    /// the new frame stays centred on the old frame's centre, instead of
+    /// AppKit's default of pinning the top-left corner. The result is then
+    /// moved, not shrunk, to stay on the screen's visible area, keeping the
+    /// title bar reachable when the window is taller than the screen.
+    private func resizeContentKeepingCentre(_ contentSize: NSSize) {
+        let old = window.frame
+        var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: contentSize))
+        frame.origin = NSPoint(x: (old.midX - frame.width / 2).rounded(), y: (old.midY - frame.height / 2).rounded())
+        if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
+            frame.origin.x = max(visible.minX, min(frame.origin.x, visible.maxX - frame.width))
+            frame.origin.y = min(visible.maxY - frame.height, max(frame.origin.y, visible.minY))
+        }
+        window.setFrame(frame, display: true)
+    }
     func windowWillClose(_ notification: Notification) { workActivity.stop(); mantle_cancel(engine); NSApp.terminate(nil) }
 
     private func validURL(_ url: URL) -> Bool {
@@ -891,7 +906,11 @@ final class Browser: NSObject, NSWindowDelegate {
                     && input.caretRect.minX <= input.textClipRect.maxX && input.style?.align == "right"])
             }
             let oldWidth = self.canvas.scene?.width ?? 0
-            self.window.setContentSize(NSSize(width: 760, height: 720))
+            let oldCentre = NSPoint(x: self.window.frame.midX, y: self.window.frame.midY)
+            self.resizeContentKeepingCentre(NSSize(width: 760, height: 720))
+            self.tests.append(["name": "programmatic_resize_keeps_window_centred",
+                               "passed": abs(self.window.frame.midX - oldCentre.x) <= 1 && abs(self.window.frame.midY - oldCentre.y) <= 1
+                                   && self.window.contentRect(forFrameRect: self.window.frame).size == NSSize(width: 760, height: 720)])
             self.waitUntilResized(from: oldWidth)
         }
     }
@@ -936,7 +955,7 @@ final class Browser: NSObject, NSWindowDelegate {
             self.tests.append(["name": "calc_repaint_reuses_layout", "passed": frames == self.frameCount && stats == self.canvas.scene?.calcStatistics])
             self.exportEvidence("calc-scrolled")
             let oldWidth = self.canvas.scene?.width ?? 0
-            self.window.setContentSize(NSSize(width: 900, height: 720))
+            self.resizeContentKeepingCentre(NSSize(width: 900, height: 720))
             self.waitUntilCalcResized(from: oldWidth)
         }
     }
@@ -1092,7 +1111,7 @@ final class Browser: NSObject, NSWindowDelegate {
                     effectTimeOverride: spatialAnimationTickInterval)
             } catch { self.tests.append(["name": "weight_gradient_stress_integration", "passed": false, "error": error.localizedDescription]) }
             self.exportEvidence("weight-stress")
-            self.window.setContentSize(NSSize(width: 760, height: 680))
+            self.resizeContentKeepingCentre(NSSize(width: 760, height: 680))
             self.canvas.renderNow()
             self.waitUntilWeightResized(from: scene.width)
         }

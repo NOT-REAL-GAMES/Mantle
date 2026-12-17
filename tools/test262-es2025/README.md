@@ -53,6 +53,15 @@ Execution plans follow the pinned `INTERPRETING.md`:
 - `module` selects Module grammar. `raw` independently prohibits rewriting and
   harness injection; the two actual `[module, raw]` files are therefore raw
   Modules, not Scripts. `_FIXTURE` files and JSON/data resources are not cases.
+  A module case is sent to the driver with its importable files as `resources`:
+  every `_FIXTURE` file of its directory, plus sibling files that the test or
+  those files name as `'./<file>'`, transitively. The driver resolves relative
+  specifiers against the importing file's URL and loads only from that list, so
+  a module never reads the file system. Loading and linking errors are the
+  `resolution` phase; errors thrown while a module evaluates are `runtime`.
+  A request with no `resources` member at all comes from a sender that cannot
+  deliver files (the native package streams resources after the cases); an
+  import in such a case is reported as unsupported, never as a failure.
 - Nonraw harness order is `assert.js`, `sta.js`, `doneprintHandle.js` for async,
   then includes in source order, including duplicates. Harness files execute as
   separate global Scripts before the test Script/Module in the same realm.
@@ -64,19 +73,32 @@ Execution plans follow the pinned `INTERPRETING.md`:
   applying Annex B Boolean, `typeof` and loose-nullish-equality behavior. These
   trusted capabilities are installed only in test realms, not ordinary page
   realms; `IsHTMLDDA` does not supply DOM `document.all` or HTMLAllCollection.
-- Async requires actual completion notification; modules, cross-realm,
-  shared-memory/agents, GC and CanBlock requirements remain visible even when
-  execution is currently unsupported. Remaining `$262` host operations terminate
-  as unsupported on access, including inside catch blocks. These cases are not
-  removed from the denominator.
+- `$262.agent` starts each agent as a separate runtime on its own thread in
+  the test agent's cluster. `CanBlockIsFalse` and `CanBlockIsTrue` set the test
+  agent's [[CanBlock]], which is true without a flag. Every agent is joined
+  before the verdict, and an agent that ended in an error fails a case that
+  otherwise completed. Agents share the case's heap, fuel and active-time
+  limits. Cases that include `atomicsHelper.js` get a host `setTimeout`, which
+  that helper uses when present; no other case does.
+- `$262.createRealm` makes a real realm in the test agent's runtime and returns
+  that realm's own `$262`; `$262.evalScript` evaluates a Script in the realm of
+  the `$262` it belongs to. Realms share the case's heap, fuel and active-time
+  limits, and one agent holds at most 16. The harness files are not loaded
+  into a created realm.
+- Async requires actual completion notification; GC
+  requirements remain visible even when execution is currently unsupported.
+  Remaining `$262` host operations terminate as unsupported on access, including
+  inside catch blocks. These cases are not removed from the denominator.
 
 The async runner observes the unchanged `doneprintHandle.js` print protocol after
 the test starts. Positive async success requires exactly one exact UTF-16
 `Test262:AsyncTestComplete`, no `Test262:AsyncTestFailure:` prefix, and drained VM
 jobs/microtasks. Uncaught exceptions, sticky unsupported operations and fatal
 resource exhaustion still take precedence over an earlier completion marker.
-With no supported external event source, an empty queue without notification is
-an explicit incomplete-test failure, not a fabricated timeout. Parse-negative
+An idle test agent keeps running only while a real event can still arrive: a
+pending host timer, an `Atomics.waitAsync` timeout that has not expired, or a
+live agent that could notify a waiting promise. Otherwise an empty queue without
+notification is an explicit incomplete-test failure, not a fabricated timeout. Parse-negative
 classification still precedes evaluation. Reports retain typed `asyncCompletion`
 evidence under policy `test262-print-closed-queue-quiescence-v1`.
 
@@ -87,8 +109,7 @@ therefore records the total and first eight getter-free rejection summaries
 without changing the verdict. This applies uniformly, with no source/ID exceptions.
 A handler attached during the same checkpoint clears its pending diagnostic.
 It does not weaken failure notifications, missing/duplicate completion checks,
-or actual runtime exceptions. Waiting for external services would require a
-different completion policy; modules, agents and unavailable hosts remain explicit.
+or actual runtime exceptions. Unavailable hosts remain explicit.
 
 The package stores every selected original test source once with its metadata
 and variant list. All pinned fixture/data resources are stored once as base64,
@@ -115,8 +136,9 @@ harness inputs; the runner is responsible for the one strict prefix and its
 phase-aware evidence. Building the source package is separate from verifying
 that a browser actually ran all selected variants.
 
-The command-line runner has one process per variant and a six-second parent wall
-deadline. `--filter SUBSTRING`, `--feature EXACT_TAG`, `--offset N` and `--limit N`
+The command-line runner has one process per variant and a parent wall deadline
+of 60 seconds under the conformance profile and six under the production one;
+`--timeout-ms` sets another, up to 60,000. `--filter SUBSTRING`, `--feature EXACT_TAG`, `--offset N` and `--limit N`
 select explicitly labeled subsets; omit them for the entire primary inventory.
 The feature selector matches an original metadata tag exactly, intersects with
 the optional ID substring, then applies offset/limit in corpus order. For example,
@@ -127,7 +149,21 @@ rejected. A selected subset
 can finish without `fullRun` becoming true. Reports retain individual metadata,
 source hashes, translation/runtime diagnostics, resource statistics and feature
 counts. Crashes, protocol errors, timeouts and unimplemented capabilities remain
-separate nonpasses. The driver uses the global production VM profile unchanged.
+separate nonpasses.
+
+`--profile conformance|production` chooses the VM limits of every case in the
+run and is sent to the driver as the request's `limitProfile`. `conformance`,
+the default, is `JsLimits::conformance`: 400 million units and 40 seconds of
+active work per job, 128 MiB of heap and 131,072 programs. `production` is the
+unchanged global profile of a page: 10 million units, 2 seconds, 16 MiB and 256
+programs. A request without the member runs under the production profile, which
+is what the native package sends. The choice belongs to the whole run; it never
+depends on a test, its path or an earlier outcome. Every result records
+`limitProfile`, and a conformance result records `withinProductionLimits`: whether
+its largest job, its peak heap and its program count stayed inside the production
+profile. The summary counts those passes as `passesWithinProductionLimits`, so one
+conformance run reports both numbers. A driver that does not echo the requested
+profile is a protocol error, not a result.
 
 `--paths-file FILE` selects exact sources from a UTF-8 JSON array such as
 `["test/built-ins/RegExp/prototype/source/name.js"]`. The regular, nonsymlink file
@@ -150,7 +186,7 @@ The UI retains compact source paths, verdicts and bounded reasons, with full
 evidence in the native report. Navigation cancels and backgrounding pauses the
 worker. Full native self-tests have a separate two-hour suite deadline; the
 six-second active-work per-case deadline and global VM profile remain unchanged.
-Async completion and module/host services remain further work.
+The remaining host service (GC) is further work.
 
 ### Harness capability admission
 
@@ -173,7 +209,11 @@ do not expand the core scope. Buffer/agent, collection, Symbol, Intl and Tempora
 helpers have explicit dependency checks where applicable. Helpers that merely
 compare promise records, consume a provided iterator, or construct proxy handler
 objects do not require Promise, iterator constructors or Proxy simply because of
-their filenames.
+their filenames. `temporalHelpers.js` requires `Temporal` only for a test that
+declares the `Temporal` feature (policy v2): the file also defines generic
+observers that three ES2025 `Iterator.from` tests include, and loading it reads
+no Temporal intrinsic. A test that declares the feature is still `unsupported`
+before any source runs.
 
 The audit reviewed all 42 executable files and the nonexecutable `features.yml`
 in the 43-file pinned harness tree. Other catch sites either rethrow, validate

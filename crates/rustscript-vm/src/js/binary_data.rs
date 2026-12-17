@@ -5,7 +5,7 @@ use super::*;
 mod binary_numeric;
 #[path = "binary_helpers.rs"]
 mod helpers;
-pub(super) use binary_numeric::ViewElement;
+pub(super) use binary_numeric::{ViewElement, round_to_half};
 
 #[derive(Clone, Debug)]
 pub(super) struct Buffer {
@@ -15,16 +15,22 @@ pub(super) struct Buffer {
     pub max: Option<u64>,
     // Private construction state; never returned until initialized.
     pub pending: Option<u64>,
+    // Shared backing of a SharedArrayBuffer. `data` is then None, and the
+    // buffer can never be detached. `max` is Some for a growable buffer.
+    pub shared: Option<std::sync::Arc<shared_cluster::SharedBuffer>>,
 }
 impl Buffer {
     pub fn length(&self) -> u64 {
         self.attached_length().unwrap_or(0)
     }
     pub(super) fn attached_length(&self) -> Option<u64> {
+        if let Some(shared) = &self.shared {
+            return Some(shared.byte_length());
+        }
         self.data.as_ref().map(|data| data.len() as u64)
     }
     pub(super) fn is_detached(&self) -> bool {
-        self.data.is_none()
+        self.shared.is_none() && self.data.is_none()
     }
     pub fn heap_bytes(&self) -> usize {
         std::mem::size_of::<Self>() + self.data.as_ref().map_or(0, Vec::capacity)
@@ -43,9 +49,14 @@ impl Buffer {
         if !matches!(width, 1 | 2 | 4 | 8) {
             return None;
         }
+        let mut bytes = [0; 8];
+        if let Some(shared) = &self.shared {
+            // An aligned element lies in one atomic cell and cannot tear.
+            shared.read_bytes(offset, &mut bytes[..width]).ok()?;
+            return Some(bytes);
+        }
         let range = Self::byte_range(offset, width)?;
         let source = self.data.as_ref()?.get(range)?;
-        let mut bytes = [0; 8];
         bytes[..width].copy_from_slice(source);
         Some(bytes)
     }
@@ -53,17 +64,28 @@ impl Buffer {
         if !matches!(bytes.len(), 1 | 2 | 4 | 8) {
             return None;
         }
+        if let Some(shared) = &self.shared {
+            return shared.write_bytes(offset, bytes).ok();
+        }
         let range = Self::byte_range(offset, bytes.len())?;
         self.data.as_mut()?.get_mut(range)?.copy_from_slice(bytes);
         Some(())
     }
     pub(super) fn read_byte(&self, offset: u64) -> Option<u8> {
+        if let Some(shared) = &self.shared {
+            let mut byte = [0];
+            shared.read_bytes(offset, &mut byte).ok()?;
+            return Some(byte[0]);
+        }
         self.data
             .as_ref()?
             .get(usize::try_from(offset).ok()?)
             .copied()
     }
     pub(super) fn write_byte(&mut self, offset: u64, byte: u8) -> Option<()> {
+        if let Some(shared) = &self.shared {
+            return shared.write_bytes(offset, &[byte]).ok();
+        }
         *self.data.as_mut()?.get_mut(usize::try_from(offset).ok()?)? = byte;
         Some(())
     }
@@ -73,6 +95,9 @@ impl Buffer {
         if output.len() > 4096 {
             return None;
         }
+        if let Some(shared) = &self.shared {
+            return shared.read_bytes(offset, output).ok();
+        }
         let range = Self::byte_range(offset, output.len())?;
         output.copy_from_slice(self.data.as_ref()?.get(range)?);
         Some(())
@@ -80,6 +105,9 @@ impl Buffer {
     pub(super) fn write_bytes(&mut self, offset: u64, input: &[u8]) -> Option<()> {
         if input.len() > 4096 {
             return None;
+        }
+        if let Some(shared) = &self.shared {
+            return shared.write_bytes(offset, input).ok();
         }
         let range = Self::byte_range(offset, input.len())?;
         self.data.as_mut()?.get_mut(range)?.copy_from_slice(input);
@@ -238,6 +266,14 @@ impl JsRuntime {
             _ => Err(JsException::type_error("receiver is not an ArrayBuffer").into()),
         }
     }
+    /// An ArrayBuffer, which a SharedArrayBuffer is not.
+    fn array_buffer(&self, id: u64) -> Result<&Buffer, Fault> {
+        let buffer = self.buffer(id)?;
+        if buffer.shared.is_some() {
+            return Err(JsException::type_error("receiver is a SharedArrayBuffer").into());
+        }
+        Ok(buffer)
+    }
     pub(super) fn buffer_mut(&mut self, id: u64) -> Result<&mut Buffer, JsError> {
         match &mut self.get_object_mut(id)?.kind {
             ObjectKind::ArrayBuffer(buffer) => Ok(buffer),
@@ -290,6 +326,7 @@ impl JsRuntime {
                 data: Some(Vec::new()),
                 max,
                 pending: Some(length),
+                shared: None,
             })),
             Some(proto),
         )?;
@@ -385,7 +422,14 @@ impl JsRuntime {
             });
         }
     }
-    pub(super) fn binary_prototype(&self, value: JsValue, fallback: u64) -> Result<u64, Fault> {
+    /// GetPrototypeFromConstructor's choice between the `prototype` value
+    /// read from `target` and the fallback intrinsic of `target`'s realm.
+    pub(super) fn binary_prototype(
+        &self,
+        value: JsValue,
+        target: &JsValue,
+        fallback: u64,
+    ) -> Result<u64, Fault> {
         match value {
             JsValue::Object(id) => {
                 self.get_object(id)?;
@@ -395,7 +439,7 @@ impl JsRuntime {
                 "native binary data prototypes are not implemented",
             )
             .into()),
-            _ => Ok(fallback),
+            _ => self.fallback_prototype(target, fallback),
         }
     }
     pub(super) fn copy_buffer_chunk(
@@ -459,7 +503,7 @@ impl JsRuntime {
         }
         if name == "test262.detachArrayBuffer" {
             let id = object_id(&arg(0))?;
-            self.buffer(id)?;
+            self.array_buffer(id)?;
             if !matches!(arg(1), JsValue::Undefined) {
                 return Err(
                     JsException::type_error("ArrayBuffer detach key does not match").into(),
@@ -469,7 +513,7 @@ impl JsRuntime {
             return Ok(InvocationResult::Value(JsValue::Undefined));
         }
         if let Some(property) = name.strip_prefix("ArrayBuffer.prototype.get ") {
-            let buffer = self.buffer(object_id(&this)?)?;
+            let buffer = self.array_buffer(object_id(&this)?)?;
             return Ok(InvocationResult::Value(match property {
                 "byteLength" => JsValue::Number(buffer.length() as f64),
                 "maxByteLength" => JsValue::Number(if buffer.is_detached() {
@@ -530,7 +574,7 @@ impl JsRuntime {
                 } else {
                     Some(index(arg(2))?)
                 };
-                let proto = self.binary_prototype(arg(3), self.buffer_prototype)?;
+                let proto = self.binary_prototype(arg(3), &arg(4), self.buffer_prototype)?;
                 let value = self.new_buffer(index(arg(1))?, max, proto)?;
                 self.claim_binary_scratch(value)?
             }
@@ -540,6 +584,10 @@ impl JsRuntime {
                 JsValue::Number(self.buffer(id)?.length() as f64)
             }
             "attached" => JsValue::Number(self.attached_length(object_id(&arg(1))?)? as f64),
+            "arrayBuffer" => {
+                self.array_buffer(object_id(&arg(1))?)?;
+                JsValue::Undefined
+            }
             "resizeBrand" => {
                 if self.buffer(object_id(&arg(1))?)?.max.is_none() {
                     return Err(JsException::type_error("ArrayBuffer is not resizable").into());
@@ -670,7 +718,7 @@ impl JsRuntime {
                 } else {
                     Some(index(arg(3))?)
                 };
-                let proto = self.binary_prototype(arg(4), self.view_prototype)?;
+                let proto = self.binary_prototype(arg(4), &arg(5), self.view_prototype)?;
                 let current = self.attached_length(id)?;
                 if offset > current || length.is_some_and(|n| n > current - offset) {
                     return Err(range("DataView bounds changed during construction"));
@@ -703,6 +751,7 @@ impl JsRuntime {
                 let dst = object_id(&arg(2))?;
                 let first = index(arg(3))?;
                 let count = index(arg(4))?;
+                self.array_buffer(dst)?;
                 let dest_len = self.attached_length(dst)?;
                 if src == dst {
                     return Err(

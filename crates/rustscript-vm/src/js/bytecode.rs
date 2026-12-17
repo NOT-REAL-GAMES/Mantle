@@ -7,6 +7,72 @@ pub struct JsProgram {
     pub source_url: String,
     pub functions: Vec<JsFunction>,
     pub entry: u32,
+    /// The text this program was compiled from, for Function.prototype.toString.
+    /// Programs assembled without source text leave it empty.
+    pub source: Option<JsProgramSource>,
+    /// Import and export tables when this program is a module body. The entry
+    /// function then runs in the environment created when the module links.
+    pub module: Option<JsModule>,
+}
+/// The static shape of a Source Text Module Record, ECMA-262 §16.2.1.7.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct JsModule {
+    /// Distinct module requests in first-occurrence order.
+    pub requests: Vec<JsModuleRequest>,
+    pub imports: Vec<JsModuleImport>,
+    pub exports: Vec<JsModuleExport>,
+    /// Top-level function declarations: binding name and function index. They
+    /// are instantiated when the module links, before any module evaluates.
+    pub functions: Vec<(String, u32)>,
+    /// The body awaits at its top level and runs as an async function.
+    pub top_level_await: bool,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct JsModuleRequest {
+    pub specifier: Vec<u16>,
+    /// Import attributes sorted by key.
+    pub attributes: Vec<(Vec<u16>, Vec<u16>)>,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub struct JsModuleImport {
+    pub request: u32,
+    /// The imported export name, or None for a namespace import.
+    pub name: Option<String>,
+    pub local: String,
+}
+#[derive(Clone, Debug, PartialEq)]
+pub enum JsModuleExport {
+    Local {
+        name: String,
+        local: String,
+    },
+    /// `export { import as name } from`; `import` is None for `export * as name`.
+    Indirect {
+        name: String,
+        request: u32,
+        import: Option<String>,
+    },
+    Star {
+        request: u32,
+    },
+}
+/// What a host supplies for one resolved module request.
+#[derive(Clone, Debug)]
+pub enum JsModuleSource {
+    /// A program compiled with the module goal.
+    Program(JsProgram),
+    /// The text of a JSON module (`with { type: "json" }`).
+    Json(Vec<u16>),
+}
+/// Retained source text and the part of it that defines each function.
+#[derive(Clone, Debug)]
+pub struct JsProgramSource {
+    pub text: Arc<str>,
+    /// UTF-8 byte range per function, indexed like `JsProgram::functions`.
+    pub spans: Vec<Option<(u32, u32)>>,
+    /// The text carries each unpaired surrogate of the original code units
+    /// as the private-use code point 0xF0000 plus that unit.
+    pub lone_surrogates: bool,
 }
 /// A separately admitted Function-constructor body. The wrapper entry is never
 /// executed: the VM creates this function directly in the realm's global scope.
@@ -172,6 +238,15 @@ pub enum JsInstruction {
         source: Vec<u16>,
         flags: Vec<u16>,
     },
+    /// Tagged-template site object. `site` is unique within its program, so
+    /// every evaluation of one site in a realm yields the same frozen array.
+    /// An invalid escape sequence has no cooked value.
+    TemplateObject {
+        dst: u16,
+        site: u32,
+        cooked: Vec<Option<Arc<[u16]>>>,
+        raw: Vec<Arc<[u16]>>,
+    },
     Move {
         dst: u16,
         src: u16,
@@ -190,6 +265,20 @@ pub enum JsInstruction {
         name: String,
     },
     SetName {
+        name: String,
+        src: u16,
+    },
+    /// True when the identifier is an unresolvable Reference now. Strict
+    /// assignment asks before its right operand runs, because PutValue
+    /// throws for such a Reference even when the operand created the binding.
+    ProbeUnresolvableName {
+        dst: u16,
+        name: String,
+    },
+    /// Initialize a body-level function declaration. In global code this is
+    /// CreateGlobalFunctionBinding, which redefines a configurable property;
+    /// elsewhere it assigns like `SetName`.
+    DeclareFunction {
         name: String,
         src: u16,
     },
@@ -375,6 +464,27 @@ pub enum JsInstruction {
         names: Vec<String>,
     },
     ExitScope,
+    /// Enter the object Environment Record of a `with` statement. The operand
+    /// is converted with ToObject; `ExitScope` leaves the environment.
+    EnterWith {
+        object: u16,
+    },
+    /// The binding object of the enclosing `with` environment selected by
+    /// `depth` (a count of nearer `with` environments already rejected), or
+    /// undefined once a declarative binding for `name` or the end of the
+    /// environment chain comes first. Performs no observable operation.
+    WithObject {
+        dst: u16,
+        depth: u16,
+        name: String,
+    },
+    /// Capture an identifier Reference whose base is the `with` binding object
+    /// in `base`, or an ordinary name Reference when `base` is undefined.
+    WithReference {
+        dst: u16,
+        base: u16,
+        name: String,
+    },
     Object {
         dst: u16,
     },
@@ -397,6 +507,12 @@ pub enum JsInstruction {
     MakeMethod {
         function: u16,
         home: u16,
+    },
+    /// An object literal's `__proto__: value` entry: an Object or null value
+    /// becomes the new object's prototype and any other value is ignored.
+    LiteralPrototype {
+        object: u16,
+        value: u16,
     },
     SetFunctionName {
         function: u16,
@@ -581,6 +697,23 @@ pub enum JsInstruction {
         dst: u16,
         object: u16,
     },
+    /// Whether a key collected by `ForInKeys` is still a property of the
+    /// object or its prototypes, so keys deleted mid-loop are skipped.
+    ForInPresent {
+        dst: u16,
+        object: u16,
+        key: u16,
+    },
+    /// `import(specifier, options)`: the promise of the module namespace.
+    ImportCall {
+        dst: u16,
+        specifier: u16,
+        options: u16,
+    },
+    /// `import.meta` of the module that owns the running function.
+    ImportMeta {
+        dst: u16,
+    },
 }
 
 /// Reject malformed control flow and register references before execution.
@@ -592,6 +725,55 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
         || program.entry as usize >= program.functions.len()
     {
         return Err(fail("invalid function table"));
+    }
+    if let Some(source) = &program.source {
+        let valid = |&(start, end): &(u32, u32)| {
+            start <= end
+                && source.text.is_char_boundary(start as usize)
+                && source.text.is_char_boundary(end as usize)
+        };
+        if source.spans.len() != program.functions.len()
+            || !source.spans.iter().flatten().all(valid)
+        {
+            return Err(fail("function source ranges do not match the program"));
+        }
+    }
+    if let Some(module) = &program.module {
+        let request = |index: u32| (index as usize) < module.requests.len();
+        let valid = module.requests.len() <= 4096
+            && module.imports.len() <= 65_536
+            && module.exports.len() <= 65_536
+            && module
+                .imports
+                .iter()
+                .all(|import| request(import.request) && !import.local.is_empty())
+            && module.exports.iter().all(|export| match export {
+                JsModuleExport::Local { local, .. } => !local.is_empty(),
+                JsModuleExport::Indirect { request: index, .. }
+                | JsModuleExport::Star { request: index } => request(*index),
+            })
+            && module.functions.iter().all(|(name, function)| {
+                !name.is_empty()
+                    && (*function as usize) < program.functions.len()
+                    && *function != program.entry
+            })
+            && module.requests.iter().all(|request| {
+                request
+                    .attributes
+                    .windows(2)
+                    .all(|pair| pair[0].0 < pair[1].0)
+            });
+        let entry = &program.functions[program.entry as usize];
+        if !valid
+            || !entry.strict
+            || entry.generator
+            || entry.arrow
+            || entry.parameter_plan.is_some()
+            || !entry.params.is_empty()
+            || entry.async_function != module.top_level_await
+        {
+            return Err(fail("invalid module record"));
+        }
     }
     let mut total = 0usize;
     for function in &program.functions {
@@ -661,6 +843,14 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     result,
                 } => registers.extend([*mode, *value, *result]),
                 JsInstruction::GeneratorReturn { value } => registers.push(*value),
+                JsInstruction::TemplateObject {
+                    dst, cooked, raw, ..
+                } => {
+                    registers.push(*dst);
+                    if raw.is_empty() || cooked.len() != raw.len() {
+                        return Err(fail("template site strings do not match"));
+                    }
+                }
                 JsInstruction::RegExp { dst, source, flags } => {
                     registers.push(*dst);
                     super::validate_regex_literal(source, flags).map_err(|error| {
@@ -684,6 +874,7 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 | JsInstruction::GetName { dst, .. }
                 | JsInstruction::ResolveNameReference { dst, .. }
                 | JsInstruction::TypeOfName { dst, .. }
+                | JsInstruction::ProbeUnresolvableName { dst, .. }
                 | JsInstruction::This { dst }
                 | JsInstruction::NewTarget { dst }
                 | JsInstruction::SuperConstructor { dst }
@@ -869,6 +1060,18 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     }
                     registers.push(*dst);
                 }
+                JsInstruction::EnterWith { object } => {
+                    if function.strict {
+                        return Err(fail("with statement in strict code"));
+                    }
+                    registers.push(*object);
+                }
+                JsInstruction::WithObject { dst, depth, .. } => {
+                    registers.extend([*dst, *depth]);
+                }
+                JsInstruction::WithReference { dst, base, .. } => {
+                    registers.extend([*dst, *base]);
+                }
                 JsInstruction::DeclareAnnexB { dst, .. } => {
                     if function.strict {
                         return Err(fail("Annex B instruction in strict code"));
@@ -882,6 +1085,7 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     registers.extend([*src, *enabled]);
                 }
                 JsInstruction::SetName { src, .. }
+                | JsInstruction::DeclareFunction { src, .. }
                 | JsInstruction::RequireObjectCoercible { value: src }
                 | JsInstruction::AsyncIteratorClose { iterator: src }
                 | JsInstruction::IteratorClose { iterator: src }
@@ -920,6 +1124,9 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                 }
                 JsInstruction::MakeMethod { function, home } => {
                     registers.extend([*function, *home])
+                }
+                JsInstruction::LiteralPrototype { object, value } => {
+                    registers.extend([*object, *value])
                 }
                 JsInstruction::SetFunctionName { function, key, .. } => {
                     registers.extend([*function, *key])
@@ -1007,6 +1214,15 @@ pub fn verify_js(program: &JsProgram) -> Result<(), JsError> {
                     }
                 }
                 JsInstruction::ForInKeys { dst, object } => registers.extend([*dst, *object]),
+                JsInstruction::ForInPresent { dst, object, key } => {
+                    registers.extend([*dst, *object, *key])
+                }
+                JsInstruction::ImportCall {
+                    dst,
+                    specifier,
+                    options,
+                } => registers.extend([*dst, *specifier, *options]),
+                JsInstruction::ImportMeta { dst } => registers.push(*dst),
             }
             if registers.iter().any(|r| *r >= function.register_count) {
                 return Err(fail("register out of range"));

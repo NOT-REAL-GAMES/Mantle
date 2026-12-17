@@ -421,7 +421,7 @@ fn infinite_argument_spread_fuel_heap_and_cancellation_bypass_guest_cleanup() {
 }
 
 #[test]
-fn async_generator_spread_requires_sync_iteration_and_optional_calls_remain_unsupported() {
+fn async_generator_spread_requires_sync_iteration_and_optional_call_spread_runs() {
     result(
         r#"var created=0,body=0,called=0,caught=false,result=false;
         async function* g(a=(created++,42)){body++;yield a;}
@@ -434,11 +434,8 @@ fn async_generator_spread_requires_sync_iteration_and_optional_calls_remain_unsu
           result=before && valid && body===1 && called===0;});"#,
         JsValue::Boolean(true),
     );
-    let error = compile(
-        "fixture:remaining-spread.js",
-        "function f(){}f?.(...[1]);",
-        SourceTrust::TrustedFixture,
-    )
-    .unwrap_err();
-    assert_eq!(error.kind, DiagnosticKind::Unsupported, "{error:?}");
+    result(
+        "var seen=0;function f(a,b){seen=a+b;}var none;none?.(...[9]);f?.(...[40,2]);var result=seen===42;",
+        JsValue::Boolean(true),
+    );
 }

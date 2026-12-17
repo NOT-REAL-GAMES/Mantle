@@ -77,6 +77,21 @@ impl JsRuntime {
             let JsValue::Number(operation) = arg(0) else {
                 return Err(invalid().into());
             };
+            if self.is_proxy(&arg(1)) {
+                let key = self.reflect_converted_key(arg(2))?;
+                let id = local_target(&arg(1))?;
+                return if operation == 0.0 {
+                    self.internal_delete(id, key, destination, host)
+                } else if operation == 1.0 {
+                    self.proxy_run("describe", vec![arg(1), key.to_value()], destination, host)
+                } else {
+                    self.internal_has(id, key, destination, host)
+                };
+            }
+            if operation == 2.0 && self.chain_has_proxy(&arg(1)) {
+                let key = self.reflect_converted_key(arg(2))?;
+                return self.internal_has(local_target(&arg(1))?, key, destination, host);
+            }
             let result = if operation == 1.0 {
                 let id = local_target(&arg(1))?;
                 // This builds fresh data descriptors and reads mapped Arguments
@@ -118,6 +133,26 @@ impl JsRuntime {
                 false,
                 host,
             );
+        }
+        if self.is_proxy(&target) {
+            let id = local_target(&target)?;
+            return match name {
+                "Reflect.getPrototypeOf" => self.internal_get_prototype_of(id, destination, host),
+                "Reflect.isExtensible" => self.internal_is_extensible(id, destination, host),
+                "Reflect.preventExtensions" => {
+                    self.internal_prevent_extensions(id, destination, host)
+                }
+                "Reflect.setPrototypeOf" => {
+                    let prototype = arg(1);
+                    if !matches!(prototype, JsValue::Null) && !is_object(&prototype) {
+                        return Err(
+                            JsException::type_error("prototype must be object or null").into()
+                        );
+                    }
+                    self.internal_set_prototype_of(id, prototype, destination, host)
+                }
+                _ => Err(invalid().into()),
+            };
         }
         let result = match name {
             "Reflect.getPrototypeOf" => {
