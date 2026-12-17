@@ -27,7 +27,7 @@ impl JsRuntime {
                     JsError::Internal("regexp compile inputs are not strings".into()).into(),
                 );
             };
-            if source.len() > 4096 {
+            if source.len() > crate::js::regexp::MAX_SOURCE_UNITS {
                 return Err(
                     JsError::Resource("regular expression source limit exceeded".into()).into(),
                 );
@@ -37,6 +37,7 @@ impl JsRuntime {
             // The old matcher remains conservatively charged until collection.
             self.charge_bytes(source.len() * 16 + 4096)?;
             let regex = Regex::new(source.to_vec(), &flags)?;
+            self.charge_bytes(regex.heap_bytes() - (source.len() * 16 + 4096))?;
             self.get_object_mut(id)?.kind = ObjectKind::RegExp(regex);
             // RegExpInitialize commits the new matcher BEFORE this strict Set.
             // A frozen/read-only lastIndex therefore throws after recompilation,

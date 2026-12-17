@@ -168,7 +168,7 @@ impl JsRuntime {
                 c.patch(no_options, c.here());
                 c.native(20, "checkMax", &[7, 8]);
                 c.get(9, 4, "prototype");
-                c.native(13, "newBuffer", &[7, 8, 9]);
+                c.native(13, "newBuffer", &[7, 8, 9, 4]);
                 c.fill(13);
                 c.native(13, "publish", &[13]);
                 c.ret(13);
@@ -186,10 +186,11 @@ impl JsRuntime {
                 c.patch(skip, c.here());
                 c.native(11, "viewLength", &[1, 10, 11, 12]);
                 c.get(9, 4, "prototype");
-                c.native(13, "newView", &[1, 10, 11, 9]);
+                c.native(13, "newView", &[1, 10, 11, 9, 4]);
                 c.ret(13);
             }
             "ArrayBuffer.prototype.resize" => {
+                c.native(20, "arrayBuffer", &[0]);
                 c.native(20, "resizeBrand", &[0]);
                 c.convert(7, 1, "index");
                 c.native(13, "resizeStart", &[0, 7]);
@@ -205,6 +206,7 @@ impl JsRuntime {
                 c.ret(25);
             }
             "ArrayBuffer.prototype.transfer" | "ArrayBuffer.prototype.transferToFixedLength" => {
+                c.native(7, "arrayBuffer", &[0]);
                 c.native(7, "brandBuffer", &[0]);
                 c.equals(19, 1, 29);
                 let convert = c.unless(19);
@@ -222,6 +224,7 @@ impl JsRuntime {
                 c.ret(25);
             }
             "ArrayBuffer.prototype.slice" => {
+                c.native(7, "arrayBuffer", &[0]);
                 c.native(7, "attached", &[0]);
                 c.convert(15, 1, "integer");
                 c.native(15, "clamp", &[7, 15]);

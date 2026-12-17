@@ -507,7 +507,10 @@ impl JsRuntime {
         host: &mut impl JsHost,
     ) -> Result<(), Fault> {
         let name = self.coerce_property_key(&name)?;
-        self.strict_receiver_set(base, receiver, name, value, host)
+        let frame = self.frames.last().expect("frame");
+        let strict =
+            self.programs[frame.program as usize].functions[frame.function as usize].strict;
+        self.receiver_set(base, receiver, name, value, strict, host)
     }
     pub(super) fn bind_super_this(
         &mut self,
@@ -572,6 +575,7 @@ impl JsRuntime {
                     ..
                 } => return Ok(()),
                 ObjectKind::Bound { target, .. } => candidate = target.clone(),
+                ObjectKind::Proxy(data) if data.constructor => return Ok(()),
                 // Intrinsic construction preserves newTarget through the same
                 // continuation used by Reflect.construct. Symbol and abstract
                 // TypedArray have [[Construct]] methods that always throw.

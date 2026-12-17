@@ -128,7 +128,7 @@ impl JsRuntime {
         )
     }
 
-    fn symbol_intrinsic_property(
+    pub(super) fn symbol_intrinsic_property(
         &mut self,
         object: u64,
         name: JsPropertyKey,

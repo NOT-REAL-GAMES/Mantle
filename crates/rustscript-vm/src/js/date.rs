@@ -6,8 +6,22 @@ mod accessors;
 #[path = "date_utc.rs"]
 mod utc_format;
 
+pub(super) use utc_format::LocalPart;
+
 pub(super) fn utc(value: f64) -> String {
     utc_format::format(value)
+}
+
+/// Local-time presentation used by toString, toDateString and toTimeString.
+pub(super) fn local(value: f64, part: LocalPart) -> Result<String, JsException> {
+    if !value.is_finite() {
+        return Ok("Invalid Date".into());
+    }
+    Ok(utc_format::local(
+        value,
+        accessors::local_wall(value)?,
+        part,
+    ))
 }
 
 pub(super) fn get(value: f64, field: &str) -> Result<f64, JsException> {
@@ -65,7 +79,7 @@ pub(super) fn construct(parts: &[f64], local: bool) -> Result<f64, JsException> 
     }
 }
 pub(super) fn parse(text: &str) -> Result<f64, JsException> {
-    if let Some(value) = utc_format::parse(text) {
+    if let Some(value) = utc_format::parse(text).or_else(|| utc_format::parse_local(text)) {
         return Ok(value);
     }
     let bytes = text.as_bytes();

@@ -16,6 +16,9 @@ impl JsRuntime {
         {
             return self.typed_descriptor(view, name, index);
         }
+        if matches!(object.kind, ObjectKind::Proxy(_)) {
+            return Err(proxy::native_path());
+        }
         Ok(Self::object_own_descriptor(object, name))
     }
 
@@ -26,16 +29,24 @@ impl JsRuntime {
     /// additional object storage is needed. The checked addition also handles
     /// the highest Array index on wasm32 without narrowing or wrapping.
     pub(super) fn object_property_slot(object: &Object, name: &Key) -> Option<usize> {
-        if matches!(object.kind, ObjectKind::Array(_))
-            && let Some(slot) = property_index(name)
-                .and_then(|index| usize::try_from(index).ok())
-                .and_then(|index| index.checked_add(1))
-            && object
-                .properties
-                .get(slot)
-                .is_some_and(|property| property.key == name)
+        if let ObjectKind::Array(length) = object.kind
+            && let Some(index) = property_index(name)
         {
-            return Some(slot);
+            // An Array's length exceeds every index it owns, so an index at
+            // or past it is absent. Appending must not scan the elements.
+            if index >= length {
+                return None;
+            }
+            if let Some(slot) = usize::try_from(index)
+                .ok()
+                .and_then(|index| index.checked_add(1))
+                && object
+                    .properties
+                    .get(slot)
+                    .is_some_and(|property| property.key == name)
+            {
+                return Some(slot);
+            }
         }
         object
             .properties
@@ -71,6 +82,9 @@ impl JsRuntime {
     /// scratch storage before constructing the potentially large index list.
     pub(super) fn own_keys(&mut self, id: u64) -> Result<Vec<(Key, bool)>, JsError> {
         let object = self.get_object(id)?;
+        if matches!(object.kind, ObjectKind::Proxy(_)) {
+            return Err(proxy::native_path());
+        }
         let length = match &object.kind {
             ObjectKind::Boxed(JsValue::String(text)) => text.len(),
             ObjectKind::TypedArray(view) => self.typed_length(*view)?.unwrap_or(0) as usize,

@@ -100,7 +100,7 @@ impl Code {
     }
     fn prototype(&mut self, dst: u16, target: u16, fallback: u16) {
         self.get(dst, target, "prototype");
-        self.native(dst, "prototype", &[dst, fallback]);
+        self.native(dst, "prototype", &[dst, fallback, target]);
     }
 }
 
