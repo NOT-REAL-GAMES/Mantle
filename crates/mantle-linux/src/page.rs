@@ -5,7 +5,7 @@
 //! inline (headless) or on a worker thread (window shell).
 use crate::net::{FetchJob, Fetched};
 use crate::policy::{self, Allow, History};
-use crate::scene::{DecodedHtml, FrameResult, OpenResult, PaintItem, Resource, Scene};
+use crate::scene::{DecodedHtml, FrameResult, OpenResult, PaintItem, Rect, Resource, Scene};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::path::{Path, PathBuf};
@@ -697,6 +697,69 @@ impl Page {
             self.scene_serial += 1;
         }
         Some(frame)
+    }
+
+    /// Begin one spatial paint batch: hands the page viewport (document
+    /// coordinates, including the scroll origin) and the quantised effect
+    /// clock to the core. Ok(false) means a layout is pending for this
+    /// viewport; keep the last image and pump the page first. No page VM or
+    /// layout work runs here.
+    pub fn spatial_begin(&self, viewport: Rect, seconds: f64) -> Result<bool, String> {
+        let rect = mantle_native::MantleGpuRect {
+            x: viewport.x,
+            y: viewport.y,
+            width: viewport.width,
+            height: viewport.height,
+        };
+        // SAFETY: live handle on its owner thread; plain values.
+        let pointer = unsafe { mantle_native::mantle_spatial_begin(self.engine.0, rect, seconds) };
+        let (value, _): (serde_json::Value, _) = take_json(pointer);
+        if value["pending_layout"] == true {
+            return Ok(false);
+        }
+        if value["ok"] == true {
+            return Ok(true);
+        }
+        Err(value["error"]
+            .as_str()
+            .unwrap_or("Relative geometry could not begin a paint frame")
+            .to_string())
+    }
+
+    /// Evaluate a node's spatial font-weight effect at document-space
+    /// reference cluster positions (at most 4096 per call).
+    pub fn spatial_weights(&self, node: u64, points: &[[f32; 2]]) -> Result<Vec<f32>, String> {
+        let samples: Vec<mantle_native::MantlePoint> = points
+            .iter()
+            .map(|p| mantle_native::MantlePoint { x: p[0], y: p[1] })
+            .collect();
+        // SAFETY: live handle; samples outlive the call.
+        let pointer = unsafe {
+            mantle_native::mantle_spatial_weights(
+                self.engine.0,
+                node,
+                samples.as_ptr(),
+                samples.len(),
+            )
+        };
+        let (value, _): (serde_json::Value, _) = take_json(pointer);
+        match value["weights"].as_array() {
+            Some(weights) if weights.len() == points.len() => Ok(weights
+                .iter()
+                .map(|w| w.as_f64().unwrap_or(f64::NAN) as f32)
+                .collect()),
+            _ => Err(value["error"]
+                .as_str()
+                .unwrap_or("Spatial font-weight evaluation failed")
+                .to_string()),
+        }
+    }
+
+    /// Effect sampling statistics for the current document.
+    pub fn spatial_statistics(&self) -> serde_json::Value {
+        // SAFETY: live handle.
+        let pointer = unsafe { mantle_native::mantle_spatial_statistics(self.engine.0) };
+        take_json::<serde_json::Value>(pointer).0
     }
 
     /// Dispatch a trusted user event to a node (click, input, change, keydown).

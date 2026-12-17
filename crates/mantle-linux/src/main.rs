@@ -33,6 +33,8 @@ Headless mode:
 Common:
   --width N --height N    Viewport size in CSS pixels (default 1024x768)
   --scale N               Device scale for screenshots (default 1)
+  --time SECONDS          Effect clock for spatial/animated font weights in
+                          screenshots (default 0; quantised to 240 Hz)
   --fixtures DIR          Fixture root (default: fixtures/browser)
   --fallback-fonts        Use deterministic metrics instead of system fonts
   -h, --help              Show this help
@@ -52,6 +54,7 @@ struct Options {
     width: f32,
     height: f32,
     scale: f32,
+    time: f64,
     fixtures: PathBuf,
 }
 
@@ -76,6 +79,7 @@ fn parse(args: Vec<String>) -> Result<Option<Options>, String> {
         width: 1024.0,
         height: 768.0,
         scale: 1.0,
+        time: 0.0,
         fixtures: mantle_linux::default_fixtures(),
     };
     let mut iter = args.into_iter();
@@ -136,6 +140,14 @@ fn parse(args: Vec<String>) -> Result<Option<Options>, String> {
             }
             "--height" => {
                 options.height = number(value(&mut iter, "--height")?, "--height")?.min(8192.0)
+            }
+            "--time" => {
+                let text = value(&mut iter, "--time")?;
+                options.time = text
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|n| n.is_finite() && (0.0..=1.0e7).contains(n))
+                    .ok_or("--time expects seconds from 0")?;
             }
             "--scale" => {
                 options.scale = number(value(&mut iter, "--scale")?, "--scale")?.clamp(0.5, 4.0)
@@ -241,7 +253,7 @@ fn run_headless(options: Options) -> ExitCode {
         }
     }
     if let Some(path) = &options.screenshot {
-        match headless::render_rgba(&page, options.scale)
+        match headless::render_rgba(&page, options.scale, options.time)
             .and_then(|(w, h, rgba)| headless::write_png(path, w, h, &rgba).map(|_| (w, h)))
         {
             Ok((w, h)) => eprintln!("mantle: wrote {} ({w}x{h})", path.display()),
