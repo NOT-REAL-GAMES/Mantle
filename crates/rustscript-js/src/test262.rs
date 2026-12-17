@@ -272,14 +272,15 @@ impl Host {
                 DiagnosticKind::Resource,
                 "dynamic source byte limit exceeded",
             ))
-        } else if let Ok(source) = String::from_utf16(source) {
-            let (result, active) = compile_context(url, &source, eval_context);
+        } else if let Some((result, active)) =
+            crate::with_dynamic_source(source, |source| compile_context(url, source, eval_context))
+        {
             self.compiler_time += active;
             result
         } else {
             Err(failure(
                 DiagnosticKind::Unsupported,
-                "dynamic source containing lone UTF-16 surrogates is unsupported",
+                "dynamic source mixing unpaired surrogates with their private-use stand-ins is unsupported",
             ))
         };
         self.dynamic_result(result)

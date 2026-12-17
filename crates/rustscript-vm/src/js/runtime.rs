@@ -5855,17 +5855,30 @@ impl JsRuntime {
                             .as_ref()
                             .and_then(|source| {
                                 let (start, end) = (*source.spans.get(*function as usize)?)?;
-                                source.text.get(start as usize..end as usize)
-                            })
-                            .map(str::to_owned),
+                                let text = source.text.get(start as usize..end as usize)?;
+                                Some((text.to_owned(), source.lone_surrogates))
+                            }),
                         _ => None,
                     },
                     _ => None,
                 };
-                if let Some(text) = retained {
+                if let Some((text, lone_surrogates)) = retained {
                     self.charge(1 + text.len() as u64 / 64)?;
                     self.charge_bytes(text.len() * 2)?;
-                    JsValue::string(&text)
+                    if lone_surrogates {
+                        // Each placeholder code point is one unpaired
+                        // surrogate of the code units that were compiled.
+                        let mut units = Vec::with_capacity(text.len());
+                        for ch in text.chars() {
+                            match (ch as u32).checked_sub(0xf_0000) {
+                                Some(unit @ 0xd800..=0xdfff) => units.push(unit as u16),
+                                _ => units.extend_from_slice(ch.encode_utf16(&mut [0; 2])),
+                            }
+                        }
+                        JsValue::utf16(units)
+                    } else {
+                        JsValue::string(&text)
+                    }
                 } else {
                     JsValue::string("function () { [native code] }")
                 }
