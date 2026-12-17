@@ -4,6 +4,8 @@ fn frame() -> JsRuntime {
     let mut vm = JsRuntime::new(JsLimits::default());
     let program = vm
         .add_program(JsProgram {
+            module: None,
+            source: None,
             source_url: "fixture:private-name-table.js".into(),
             entry: 0,
             functions: vec![JsFunction {

@@ -33,9 +33,12 @@ arguments or an empty first string return null; other calls return undefined
 without coercing the argument. This Test262 host contract does not implement
 DOM `document.all` or HTMLAllCollection. Remaining `$262` operations terminate
 explicitly as unsupported even when caught. Modern async tests use the original
-completion-print protocol and drain the VM microtask checkpoint. Module
-linking/evaluation in the test harness, foreign realms, agents and GC host
-capabilities remain blockers.
+completion-print protocol and drain the VM microtask checkpoint. Module tests
+load, link and evaluate real module graphs from the files the runner delivers
+with the case. `$262.agent` starts real agents on their own threads, described
+in SHARED_MEMORY.md. `$262.createRealm` and `$262.evalScript` use real realms of
+the test agent, described under Realms below. The GC host capability remains a
+blocker.
 Unsupported translation/resource failures cannot satisfy negative expectations.
 The native live fixture uses the same modern runner and all 80,410 primary
 variants from the pinned compressed package. Archived ES5 results remain
@@ -85,7 +88,8 @@ as the receiver of an ordinary set. A realm that never creates a Proxy only pays
 one counter comparison at these points. Remaining synchronous native builtins
 that would need a trap report an explicit unsupported operation rather than
 treating the Proxy as an empty object. Native host objects cannot be a target or
-handler, and cross-realm cases depend on the missing `$262.createRealm`.
+handler. A Proxy's internal methods run in the caller's realm, so their
+TypeErrors are the caller's.
 
 The collector treats a WeakMap value as reachable only if both the map and key
 are reachable. Its incidence index handles chains across maps without repeated
@@ -178,15 +182,42 @@ simple case folding under `u` and `v` and one-unit uppercase mapping otherwise;
 character sets are closed over case orbits when the pattern is compiled. `exec`
 results always carry `groups`, and under `d` an `indices` array with its own
 `groups`. Replacement templates and callbacks receive named groups (`$<name>`
-and a trailing groups object). Symbol matching protocols, species construction,
-full constructor IsRegExp/newTarget behavior and the remaining observable
-`exec`/`test` `lastIndex` Get and Set steps are still parity gaps.
+and a trailing groups object).
 
-A pattern compiles once into a backtracking program. Parsing keeps the earlier
-admission bounds (4,096 source units, 32 capture groups, 128 terms, nesting depth
-32) and adds a bound of 65,536 program instructions. Matching uses an explicit
-choice stack limited to 4,096 live states and an undo trail limited to 65,536
-entries; a quantified single-character atom occupies one state however many
+`RegExp.prototype` carries the `Symbol.match`, `Symbol.matchAll`,
+`Symbol.replace`, `Symbol.search` and `Symbol.split` methods, `RegExp` has the
+`Symbol.species` getter, and `String.prototype.match`, `matchAll`, `search`,
+`replace`, `replaceAll` and `split` look the hook up on an object argument and
+call it. The methods are generic: they read `flags`, `exec`, `lastIndex`,
+`constructor` and the match result's `index`, `length`, captures and `groups`
+as ordinary properties, call a guest `exec` through RegExpExec, build the
+`split` and `matchAll` matcher through SpeciesConstructor, and write
+`lastIndex` with a strict Set, so a read-only `lastIndex` throws a TypeError.
+`matchAll` returns a RegExp String Iterator. `startsWith`, `endsWith` and
+`includes` classify their argument with IsRegExp. All of these steps run in
+resumable VM frames. A RegExp with no own properties besides a numeric,
+writable `lastIndex`, matched while `RegExp.prototype` and `RegExp[Symbol.species]`
+still hold their original methods, takes the native matcher path directly,
+because no guest code could observe the difference.
+
+A pattern compiles once into a backtracking program. Parsing admits 256 capture
+groups, 256 terms and groups or class sets nested 256 deep, with a source
+bound of 16,384 code units, raised from 4,096 for generated Unicode identifier
+patterns, and a bound of 65,536 program instructions. The earlier admission
+bounds were 32 capture groups, 128 terms and nesting depth 32; six variants of
+the pinned Test262 corpus need 200 groups, 205 terms and 200 nested groups, so
+the bounds rose for every page as well as for tests. Parsing and compiling
+recurse once per level of nesting. A pattern nested no deeper than 32 is built
+on the stack of the thread that runs the script, as before; a deeper one is
+built on a thread with an 8 MiB stack of its own, because 255 nested groups
+measured 247 KiB of stack in a release build and 1.7 MiB in a debug build
+against 47 and 375 KiB at 31, and a page's script may run on a thread with 1 MiB.
+Where no thread can be started, nesting past 32 is refused as it was.
+Lookarounds one inside another stay bounded at 32: the matcher runs each
+lookaround body as a nested call on the script's own stack. Matching uses an
+explicit choice stack limited to 8,192 live states, raised from 4,096 for the
+`RGI_Emoji` property of strings (7,878 states on its longest sequences), and an
+undo trail limited to 65,536 entries; a quantified single-character atom occupies one state however many
 times it repeats. Every instruction and consumed character charges matcher fuel,
 capped at ten million units per execution, and exceeding any bound is a resource
 failure rather than a wrong answer. Invalid regular expression literals are
@@ -208,6 +239,76 @@ Node 24.19.0 agrees with 16 of the 20 fixed assertions but reads `sticky` before
 `unicodeSets` getter, so local side-effect checks cover this distinction. A
 separate limitation guard retains the intrinsic-subclass declaration's current
 runtime TypeError; passing that guard is not a conformance pass.
+
+Modules follow ES2025 section 16.2. The compiler records each module's
+requests (specifier plus import attributes, in source order), import entries
+and local, indirect and star export entries, and reports duplicate exports,
+unresolvable local exports and the other module early errors as syntax errors.
+A host supplies two hooks: `resolve_module` maps a specifier and its referrer
+to a URL, and `load_module` returns the compiled module or the text of a JSON
+module for that URL. `JsRuntime::prepare_module` loads the whole graph in
+request order and links it without running guest code; missing and ambiguous
+names are SyntaxErrors there. `evaluate_module` then queues evaluation. Import
+bindings are live aliases of the exporting module's binding, read through the
+same temporal dead zone, and assigning to one throws a TypeError. Function
+declarations are instantiated at link time, so cycles can call them before
+their module body runs. A module namespace is an exotic object: sorted string
+keys, `Symbol.toStringTag`, non-extensible, null prototype, writable but
+unassignable data properties, and a ReferenceError for a binding still in its
+dead zone. It is built on the Proxy machinery with internal traps, so every
+generic operation observes it through the ordinary internal methods.
+
+Evaluation implements InnerModuleEvaluation, cycle roots, the
+`[[AsyncEvaluationOrder]]` bookkeeping, AsyncModuleExecutionFulfilled and
+Rejected, and GatherAvailableAncestors as bytecode helpers over native record
+operations, so top-level await suspends only the awaiting module and its
+dependents, siblings run in the specified order, and an evaluation error is
+cached and rethrown to every later importer. Dynamic `import()` converts its
+specifier and options inside the promise, validates `with` attributes, and
+settles through the same load, link and evaluate path; its referrer is the
+module or script that is running, which for code compiled from a string is the
+nearest enclosing script or module rather than the lexical one. JSON modules
+(`with { type: "json" }`) parse once and expose a single `default` export.
+An import attribute key other than `type` is a SyntaxError when the graph
+loads. Phase imports (`import defer`, `import source`) are not supported.
+Namespace keys that are array indices keep ordinary property order.
+
+Shared memory follows ES2025 sections 25.2 and 25.4. `Atomics` is a global of
+every realm and also works on nonshared integer typed arrays.
+`SharedArrayBuffer` exists only in a realm the embedding joined to an agent
+cluster with `JsRuntime::enable_shared_memory`; page realms are not joined.
+Fixed and growable shared buffers back every typed array and `DataView`
+operation. `Atomics.wait`, `notify` and `waitAsync` work across agents on real
+threads, and a waiting agent stays cancellable. Storage, accounting, waiting
+and the Test262 agents are described in [SHARED_MEMORY.md](SHARED_MEMORY.md).
+Browser Workers are not implemented.
+
+Realms. One runtime is one agent and can hold several realms (ES2025 section
+9.3). A runtime starts with one. An embedding may hand guest code the
+capability to make more with `JsRuntime::create_realm_creator`; the callable it
+returns creates a realm and returns that realm's script evaluator, which
+`JsRuntime::create_script_evaluator` also gives for the running realm. Neither
+is installed as a global, pages get no such capability, and `ShadowRealm` does
+not exist. Each realm has its own global object and intrinsics. The heap, the
+job queues, the Symbol registry, shared memory and every limit belong to the
+agent, so objects cross realms by identity and no realm has an allowance of
+its own. A realm's intrinsics take about half a mebibyte of the heap allowance
+and are roots for as long as the runtime lives; one agent holds at most 16
+realms.
+
+A function, builtin or bound function runs in the realm that created it:
+sloppy `this` becomes that realm's global, the objects it creates have that
+realm's prototypes, and the errors it throws are that realm's. Only the
+running realm's intrinsics are live in the runtime; the others are parked and
+exchanged when a call, a return, a resumed generator or a job crosses a realm
+boundary, so a single-realm runtime pays one comparison per call and per
+instruction. The fallback prototype of a constructor comes from the realm of
+`new.target`, found through bound functions and proxies. `new` checks
+constructability in the caller's realm, a derived constructor's result is
+checked after its realm is left, and another realm's `eval` is an indirect
+eval in that realm. The embedding always sees the first realm between runs.
+The module map belongs to the agent, not to each realm, so importing modules
+from a realm other than the first is not a supported arrangement.
 
 ## Reproduce
 
@@ -351,8 +452,22 @@ function prototypes. It converts parameter arguments before the body and compile
 in the global environment. Ordinary Function and GeneratorFunction share the
 bounded worker and three grammar-admission passes: parameters, body, then their
 combined expression. Each selects its own body grammar; the wrapper is never
-executed. Raw unpaired UTF-16 dynamic source remains explicitly unsupported,
-while source escape sequences that produce lone surrogates are supported.
+executed. Raw unpaired UTF-16 Function-constructor source remains explicitly
+unsupported, while source escape sequences that produce lone surrogates are
+supported.
+
+`eval` source may contain raw unpaired surrogates. The parser takes UTF-8, so
+`with_dynamic_source` carries each one through the frontend as one private-use
+code point (U+FD800 to U+FDFFF) and every place where source characters become
+a value turns it back into its code unit: string and template literals, cooked
+and raw, property keys, regular-expression patterns and the text
+`Function.prototype.toString` returns. Anywhere else the stand-in is no
+identifier character, white space or punctuator, so the source is a SyntaxError
+as the surrogate itself would be, including in a RegExp group name. The encoding
+is used only when it is reversible: source that also contains one of those
+code points, or an escape sequence that could spell one, is reported as
+unsupported. A diagnostic column after a stand-in on the same line counts it as
+two code units.
 
 Array patterns consume iterators lazily. Elisions omit the value read, rest
 exhausts the iterator, and ordinary early or abrupt completion closes it according
@@ -372,7 +487,8 @@ Symbols have opaque identities and optional UTF-16 descriptions. The foundation
 includes `Symbol`, `Symbol.for`/`keyFor`, wrappers, the description getter and
 branded conversion methods, plus all thirteen well-known ES2025 Symbols. Registry
 storage is bounded and retained for its agent lifetime; fresh runtimes start
-separate agents. Related realms and their host services remain separate work.
+separate agents. The realms of one agent share its well-known Symbols and its
+registry.
 String and Symbol property keys remain distinct through descriptors, accessors,
 array/string exotic rules, class/super access and native DOM expandos. Own-key
 order is integer indices, other strings, then Symbols. `Reflect.ownKeys` and
@@ -397,9 +513,21 @@ exponent yields NaN.
 `Number.prototype.toFixed`, `toExponential` and `toPrecision` round the exact
 decimal expansion of the binary64 value, so only an exactly representable tie
 rounds up. Non-decimal `toString` accepts every finite value: the integer part
-is exact and the fraction has the fewest digits that identify the value. Their
-digit-count argument still uses synchronous conversion, so an object argument
-with a user-defined conversion is reported as unsupported.
+is exact and the fraction has the fewest digits that identify the value. The
+receiver is checked first; a digit-count or radix argument with a user-defined
+conversion is then converted in a VM frame.
+
+Builtins whose leading arguments are converted with ToNumber before anything
+else happens (the global `isNaN` and `isFinite`, `Date.UTC`,
+`String.fromCharCode`, `String.fromCodePoint` and the four Number methods
+above) convert them in specification order in a VM frame when an argument is an
+object, so a guest `Symbol.toPrimitive`, `valueOf` or `toString` runs, also when
+it is reached through an element of a nested array. The builtin then runs on the
+resulting numbers. `String.fromCodePoint` rejects an invalid code point before
+it converts the next argument. Assigning an object to an Array's `length`
+converts it through the same resumable Set path as other receivers.
+`Object.getOwnPropertyNames` of a String primitive reports the keys of its
+wrapper, so the list ends with `length`.
 
 Number statics include the immutable `EPSILON`, `MAX_SAFE_INTEGER` and
 `MIN_SAFE_INTEGER` constants, and noncoercing `isFinite`, `isNaN`, `isInteger` and
@@ -475,8 +603,8 @@ Generic String receiver, index/range, search-string and concatenation paths use
 yielding conversion, including large BigInts. URI functions and Date.parse
 normalize their input through the same ToString instruction. RegExp.exec checks
 its matcher brand before input conversion; RegExp.test converts its input before
-reading and invoking a live `exec` override. These conversion continuations do
-not implement the remaining Symbol matching protocols or expand the matcher.
+reading and invoking a live `exec` override. Object operands of `replace`,
+`replaceAll` and `split` convert in specification order in VM frames.
 
 The pinned Oxc parser's BigInt normalization is pre-admitted before separator
 removal or nondecimal-to-decimal conversion. The versioned guard charges
@@ -531,14 +659,64 @@ ECMA-262 non-Intl algorithms: Array elements receive no locales/options argument
 and separators are commas. This does not establish ECMA-402 localization or Date
 locale formatting. Array.prototype[Symbol.unscopables] has the standard null
 prototype and sixteen data flags; the reserved name `with` is excluded.
-This does not complete all Array conformance: `Array.fromAsync`, cross-realm
-behavior and `with` name resolution remain unsupported.
+This does not complete all Array conformance: `Array.fromAsync` remains
+unsupported. ArraySpeciesCreate does not consult another realm's `%Array%` for
+its species and creates the running realm's default Array instead.
+
+The `with` statement is implemented for non-strict code. `with (value) body`
+converts the value with ToObject and enters an object Environment Record for the
+body. The VM stores the binding object in an ordinary environment under a name
+no identifier can spell, so declarative lookups pass through it unchanged. An
+identifier that is lexically inside a `with` statement, including one in a
+nested function or in direct eval code, is lowered to explicit instructions:
+each enclosing binding object, nearest first, is asked HasProperty and then
+consulted for `Symbol.unscopables`, and the reference is resolved before the
+right operand of an assignment or a `var` initializer runs. Reads then perform
+HasProperty and Get, writes perform HasProperty and Set, calls pass the binding
+object as the receiver, and `delete` removes the property. Because these are
+ordinary instructions, Proxy traps and accessors on the binding object run and
+yield as they do for a written property access. Code outside a `with` statement
+is lowered exactly as before and pays nothing. A host whose compiler does not
+accept the lexical eval context reports direct eval inside `with` as unsupported
+instead of resolving names without the binding object. A sloppy assignment whose
+right operand calls `eval` also captures its identifier Reference first, so a
+variable the eval declares cannot redirect the store. A strict assignment to an
+identifier that is unresolvable when the assignment begins throws a
+ReferenceError even when its right operand creates the global property: the
+function's own declarations and operands that run no code are known to be safe,
+and every other strict identifier assignment asks once before its right operand
+runs. The Annex B `for (var name = initializer in object)` form evaluates the
+initializer before the object expression in sloppy code.
+
+`Function.prototype.toString` returns the exact source text of a guest function.
+A compiled program retains its source text together with one byte range per
+function, and the text counts toward the program's accounted heap bytes. A
+function or arrow reports its own text, a method or accessor reports its whole
+definition without a leading `static`, a class constructor reports the class,
+and a function made by a Function constructor reports the synthesized
+`function anonymous(a,b\n) {\nbody\n}` text. Built-in functions, bound functions
+and programs assembled without source text report `function () { [native code] }`.
+
+Global declarations follow GlobalDeclarationInstantiation and
+EvalDeclarationInstantiation: every function declared by a script or a sloppy
+eval at global scope is admitted before any binding is created (a
+non-configurable property must be writable, enumerable data), a rejected
+declaration is a TypeError and leaves no earlier declaration behind, and an
+admitted function redefines a configurable property as writable and enumerable
+data. A new var name on a non-extensible global object is a TypeError. Eval
+declarations may reuse the name of a simple catch parameter. `for-in` does not
+visit a key that was deleted after the keys were collected, and sloppy `super`
+property assignment ignores a rejected assignment where strict code throws.
 Large ordinary-array setup and typed-array construction can still exhaust the
 unchanged active-time budget; no bulk-operation speed guarantee is established.
 
 Actual Array own-property lookup first probes a checked dense-slot hint and
 requires exact current key equality; a miss performs the complete prior search.
-It does not infer absence or bypass descriptors, and adds no per-object cache.
+The one inferred absence is an index at or past the Array's current length:
+every own index is below the length, so such an index is absent without a
+search, and an append costs the same whatever the Array's size. A `length`
+assignment that does not shrink the Array inspects no element and is charged one
+unit. The lookup bypasses no descriptor and adds no per-object cache.
 `fill` keeps captured length and ordered argument coercions. A private native
 operation writes at most 1,024 indices only after proving current Array length,
 writable own data and, for holes, extensibility plus safe closest prototype
@@ -582,8 +760,8 @@ validation. ArrayBuffer, DataView, typed arrays, Object, primitive wrappers,
 Date, RegExp and native Error constructors also preserve `newTarget`, including
 default derived constructors. Symbol, BigInt and abstract TypedArray can be
 superclasses, but their own construction throws as specified. Native-function
-superclasses, custom superclass prototype accessors and cross-realm object transfer
-remain explicit limitations. Ordinary guest functions have readonly,
+superclasses and custom superclass prototype accessors remain explicit
+limitations. Ordinary guest functions have readonly,
 configurable name/length properties and writable, nonconfigurable prototypes.
 
 `Function.prototype.bind` captures the target's internal prototype before any
@@ -603,8 +781,8 @@ Existing call and `newTarget` forwarding remain shared with the argument-list
 implementation. Opaque `HostFunction` values lack the required own-descriptor and
 prototype contract: binding them now reports explicit unsupported evidence before
 native invocation, replacing the earlier metadata-free admission. Heap-backed VM
-intrinsics remain bindable. Cross-realm transfer and inherited restricted
-Function `caller`/`arguments` accessors remain separate missing capabilities.
+intrinsics remain bindable. Inherited restricted Function `caller`/`arguments`
+accessors remain a separate missing capability.
 
 Short global identifier lookups convert names into fixed stack storage instead
 of repeatedly allocating property keys. Each read still checks the current own
@@ -622,13 +800,12 @@ data property takes a direct prototype-chain walk, and every other target runs
 its hook, bound-target unwrapping and `prototype` getter through resumable VM
 frames. The Annex B `__defineGetter__`, `__defineSetter__`, `__lookupGetter__`
 and `__lookupSetter__` methods convert their key in VM frames and then use the
-ordinary property definition and prototype-chain lookup. Custom regex
-match/matchAll/search/replace/split protocols, including their species
-behavior, remain deferred. ArrayBuffer slicing and
+ordinary property definition and prototype-chain lookup. The regex
+match/matchAll/search/replace/split protocols and their species behavior are
+described with the RegExp engine above. ArrayBuffer slicing and
 typed-array map/filter/slice/subarray implement their own species construction.
-Consulted custom hooks in the guarded builtin paths produce sticky unsupported
-evidence instead of silently using an ordinary fallback. Some older synchronous
-builtins likewise explicitly reject guest coercion hooks they cannot yet suspend
+Some older synchronous
+builtins explicitly reject guest coercion hooks they cannot yet suspend
 for. Custom regex execution in `replaceAll` and native-object prototype mutation
 remain outside this subset. Exposing a well-known Symbol does not implement its
 consuming protocol.
@@ -726,6 +903,12 @@ canonical Array values function even after guest replacement or deletion.
 Strict Arguments objects have a nonenumerable, nonconfigurable `callee` accessor
 whose getter and setter share the realm's `%ThrowTypeError%`. Enumeration skips
 it; ordinary reads and writes still throw.
+A call creates its Arguments object only when the function's source text holds
+the word `arguments`, the word `eval` or a `\u` escape, in the function itself
+or in anything nested in it. No other code can reach the object, so leaving it
+out is not observable. The test is textual: a string or a comment that holds one
+of the words keeps the object. A builtin helper that the VM assembles gets one
+only when its instructions name `arguments`.
 Private records and suspended state are traced and charged.
 
 Strong `Map` and `Set` collections share an indexed arena with two AVL indexes:
@@ -797,6 +980,24 @@ acquisition or stepping fails, and later arguments are skipped. Invocation uses
 the captured function without consulting mutable `call`, `apply`, `Array` or
 `push` helpers.
 
+Strict code has proper tail calls. The VM recognises one at run time: a call
+instruction whose result the next instruction returns, in a strict function that
+is no generator and not async, when no catch and no pending finally is open in its
+frame. A finally that is already running does not count, because the return
+overrides the completion it holds. The running frame is then finished before the
+callee starts, so the callee returns to that frame's caller and recursion through
+tail calls is bounded by fuel and active time, not by the limit of 128 call
+frames. The compiler supports this by returning from each branch of a conditional,
+logical or comma operand that ends in a call. Calls through `obj.f()`, spread
+arguments, tagged templates and an identifier that only spells `eval` take part;
+`new`, `super()`, optional calls and a real direct eval do not. The frame is kept,
+and the call is an ordinary one, when the callee is not an ordinary function
+running in a frame of its own (a builtin, a bound function, a Proxy, a class
+constructor, a generator or async function), and when the return has more to do
+than pass the value on: a constructor's result check, a `typeof` applied to a
+global getter's result, or native state the frame still owns. Sloppy functions
+never make tail calls.
+
 `eval(...items)` preserves direct eval's caller environment, `this` and inherited
 strictness; all arguments are evaluated even though eval consumes only the first.
 Shadowed eval remains an ordinary call, while property and comma-expression eval
@@ -804,8 +1005,7 @@ remain indirect. Bound calls retain their receiver and argument-prefix order;
 construction and `super()` retain the appropriate `new.target`. Implicit derived
 constructors forward their original internal argument list without acquiring an
 Array or Arguments iterator. This differs observably from an authored
-`super(...arguments)` call. Global Iterator and its helpers and `with` name
-resolution remain incomplete.
+`super(...arguments)` call. Global Iterator and its helpers remain incomplete.
 Number typed-array iteration uses internal view length and current bounds,
 including when Array iterator methods are borrowed; abrupt completion closes
 that iterator permanently.
@@ -820,8 +1020,10 @@ and can yield or collect through ordinary VM frames. Copied properties become
 writable, enumerable, configurable own data properties without invoking inherited
 setters. Symbol keys retain their identities, and string sources expose UTF-16
 code units, including lone surrogates. Null and undefined sources are empty.
-A copied `__proto__` key is ordinary data; colon-form prototype initializers
-remain unsupported. Native host objects and functions are explicitly unsupported
+A copied `__proto__` key is ordinary data. A colon-form `__proto__: value` entry
+sets the new object's prototype when the value is an object or null and is
+otherwise ignored; it defines no property and does not name an anonymous
+function value. Native host objects and functions are explicitly unsupported
 spread/rest sources until their own-property
 descriptor interface is implemented.
 
@@ -852,8 +1054,12 @@ They run after parser-blocking classic scripts and document parsing, before
 DOMContentLoaded. External module URLs are fetched/evaluated once per document;
 module callbacks retain their environment. `nomodule` classics are skipped.
 Apple loaders require JavaScript HTTP MIME types and same-origin module URLs,
-including redirects. Static imports/exports, module graphs, import maps,
-top-level await and parser-inserted async scripts remain explicit blockers.
+including redirects. The engine links and evaluates module graphs, but the
+document loader does not fetch them yet: a document module with a static
+import, or one that uses top-level await, is refused before any of it runs.
+Dynamic `import()` in a document rejects with a TypeError. Export declarations
+in a dependency-free module are accepted. Import maps and parser-inserted
+async scripts remain explicit blockers.
 
 `querySelector`/`querySelectorAll`, `matches` and `closest` share bounded selector
 matching; querySelectorAll returns a static snapshot with stable node identity.
@@ -971,11 +1177,19 @@ recorded reference differences do not skip or weaken its assertions.
 ## Bounds and limitations
 
 Parser preparation instruments 470 grammar/helper entry points, lexer token
-consumption and arena allocation attempts. Limits include 1 MiB source, 512
-grammar calls of nesting, 200,000 tokens, one million grammar calls and 32 MiB
-arena allocation attempts. A separately checked AST limits depth to 128 and node
+consumption and arena allocation attempts. Limits include 1 MiB source, 1,024
+grammar calls of nesting, 200,000 tokens, two million grammar calls and 32 MiB
+arena allocation attempts. A separately checked AST limits depth to 256 and node
 count to 200,000 before semantic analysis/lowering. Compilation uses a bounded
-8 MiB worker stack. This is a prototype guard, not a security audit.
+16 MiB worker stack. Nesting, tree depth and grammar calls were 512, 128 and
+one million with an 8 MiB stack until two files of the pinned Test262 corpus
+needed more: 32 function expressions nested as call operands reach 965 grammar
+calls of nesting and tree depth 161, and BigInt literals of several hundred
+digits cost 1,352,215 grammar calls. The stack doubled with the depth bounds,
+and a caller that passes deeper bounds to `compile_with_limits` gets a stack
+scaled to them. The deepest program each of eight nesting shapes admits
+measured the same stack to install and run at the deeper bounds as at the
+earlier ones, because the interpreter does not recurse over program nesting. This is a prototype guard, not a security audit.
 Eight audited constant getters omit redundant guards; their pristine body hashes
 are checked when generating the patch. The opt-in compilation profiler retains
 all 478 stable site IDs, marks those eight as unmetered, and identifies the site
@@ -990,14 +1204,30 @@ job budget, including compilation failures. Other targets use elapsed slices. Ex
 builtins must charge proportionally. Calibration and actual peaks are recorded
 in STATUS.md. The global compatibility profile is 10 million units per job,
 2 seconds of active work per job and 16 MiB retained VM heap, with no URL-specific
-overrides. The runtime's absolute configurable heap ceiling remains 32 MiB.
+overrides, and at most 256 compiled programs in one runtime. Page realms always
+run under it.
+
+An embedding may ask for more, up to the conformance profile
+(`JsLimits::conformance`): 400 million units and 40 seconds of active work per
+job, 128 MiB of retained VM heap and 131,072 compiled programs. `JsRuntime::new`
+clamps every request to those values, which replace the former ceilings of 10
+million units, 2 seconds and 32 MiB. The profile exists for conformance runs:
+the pinned Test262 corpus has tests that build strings over every code point,
+decode every four-byte UTF-8 sequence or compile a program for each of 65,536
+characters in one job. Measured peaks over the complete corpus are 326 million
+units, 18.9 seconds of active work, 81.2 MiB and 65,543 programs. Only the
+Test262 runner requests it, when its sender names it; the native on-device
+package and every page keep the compatibility profile. A larger budget changes
+no accounting: charges, yields and the matcher's ten million units per execution
+are the same under both.
 The active-job and 4 ms conditions share one clock sample between VM instructions,
 with a final active-time check when returning to the host. On 64-bit macOS and iOS,
 a checked raw-uptime bound can skip a CPU-clock read only when elapsed uptime plus
 a one-microsecond early-sampling margin is strictly below both deadlines. The
 remaining job budget is recomputed at every boundary, including after external
 compiler work. Near a deadline, on a clock anomaly, without a CPU mark, and on
-other platforms, the VM uses its existing precise CPU or elapsed-wall fallback.
+platforms without a gate, the VM uses its existing precise CPU or elapsed-wall
+fallback.
 Every return still samples elapsed time. The gate changes neither limits nor
 fallback accounting; suspension remains excluded when the CPU clock is used.
 The Apple gate reads `mach_absolute_time` directly and caches the validated Mach
@@ -1005,7 +1235,15 @@ timebase. Checked integer products compare raw ticks against the current deadlin
 without converting an `Instant` or timespec at every instruction. Invalid scales,
 backward ticks and arithmetic overflow force precise sampling. Both raw uptime
 and Apple's thread CPU clock use the same timebase; clock-backend changes require
-rechecking that premise. Yields retain the job budget, including its microtasks.
+rechecking that premise.
+On 64-bit Linux, reading the thread CPU clock is a system call, and one per
+instruction was about half of the active time measured there. The gate skips the
+read while the time elapsed since the slice's own mark, which is taken before
+the CPU mark, is below the deadline less one part in 32 and one microsecond. A
+thread cannot use more CPU time than the time that has elapsed, and the margin
+covers any difference in rate between the two clocks, which do not share a
+timebase. A deadline too small for the margin always samples.
+Yields retain the job budget, including its microtasks.
 Native invocation startup, regexes, native DOM
 operations and compilation currently run synchronously within an instruction;
 they can exceed one slice before control returns. Resumable expensive builtins
@@ -1073,9 +1311,8 @@ Finally handlers preserve pending normal, return, throw and labeled loop-exit
 completions. Cleanup can replace a pending completion through its own abrupt exit;
 fatal resource exhaustion and explicit cancellation bypass guest cleanup.
 
-The supported language is incomplete: colon-form object-literal `__proto__`
-initializers and explicit resource-management declarations (`using`/`await using`)
-are explicit compilation errors. Nullish coalescing, logical assignment and
+The supported language is incomplete: explicit resource-management declarations
+(`using`/`await using`) are explicit compilation errors. Nullish coalescing, logical assignment and
 optional chains lower to ordinary strict comparisons and jumps: an optional link
 on undefined or null leaves its whole chain, `(a?.b)()` keeps `a` as receiver,
 `delete a?.b` yields true when short-circuited, and `eval?.()` is an indirect

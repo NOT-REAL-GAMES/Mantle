@@ -714,7 +714,7 @@ impl JsRuntime {
                             )
                             .into());
                         }
-                        _ => self.promise_prototype,
+                        _ => self.fallback_prototype(&arg(2), self.promise_prototype)?,
                     };
                     JsValue::Object(self.new_promise(proto)?)
                 }

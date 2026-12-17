@@ -160,12 +160,48 @@ export function enumerateCases(audit, scope = 'es2025') {
   return audit.cases.filter(entry => scope === 'all' || entry.scope === scope)
     .flatMap(entry => entry.plan.variants.map(variant => ({ entry, variant, id: `${entry.path}#${variant}` })));
 }
+// What a test may import, unchanged: the `_FIXTURE` files beside it, plus any
+// sibling test file that it or one of those files names as './<file>'. All
+// of them are in the pinned test tree that verifyCorpus checks; none is a
+// case of its own here. Delivering a file grants no behavior: the driver
+// still resolves, loads, links and evaluates every import itself.
+const directoryCache = new Map();
+function directoryFiles(corpus, directory) {
+  const key = `${corpus}\0${directory}`;
+  if (!directoryCache.has(key)) {
+    const names = readdirSync(join(corpus, directory), { withFileTypes: true })
+      .filter(item => item.isFile()).map(item => item.name).sort();
+    directoryCache.set(key, { names: new Set(names), sources: new Map(), fixtures: names.filter(name => name.includes('_FIXTURE')) });
+  }
+  return directoryCache.get(key);
+}
+function importableResources(corpus, path, source) {
+  const directory = path.slice(0, path.lastIndexOf('/')), own = path.slice(directory.length + 1);
+  const files = directoryFiles(corpus, directory);
+  const read = name => {
+    if (!files.sources.has(name)) {
+      files.sources.set(name, new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(readFileSync(join(corpus, directory, name))));
+    }
+    return files.sources.get(name);
+  };
+  const included = new Set(files.fixtures), pending = [source, ...files.fixtures.map(read)];
+  while (pending.length) {
+    for (const match of pending.pop().matchAll(/['"]\.\/([^'"\/\\]+)['"]/g)) {
+      const name = match[1];
+      if (name !== own && files.names.has(name) && !included.has(name)) { included.add(name); pending.push(read(name)); }
+    }
+  }
+  return [...included].sort().map(name => ({ url: `test262://${manifest.commit}/${directory}/${name}`, source: read(name) }));
+}
 export function prepareCase(entry, variant, corpus = defaultCorpus) {
   if (!entry.plan.variants.includes(variant)) throw new Error('Variant is not part of the audited test plan');
   if (!validRelativePath(entry.path) || !entry.path.startsWith('test/')) throw new Error('Invalid audited test path');
   const bytes = readFileSync(join(corpus, entry.path));
   if (bytes.length !== entry.sourceBytes || sha256(bytes) !== entry.sourceSHA256) throw new Error('Source changed after audit');
-  return { url: `test262://${manifest.commit}/${entry.path}`, source: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes), variant,
+  const source = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  const resources = importableResources(corpus, entry.path, source);
+  return { url: `test262://${manifest.commit}/${entry.path}`, source, variant,
+    resources,
     harness: entry.plan.harness.map(name => {
       if (!validRelativePath(name)) throw new Error('Invalid harness path');
       return { url: `test262://${manifest.commit}/harness/${name}`, source: readFileSync(join(corpus, 'harness', name), 'utf8') };
