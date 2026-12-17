@@ -117,6 +117,9 @@ impl JsRuntime {
             "isArray" => self.proxy_is_array(arg(1))?,
             "isObject" => JsValue::Boolean(is_object(&arg(1))),
             "isConstructor" => JsValue::Boolean(self.array_from_is_constructor(arg(1))?),
+            "foreignArray" => JsValue::Boolean(matches!(arg(1), JsValue::Object(id)
+                if id != self.array_constructor
+                    && self.is_intrinsic_of_any_realm(self.array_constructor, id))),
             "create" => self.species_default_array(arg(1))?,
             "define" => {
                 let JsValue::Number(index) = arg(2) else {
@@ -171,7 +174,7 @@ impl JsRuntime {
                         )
                         .into());
                     }
-                    _ => self.array_prototype,
+                    _ => self.fallback_prototype(&arg(3), self.array_prototype)?,
                 };
                 self.get_object_mut(id)?.prototype = Some(prototype);
                 JsValue::Object(id)
@@ -235,10 +238,15 @@ impl JsRuntime {
             object: 0,
             key: 8,
         });
-        // GetFunctionRealm is local for every admitted constructor. Checking
-        // the bound chain here preserves step 4's capability/fault ordering,
-        // before @@species. No objects can be imported from another runtime.
+        // Checking the bound chain here preserves step 4's capability/fault
+        // ordering, before @@species. A constructor is of this agent: no
+        // objects can be imported from another runtime.
         c.native(6, "isConstructor", &[7]);
+        // Another realm's %Array% creates this realm's default Array.
+        c.native(6, "foreignArray", &[7]);
+        let local = c.unless(6);
+        let foreign_array = c.emit(I::Jump { target: 0 });
+        c.patch(local, c.at());
         c.native(6, "isObject", &[7]);
         let primitive_constructor = c.unless(6);
         c.emit(I::GetProperty {
@@ -268,7 +276,7 @@ impl JsRuntime {
             message: "Array species is not a constructor".into(),
         });
         let default = c.at();
-        for branch in [ordinary, null_species, undefined_species] {
+        for branch in [ordinary, null_species, undefined_species, foreign_array] {
             c.patch(branch, default);
         }
         c.native(9, "create", &[1]);
@@ -380,7 +388,7 @@ impl JsRuntime {
         // Transfer reserves its exact receipt before disarming that owner;
         // return/throw/fatal/cancel all release the actual backing allocation.
         c.native(9, "constructList", &[1]);
-        c.native(9, "prototype", &[9, 7]);
+        c.native(9, "prototype", &[9, 7, 0]);
         c.ret(9);
         self.save_helper(
             name.into(),

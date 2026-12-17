@@ -116,6 +116,7 @@ impl JsRuntime {
                     mutable: true,
                     lexical: false,
                     deletable: false,
+                    alias: None,
                 },
             );
         }

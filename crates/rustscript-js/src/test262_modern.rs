@@ -3,8 +3,15 @@
 //! A request contains unchanged test source and separately ordered harness
 //! scripts. Only strict variants receive the prefix mandated by INTERPRETING.md;
 //! diagnostics retain that explicit line/byte offset. One fresh realm executes
-//! all harness scripts and the test, with unchanged production compiler/VM limits.
-//! Module evaluation/linking and agents remain explicit blockers. Async cases
+//! all harness scripts and the test, with unchanged production compiler limits
+//! and the VM limit profile the request names in `limitProfile`: the production
+//! profile of a page realm unless it asks for `conformance`, the larger budget
+//! of `JsLimits::conformance`. Every report names its profile, and a
+//! conformance report says whether the case stayed within the production one.
+//! A module test loads its imports from the request's `resources` (the fixtures
+//! of its own directory) and itself; nothing is read from disk. `$262.agent`
+//! starts each agent as a separate runtime on its own thread in the test
+//! agent's cluster (see `test262_agents.rs`). Async cases
 //! require the unchanged harness print protocol after the VM job and microtasks
 //! drain; quiescence without notification is an explicit incomplete-test failure. The runner's $262 object exposes its actual realm global and the
 //! VM's real buffer-detach operation and branded callable IsHTMLDDA object.
@@ -16,27 +23,51 @@ use crate::test262::{
 };
 use crate::{CompileGoal, CompileLimits, CompilePhase, SourceTrust, compile_profiled};
 use rustscript_vm::js::{
-    JsActiveClock, JsDynamicFunction, JsError, JsException, JsHost, JsLimits, JsProgram,
-    JsRunResult, JsRuntime, JsValue,
+    JsActiveClock, JsDynamicFunction, JsError, JsException, JsHost, JsLimits, JsModuleSource,
+    JsProgram, JsRunResult, JsRuntime, JsSharedCluster, JsValue,
 };
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+#[path = "test262_agents.rs"]
+mod agents;
 
 pub const MAX_INPUT_BYTES: usize = 8 * 1024 * 1024;
+/// Fixtures of one test directory; the largest pinned directory has 85.
+const MAX_RESOURCES: usize = 256;
 const MAX_SOURCE_BYTES: usize = 1024 * 1024;
 const MAX_TOTAL_SOURCE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_HARNESS: usize = 64;
+const MAX_TIMERS: usize = 256;
+const MAX_TIMER_DELAY: Duration = Duration::from_secs(60);
+/// How long an idle test agent sleeps before it looks for work again.
+const IDLE_SLICE: Duration = Duration::from_millis(20);
 const STRICT_PREFIX: &str = "\"use strict\";\n";
 const HOST_SOURCE: &str = r#"
 Object.defineProperty(globalThis, '$262', {value:{}, writable:true, configurable:true});
 Object.defineProperty($262, 'global', {value:globalThis, writable:true, configurable:true});
 Object.defineProperty($262, 'detachArrayBuffer', {value:__mantle262Detach, writable:true, configurable:true});
-Object.defineProperty($262, 'createRealm', {get:__mantle262MissingHost, configurable:true});
-Object.defineProperty($262, 'evalScript', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'evalScript', {value:__mantle262EvalScript, writable:true, configurable:true});
 Object.defineProperty($262, 'gc', {get:__mantle262MissingHost, configurable:true});
-Object.defineProperty($262, 'agent', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'agent', {value:(function(start, broadcast, getReport, sleep, now, exported, S) {
+  return {
+    start: function(source) { start(S(source)); },
+    broadcast: function(buffer, value) { broadcast(exported(buffer), value); },
+    getReport: function() { return getReport(); },
+    sleep: function(milliseconds) { sleep(+milliseconds); },
+    monotonicNow: function() { return now(); }
+  };
+})(__mantle262AgentStart, __mantle262AgentBroadcast, __mantle262AgentGetReport, __mantle262AgentSleep,
+   __mantle262AgentNow, __mantle262Exported, String), writable:true, configurable:true});
 Object.defineProperty($262, 'IsHTMLDDA', {value:__mantle262IsHTMLDDA, writable:true, configurable:true});
 Object.defineProperty($262, 'AbstractModuleSource', {get:__mantle262MissingHost, configurable:true});
+Object.defineProperty($262, 'createRealm', {value:(function(create, source, detach, missing, agent, dda) {
+  return function createRealm() {
+    var evaluate = create();
+    return evaluate(source)(evaluate, create, source, detach, missing, agent, dda);
+  };
+})(__mantle262CreateRealm, __mantle262RealmSource, __mantle262Detach, __mantle262MissingHost, $262.agent,
+   __mantle262IsHTMLDDA), writable:true, configurable:true});
 Object.defineProperty(globalThis, 'print', {value:(function(S, emit) {
   return function print(value) { emit(S(value)); };
 })(String, __mantle262Print), writable:true, configurable:true});
@@ -44,6 +75,37 @@ delete globalThis.__mantle262MissingHost;
 delete globalThis.__mantle262Print;
 delete globalThis.__mantle262Detach;
 delete globalThis.__mantle262IsHTMLDDA;
+delete globalThis.__mantle262AgentStart;
+delete globalThis.__mantle262AgentBroadcast;
+delete globalThis.__mantle262AgentGetReport;
+delete globalThis.__mantle262AgentSleep;
+delete globalThis.__mantle262AgentNow;
+delete globalThis.__mantle262Exported;
+delete globalThis.__mantle262EvalScript;
+delete globalThis.__mantle262CreateRealm;
+delete globalThis.__mantle262RealmSource;
+"#;
+/// Evaluated as a Script in every realm `$262.createRealm` makes. Its value
+/// is a function of that realm; called with the host capabilities, it builds
+/// the realm's own `$262`. The harness files are not loaded there.
+const REALM_SOURCE: &str = r#"
+(function(evaluate, create, source, detach, missing, agent, dda) {
+  var define = Object.defineProperty;
+  var host = {};
+  define(globalThis, '$262', {value:host, writable:true, configurable:true});
+  define(host, 'global', {value:globalThis, writable:true, configurable:true});
+  define(host, 'evalScript', {value:evaluate, writable:true, configurable:true});
+  define(host, 'createRealm', {value:function createRealm() {
+    var next = create();
+    return next(source)(next, create, source, detach, missing, agent, dda);
+  }, writable:true, configurable:true});
+  define(host, 'detachArrayBuffer', {value:detach, writable:true, configurable:true});
+  define(host, 'gc', {get:missing, configurable:true});
+  define(host, 'agent', {value:agent, writable:true, configurable:true});
+  define(host, 'IsHTMLDDA', {value:dda, writable:true, configurable:true});
+  define(host, 'AbstractModuleSource', {get:missing, configurable:true});
+  return host;
+})
 "#;
 const HOST_URL: &str = "test262:host-setup";
 const ERRORS: &[&str] = &[
@@ -66,11 +128,47 @@ struct Script {
 struct Request {
     test: Script,
     harness: Vec<Script>,
+    /// Module and data fixtures the test may import, by URL.
+    resources: Vec<Script>,
+    /// The request has a `resources` member, even an empty one.
+    resources_delivered: bool,
     harness_names: Vec<String>,
     variant: String,
     metadata: Value,
     flags: Vec<String>,
     host_requirements: Vec<String>,
+    limit_profile: LimitProfile,
+}
+/// The VM limits one case runs under. The sender chooses; nothing about the
+/// test, its path or an earlier outcome does.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum LimitProfile {
+    Production,
+    Conformance,
+}
+impl LimitProfile {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Production => "production",
+            Self::Conformance => "conformance",
+        }
+    }
+    fn limits(self) -> JsLimits {
+        match self {
+            Self::Production => JsLimits::default(),
+            Self::Conformance => JsLimits::conformance(),
+        }
+    }
+}
+/// Whether a finished case stayed within the production profile, from the
+/// runtime's own peaks. Fuel, heap and programs are exact; active time is
+/// the measured one.
+fn within_production_limits(runtime: &JsRuntime) -> bool {
+    let (stats, production) = (runtime.stats(), JsLimits::default());
+    stats.max_job_charged_units <= production.fuel
+        && u128::from(stats.max_job_active_micros) <= production.active_time.as_micros()
+        && stats.peak_heap_bytes <= production.heap_bytes
+        && runtime.program_count() <= production.programs
 }
 fn string<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
     value[name]
@@ -193,16 +291,39 @@ fn request(input: &[u8]) -> Result<Request, String> {
     {
         return Err("harness must be assert.js, sta.js, async helper if needed, then exact includes; raw must be empty".into());
     }
-    let total = test.source.len() + harness.iter().map(|s| s.source.len()).sum::<usize>();
+    let resources = match value.get("resources") {
+        None => Vec::new(),
+        Some(items) => {
+            let items = items.as_array().ok_or("resources must be an array")?;
+            if items.len() > MAX_RESOURCES {
+                return Err("resource count exceeded".into());
+            }
+            items.iter().map(script).collect::<Result<Vec<_>, _>>()?
+        }
+    };
+    let total = test.source.len()
+        + harness
+            .iter()
+            .chain(&resources)
+            .map(|s| s.source.len())
+            .sum::<usize>();
     if total > MAX_TOTAL_SOURCE_BYTES {
         return Err("combined test/harness source limit exceeded".into());
     }
     if variant == "strict" && test.source.len() + STRICT_PREFIX.len() > MAX_SOURCE_BYTES {
         return Err("strict transformed source exceeds the production source byte limit".into());
     }
+    let limit_profile = match value.get("limitProfile").map(Value::as_str) {
+        None | Some(Some("production")) => LimitProfile::Production,
+        Some(Some("conformance")) => LimitProfile::Conformance,
+        Some(_) => return Err("limitProfile must be production or conformance".into()),
+    };
     Ok(Request {
+        limit_profile,
         test,
         harness,
+        resources_delivered: value.get("resources").is_some(),
+        resources,
         harness_names: expected,
         variant: variant.into(),
         metadata: metadata.clone(),
@@ -215,7 +336,8 @@ fn verdict(category: &str, reason: &str) -> Value {
 }
 /// Exact modern phase and intrinsic-identity classification. Display names,
 /// harness exceptions, translation rejections and resource failures never pass
-/// a negative test. Module resolution is currently never emitted as successful.
+/// a negative test. A `resolution` negative is satisfied only by an error thrown
+/// while the module graph loads and links, before any module body runs.
 pub fn classify_result(metadata: &Value, result: &Value) -> Value {
     let status = result["status"].as_str().unwrap_or("");
     let phase = result["phase"].as_str().unwrap_or("");
@@ -357,7 +479,9 @@ pub fn classify_result(metadata: &Value, result: &Value) -> Value {
 // Optional branch families are required when their omission could silently
 // reduce coverage. Intl/Temporal additions to the intrinsic inventory remain
 // outside the ES2025 core contract. Sources are neither rewritten nor skipped.
-const HARNESS_CAPABILITY_POLICY: &str = "test262-6a73fa8f-es2025-helper-prerequisites-v1";
+// v2: temporalHelpers.js requires Temporal only for a test that declares the
+// Temporal feature (see feature_prerequisites).
+const HARNESS_CAPABILITY_POLICY: &str = "test262-6a73fa8f-es2025-helper-prerequisites-v2";
 fn harness_prerequisites(name: &str) -> &'static [(&'static str, bool)] {
     // true means callable, false means present non-null data. Inspection never
     // invokes getters. These are trusted intrinsic paths, not authored code.
@@ -482,7 +606,7 @@ fn harness_prerequisites(name: &str) -> &'static [(&'static str, bool)] {
             ("Intl.DateTimeFormat", true),
             ("Symbol.toPrimitive", false),
         ],
-        "temporalHelpers.js" => &[("Temporal", false), ("Symbol", true), ("Proxy", true)],
+        "temporalHelpers.js" => &[("Symbol", true), ("Proxy", true)],
         "sm/non262-TypedArray-shell.js" => &[
             ("Reflect.apply", true),
             ("Reflect.construct", true),
@@ -521,6 +645,22 @@ fn harness_prerequisites(name: &str) -> &'static [(&'static str, bool)] {
         _ => &[],
     }
 }
+/// Prerequisites of a helper that hold only for a test declaring a feature.
+/// temporalHelpers.js also defines generic observers (`toPrimitiveObserver`,
+/// `propertyBagObserver`) that tests outside Temporal include, and loading it
+/// touches no Temporal intrinsic. A test that declares the Temporal feature
+/// still needs the global before any source runs.
+fn feature_prerequisites(name: &str, features: &Value) -> &'static [(&'static str, bool)] {
+    let declares = |feature: &str| {
+        features
+            .as_array()
+            .is_some_and(|features| features.iter().any(|f| f == feature))
+    };
+    match name {
+        "temporalHelpers.js" if declares("Temporal") => &[("Temporal", false)],
+        _ => &[],
+    }
+}
 fn has_harness_intrinsic(runtime: &JsRuntime, path: &str, callable: bool) -> bool {
     let mut parts = path.split('.');
     let mut value = runtime.inspect_global_property(parts.next().expect("intrinsic root"));
@@ -540,7 +680,8 @@ fn has_harness_intrinsic(runtime: &JsRuntime, path: &str, callable: bool) -> boo
 #[derive(Default)]
 struct ModernHost {
     compiler: Host,
-    missing: Option<String>,
+    /// A capability the case needs and this host lacks, with its message.
+    missing: Option<(&'static str, String)>,
     prints: Vec<Vec<u16>>,
     print_units: usize,
     charged: u64,
@@ -548,13 +689,103 @@ struct ModernHost {
     async_successes: u16,
     async_failures: u16,
     async_first_failure_print: Option<usize>,
+    /// The test and its fixtures by URL: everything a module may import.
+    modules: Vec<(String, String)>,
+    /// The sender delivers importable files with each case. A sender that
+    /// cannot (no `resources` member) makes every other import unsupported
+    /// instead of a load failure the test could observe.
+    modules_delivered: bool,
+    /// The test agent's side of `$262.agent`.
+    agents: Option<agents::Agents>,
+    /// Set in a started agent's own realm instead.
+    agent: Option<agents::AgentSide>,
+    /// Pending `setTimeout` callbacks of the test agent, in call order.
+    timers: Vec<(Instant, JsValue)>,
+    /// Time host calls spent blocked (sleeps and agent handshakes) since the
+    /// runner last collected it.
+    blocked: Duration,
+}
+/// Resolves a relative specifier against the URL of the importing file.
+fn resolve_specifier(referrer: &str, specifier: &str) -> Option<String> {
+    if specifier.contains("://") {
+        return Some(specifier.into());
+    }
+    if !["./", "../", "/"]
+        .iter()
+        .any(|prefix| specifier.starts_with(prefix))
+    {
+        return None;
+    }
+    let authority = referrer.find("://")? + 3;
+    let root = authority + referrer[authority..].find('/')? + 1;
+    let mut segments: Vec<&str> = if specifier.starts_with('/') {
+        Vec::new()
+    } else {
+        let mut segments: Vec<&str> = referrer[root..].split('/').collect();
+        segments.pop();
+        segments
+    };
+    for part in specifier.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                segments.pop();
+            }
+            part => segments.push(part),
+        }
+    }
+    Some(format!("{}{}", &referrer[..root], segments.join("/")))
 }
 impl JsHost for ModernHost {
+    fn resolve_module(&mut self, referrer: &str, specifier: &[u16]) -> Result<String, JsException> {
+        String::from_utf16(specifier)
+            .ok()
+            .and_then(|specifier| resolve_specifier(referrer, &specifier))
+            .ok_or_else(|| JsException::type_error("cannot resolve the module specifier"))
+    }
+    fn load_module(&mut self, url: &str, kind: &[u16]) -> Result<JsModuleSource, JsException> {
+        let Some((_, source)) = self.modules.iter().find(|(known, _)| known == url) else {
+            if !self.modules_delivered {
+                let message = "Test262 module resources are not delivered with this case";
+                self.missing = Some(("module-resources", message.into()));
+                return Err(JsException::resource(message));
+            }
+            return Err(JsException::type_error(format!(
+                "module {} does not exist",
+                bounded(url, 256)
+            )));
+        };
+        if kind.is_empty() {
+            let source = source.clone();
+            self.compiler
+                .compile_module_source(&source, url)
+                .map(JsModuleSource::Program)
+        } else if kind == "json".encode_utf16().collect::<Vec<_>>() {
+            Ok(JsModuleSource::Json(source.encode_utf16().collect()))
+        } else {
+            Err(JsException::type_error("unsupported module type"))
+        }
+    }
+    fn roots(&self) -> Vec<JsValue> {
+        let receive = self.agent.as_ref().and_then(|agent| agent.receive.clone());
+        self.timers
+            .iter()
+            .map(|(_, callback)| callback.clone())
+            .chain(receive)
+            .collect()
+    }
+    // What the agents of this cluster used is this job's work too: one
+    // allowance covers the whole cluster.
     fn take_external_active_time(&mut self) -> Duration {
-        self.compiler.take_external_active_time()
+        let agents = self
+            .agents
+            .as_ref()
+            .map_or(Duration::ZERO, agents::Agents::take_time);
+        self.compiler.take_external_active_time() + agents
     }
     fn take_charged_units(&mut self) -> u64 {
-        std::mem::take(&mut self.charged)
+        let agents = self.agents.as_ref().map_or(0, agents::Agents::take_units);
+        std::mem::take(&mut self.charged).saturating_add(agents)
     }
     fn call(
         &mut self,
@@ -562,10 +793,66 @@ impl JsHost for ModernHost {
         _this: &JsValue,
         args: &[JsValue],
     ) -> Result<JsValue, JsException> {
+        if name.starts_with("test262.agent.") {
+            if let Some(agent) = &mut self.agent {
+                return agent.call(name, args);
+            }
+            let Some(agents) = &mut self.agents else {
+                return Err(JsException::resource("Test262 agents are not available"));
+            };
+            let started = Instant::now();
+            let result = match (name, args) {
+                ("test262.agent.start", [JsValue::String(source)]) => {
+                    agents.start(String::from_utf16_lossy(source))?;
+                    Ok(JsValue::Undefined)
+                }
+                ("test262.agent.broadcast", [JsValue::Number(token), rest @ ..]) => {
+                    let handle = agents
+                        .cluster()
+                        .take_exported(*token as u64)
+                        .ok_or_else(|| JsException::resource("invalid Test262 broadcast"))?;
+                    let payload = agents::Payload::from_value(rest.first())?;
+                    agents.broadcast(handle, payload)?;
+                    Ok(JsValue::Undefined)
+                }
+                ("test262.agent.getReport", _) => Ok(agents
+                    .report()
+                    .map_or(JsValue::Null, |text| JsValue::String(text.into()))),
+                ("test262.agent.sleep", [JsValue::Number(milliseconds)]) => {
+                    agents.sleep(*milliseconds)?;
+                    Ok(JsValue::Undefined)
+                }
+                ("test262.agent.monotonicNow", _) => Ok(JsValue::Number(agents.now())),
+                _ => Err(JsException::resource("invalid Test262 agent host input")),
+            };
+            if !name.ends_with("Now") && !name.ends_with("getReport") {
+                self.blocked += started.elapsed();
+            }
+            return result;
+        }
         match name {
+            "test262.setTimeout" => {
+                let Some(callback) = args.first() else {
+                    return Err(JsException::resource("invalid Test262 timer"));
+                };
+                if self.timers.len() >= MAX_TIMERS {
+                    return Err(JsException::resource("Test262 timer limit exceeded"));
+                }
+                let delay = match args.get(1) {
+                    Some(JsValue::Number(delay)) if *delay > 0.0 => {
+                        Duration::try_from_secs_f64(delay / 1000.0).unwrap_or(MAX_TIMER_DELAY)
+                    }
+                    _ => Duration::ZERO,
+                };
+                self.timers.push((
+                    Instant::now() + delay.min(MAX_TIMER_DELAY),
+                    callback.clone(),
+                ));
+                Ok(JsValue::Undefined)
+            }
             "test262.missingHost" => {
                 let message = "Requested Test262 $262 host capability is not implemented";
-                self.missing = Some(message.into());
+                self.missing = Some(("$262", message.into()));
                 Err(JsException::resource(message))
             }
             "test262.print" => {
@@ -694,13 +981,22 @@ pub struct ModernTest262Runner {
 impl ModernTest262Runner {
     pub fn start(input: &[u8]) -> Result<Self, Value> {
         let request=request(input).map_err(|message|json!({"status":"error","phase":"input","category":"protocol","message":bounded(&message,2048),"protocolVersion":2}))?;
+        let modules = std::iter::once(&request.test)
+            .chain(&request.resources)
+            .map(|script| (script.url.clone(), script.source.clone()))
+            .collect();
+        let modules_delivered = request.resources_delivered;
         Ok(Self {
             request,
             phase: Phase::CompileTest,
             test_program: None,
             pending_program: None,
             runtime: None,
-            host: ModernHost::default(),
+            host: ModernHost {
+                modules,
+                modules_delivered,
+                ..ModernHost::default()
+            },
             harness_error: None,
             harness_index: 0,
             unhandled_rejection_count: 0,
@@ -794,13 +1090,6 @@ impl ModernTest262Runner {
                         self.finish(json!({"status":"ok","phase":"complete","parseOnly":true})),
                     );
                 }
-                if self.request.variant == "module" {
-                    return Some(self.unsupported(
-                        "test_resolution",
-                        "Module linking and evaluation are not implemented by this runner",
-                        "module",
-                    ));
-                }
                 let missing_hosts: Vec<_> = self
                     .request
                     .host_requirements
@@ -814,6 +1103,10 @@ impl ModernTest262Runner {
                                 | "$262.detachArrayBuffer"
                                 | "IsHTMLDDA"
                                 | "$262.IsHTMLDDA"
+                                | "createRealm"
+                                | "$262.createRealm"
+                                | "evalScript"
+                                | "$262.evalScript"
                         )
                     })
                     .collect();
@@ -828,18 +1121,6 @@ impl ModernTest262Runner {
                     );
                     return Some(self.unsupported("test_runtime", &reason, "host"));
                 }
-                if self
-                    .request
-                    .flags
-                    .iter()
-                    .any(|f| f == "CanBlockIsFalse" || f == "CanBlockIsTrue")
-                {
-                    return Some(self.unsupported(
-                        "test_runtime",
-                        "Agent [[CanBlock]] constraints are not implemented",
-                        "agent",
-                    ));
-                }
                 if let Some(flag) = self
                     .request
                     .flags
@@ -848,10 +1129,13 @@ impl ModernTest262Runner {
                         ![
                             "onlyStrict",
                             "noStrict",
+                            "module",
                             "raw",
                             "non-deterministic",
                             "generated",
                             "async",
+                            "CanBlockIsFalse",
+                            "CanBlockIsTrue",
                         ]
                         .contains(&f.as_str())
                     })
@@ -876,7 +1160,47 @@ impl ModernTest262Runner {
                 Err(error) => Some(self.finish(error.report("host_setup"))),
             },
             Phase::InstallHost => {
-                let mut runtime = JsRuntime::new(JsLimits::default());
+                let limits = self.request.limit_profile.limits();
+                let heap_bytes = limits.heap_bytes;
+                let mut runtime = JsRuntime::new(limits);
+                // The test agent owns its cluster: shared blocks draw on the
+                // same heap allowance as its local heap. The agent may block
+                // unless the test asks for one that cannot.
+                let can_block = !self.request.flags.iter().any(|f| f == "CanBlockIsFalse");
+                let cluster = JsSharedCluster::new(heap_bytes);
+                self.host.agents = Some(agents::Agents::new(cluster.clone()));
+                if let Err(error) = runtime.enable_shared_memory(cluster, true, can_block) {
+                    let report = runtime_failure(&runtime, &error, "host_setup");
+                    self.runtime = Some(runtime);
+                    return Some(self.finish(report));
+                }
+                for (global, callback) in [
+                    ("__mantle262AgentStart", "test262.agent.start"),
+                    ("__mantle262AgentBroadcast", "test262.agent.broadcast"),
+                    ("__mantle262AgentGetReport", "test262.agent.getReport"),
+                    ("__mantle262AgentSleep", "test262.agent.sleep"),
+                    ("__mantle262AgentNow", "test262.agent.monotonicNow"),
+                ] {
+                    runtime.define_global(global, JsValue::HostFunction(callback.into()));
+                }
+                // atomicsHelper.js replaces a missing setTimeout with a
+                // promise loop that polls Date.now(), which spends the whole
+                // active-time allowance waiting. Cases that include it get a
+                // host timer, as the harness allows; no other case does.
+                if self.includes("atomicsHelper.js") {
+                    runtime.define_global(
+                        "setTimeout",
+                        JsValue::HostFunction("test262.setTimeout".into()),
+                    );
+                }
+                match runtime.create_shared_buffer_exporter() {
+                    Ok(exported) => runtime.define_global("__mantle262Exported", exported),
+                    Err(error) => {
+                        let report = runtime_failure(&runtime, &error, "host_setup");
+                        self.runtime = Some(runtime);
+                        return Some(self.finish(report));
+                    }
+                }
                 runtime.define_global(
                     "__mantle262MissingHost",
                     JsValue::HostFunction("test262.missingHost".into()),
@@ -901,6 +1225,22 @@ impl ModernTest262Runner {
                         return Some(self.finish(report));
                     }
                 }
+                // Realms of the test agent: `evalScript` evaluates a Script in
+                // the realm it belongs to, `createRealm` makes a realm in
+                // this runtime with the same limits and the same heap.
+                let realms = runtime.create_script_evaluator().and_then(|evaluate| {
+                    runtime.define_global("__mantle262EvalScript", evaluate);
+                    runtime.create_realm_creator()
+                });
+                match realms {
+                    Ok(create) => runtime.define_global("__mantle262CreateRealm", create),
+                    Err(error) => {
+                        let report = runtime_failure(&runtime, &error, "host_setup");
+                        self.runtime = Some(runtime);
+                        return Some(self.finish(report));
+                    }
+                }
+                runtime.define_global("__mantle262RealmSource", JsValue::string(REALM_SOURCE));
                 self.runtime = Some(runtime);
                 self.install_pending(Phase::RunHost)
             }
@@ -956,6 +1296,9 @@ impl ModernTest262Runner {
                 }
                 self.host.async_active = self.request.flags.iter().any(|f| f == "async");
                 self.pending_program = self.test_program.take();
+                if self.request.variant == "module" {
+                    return self.install_module();
+                }
                 self.install_pending(Phase::RunTest)
             }
             Phase::RunTest => match self.run_slice("test_runtime") {
@@ -996,8 +1339,10 @@ impl ModernTest262Runner {
         let runtime = self.runtime.as_ref().expect("fresh modern realm");
         // Check every actually supplied include before executing any harness.
         // A test or earlier helper cannot repair/shadow a missing intrinsic.
+        let features = &self.request.metadata["features"];
         for name in &self.request.harness_names {
-            for (path, callable) in harness_prerequisites(name) {
+            let conditional = feature_prerequisites(name, features);
+            for (path, callable) in harness_prerequisites(name).iter().chain(conditional) {
                 if !has_harness_intrinsic(runtime, path, *callable) {
                     return Some(json!({"status":"error","phase":"host_setup",
                         "category":"unsupported","missingCapability":path,
@@ -1043,32 +1388,113 @@ impl ModernTest262Runner {
         self.phase = next;
         None
     }
+    /// Loads and links the test module and its imports, then queues its
+    /// evaluation. A failure here is a module resolution error.
+    fn install_module(&mut self) -> Option<Value> {
+        let program = self.pending_program.take().expect("compiled test module");
+        let runtime = self.runtime.as_mut().expect("fresh modern realm");
+        let prepared = runtime.prepare_module(program, &mut self.host);
+        let result = match prepared {
+            Ok(module) => runtime
+                .evaluate_module(module)
+                .map_err(|error| (error, "test_runtime")),
+            Err(error) => Err((error, "test_resolution")),
+        };
+        let Err((error, phase)) = result else {
+            self.phase = Phase::RunTest;
+            return None;
+        };
+        let report = if let Some((capability, message)) = self.host.missing.take() {
+            json!({"status":"error","phase":phase,"category":"unsupported","message":message,"missingCapability":capability})
+        } else if let Some(report) = unsupported_evidence(runtime, phase) {
+            report
+        } else if let Some(failure) = self.host.compiler.dynamic_failure.take() {
+            let mut report = failure.report(phase);
+            report["dynamicCompilation"] = json!(true);
+            report
+        } else {
+            runtime_failure(runtime, &error, phase)
+        };
+        Some(self.finish(report))
+    }
+    fn includes(&self, name: &str) -> bool {
+        self.request.metadata["includes"]
+            .as_array()
+            .is_some_and(|list| list.iter().any(|entry| entry == name))
+    }
     fn run_slice(&mut self, phase: &str) -> Option<Result<(), Value>> {
         let runtime = self.runtime.as_mut().expect("installed modern realm");
+        let cluster = runtime.shared_cluster();
+        let seen = cluster.as_ref().map_or(0, JsSharedCluster::events);
         let before = runtime.stats().external_active_micros;
+        let started = Instant::now();
         let result = runtime.run(&mut self.host);
+        // A CPU clock does not see time spent blocked. Count it here, so a
+        // case that only waits still meets the embedding's case deadline.
+        let mut blocked = std::mem::take(&mut self.host.blocked);
+        if runtime.is_parked() {
+            blocked = blocked.max(started.elapsed());
+        }
         if self.uses_thread_cpu {
-            self.active_time += Duration::from_micros(
-                runtime
-                    .stats()
-                    .external_active_micros
-                    .saturating_sub(before),
-            );
+            self.active_time += blocked
+                + Duration::from_micros(
+                    runtime
+                        .stats()
+                        .external_active_micros
+                        .saturating_sub(before),
+                );
         }
         if matches!(&result, Ok(_) | Err(JsError::Exception { .. }))
             && let Some(report) = unsupported_evidence(runtime, phase)
         {
             return Some(Err(report));
         }
-        if let Some(message) = self.host.missing.take() {
+        if let Some((capability, message)) = self.host.missing.take() {
             return Some(Err(
-                json!({"status":"error","phase":phase,"category":"unsupported","message":message,"missingCapability":"$262"}),
+                json!({"status":"error","phase":phase,"category":"unsupported","message":message,"missingCapability":capability}),
             ));
         }
         if let Some(error) = self.host.compiler.dynamic_failure.take() {
             let mut report = error.report(phase);
             report["dynamicCompilation"] = json!(true);
             return Some(Err(report));
+        }
+        // An idle test agent still has work coming while a timer is pending,
+        // a timed Atomics.waitAsync has not expired, or an agent that could
+        // notify a waiting promise is alive. Run the timers that are due, or
+        // sleep until the next one, a timeout or a notification.
+        if matches!(result, Ok(JsRunResult::Idle)) {
+            let now = Instant::now();
+            if let Some(due) = self.host.timers.iter().position(|(at, _)| *at <= now) {
+                let (_, callback) = self.host.timers.remove(due);
+                return match runtime.enqueue_call(callback, JsValue::Undefined, Vec::new()) {
+                    Ok(()) => None,
+                    Err(error) => Some(Err(runtime_failure(runtime, &error, phase))),
+                };
+            }
+            let timer = self.host.timers.iter().map(|(at, _)| *at).min();
+            let waiting = runtime.pending_async_waits() != 0
+                && self.host.agents.as_ref().is_some_and(|a| a.any_alive());
+            let next = [timer, runtime.next_wait_deadline()]
+                .into_iter()
+                .flatten()
+                .min();
+            if next.is_some() || waiting {
+                let sleep = next.map_or(IDLE_SLICE, |at| {
+                    at.saturating_duration_since(now).min(IDLE_SLICE)
+                });
+                let started = Instant::now();
+                match &cluster {
+                    Some(cluster) => {
+                        cluster.wait_event(seen, sleep);
+                    }
+                    None => std::thread::sleep(sleep),
+                }
+                if self.uses_thread_cpu {
+                    self.active_time += started.elapsed();
+                }
+                return None;
+            }
         }
         match result {
             Ok(JsRunResult::Idle) => match runtime
@@ -1108,6 +1534,23 @@ impl ModernTest262Runner {
         }
     }
     fn finish(&mut self, mut report: Value) -> Value {
+        // Every agent is stopped and joined before the verdict. An agent that
+        // ended in an error fails a case that otherwise completed: its error
+        // is not something the test can observe, so it is never a pass.
+        if let Some(mut agents) = self.host.agents.take() {
+            let (started, failures) = agents.finish();
+            if started != 0 {
+                let failed = failures.len();
+                if report["status"] == "ok"
+                    && let Some((category, message)) = failures.into_iter().next()
+                {
+                    report = json!({"status":"error","phase":"test_runtime","category":category,
+                        "message":format!("Test262 agent failed: {message}")});
+                }
+                report["agents"] = json!({"policy":"test262-agent-threads-joined-v1",
+                    "started":started,"failed":failed});
+            }
+        }
         report["protocolVersion"] = json!(2);
         report["harnessCapabilityPolicy"] = json!(HARNESS_CAPABILITY_POLICY);
         report["variant"] = json!(self.request.variant);
@@ -1130,8 +1573,15 @@ impl ModernTest262Runner {
                 "quiescent":self.runtime.as_ref().is_some_and(JsRuntime::is_idle),
             });
         }
+        report["limitProfile"] = json!(self.request.limit_profile.name());
         if let Some(runtime) = &self.runtime {
             report["statistics"] = statistics(runtime);
+        }
+        if self.request.limit_profile == LimitProfile::Conformance {
+            // A case that ended before a realm existed, such as an expected
+            // parse error, used none of the VM's budget.
+            let within = self.runtime.as_ref().is_none_or(within_production_limits);
+            report["withinProductionLimits"] = json!(within);
         }
         report["printOutput"] = json!(std::mem::take(&mut self.host.prints));
         report["hostOutputUnits"] = json!(self.host.print_units);
@@ -1219,15 +1669,11 @@ mod tests {
     #[test]
     fn test_and_earlier_harness_cannot_repair_missing_prerequisite_after_preflight() {
         for (name, missing, repair) in [
+            ("temporalHelpers.js", "Temporal", "globalThis.Temporal={};"),
             (
-                "wellKnownIntrinsicObjects.js",
-                "Atomics",
-                "globalThis.Atomics={};",
-            ),
-            (
-                "testAtomics.js",
-                "SharedArrayBuffer",
-                "globalThis.SharedArrayBuffer=function(){};globalThis.Atomics={};",
+                "testIntl.js",
+                "Intl.Collator",
+                "globalThis.Intl={Collator:function(){},NumberFormat:function(){},DateTimeFormat:function(){}};",
             ),
         ] {
             let mut request = with_include(
@@ -1238,6 +1684,7 @@ mod tests {
             request["harness"][0]["source"] = json!(format!(
                 "var order='a';{repair}print('earlier harness ran');"
             ));
+            request["metadata"]["features"] = json!(["Temporal"]);
             let report = case(request);
             category(&report, "unsupported");
             assert_eq!(report["phase"], "host_setup");
@@ -1314,14 +1761,16 @@ mod tests {
             assert_eq!(report["sourceURL"], format!("test262:harness/{name}"));
         }
         for (name, missing) in [
-            ("wellKnownIntrinsicObjects.js", "Atomics"),
-            ("testAtomics.js", "SharedArrayBuffer"),
+            ("temporalHelpers.js", "Temporal"),
+            ("testIntl.js", "Intl.Collator"),
         ] {
-            let report = case(with_include(
+            let mut request = with_include(
                 input("", "sloppy"),
                 name,
                 "throw new Error('must not run');",
-            ));
+            );
+            request["metadata"]["features"] = json!(["Temporal"]);
+            let report = case(request);
             category(&report, "unsupported");
             assert_eq!(report["missingCapability"], missing, "{report}");
             assert_eq!(report["harnessScriptsCompleted"], 0);
@@ -1337,6 +1786,37 @@ mod tests {
                 .iter()
                 .any(|(path, _)| path.starts_with("Intl") || path.starts_with("Temporal"))
         );
+    }
+
+    #[test]
+    fn temporal_helper_needs_temporal_only_for_a_test_that_declares_the_feature() {
+        // Iterator.from tests include the file for its generic observers.
+        let helper = "var TemporalHelpers={propertyBagObserver(){return 7;}};";
+        let source = "if(TemporalHelpers.propertyBagObserver()!==7)throw new Error('helper');";
+        for features in [json!(null), json!([]), json!(["iterator-helpers"])] {
+            let mut request = with_include(input(source, "sloppy"), "temporalHelpers.js", helper);
+            if !features.is_null() {
+                request["metadata"]["features"] = features;
+            }
+            let report = case(request);
+            category(&report, "pass");
+            assert_eq!(report["harnessScriptsCompleted"], 3);
+        }
+        let mut request = with_include(input(source, "sloppy"), "temporalHelpers.js", helper);
+        request["metadata"]["features"] = json!(["iterator-helpers", "Temporal"]);
+        let report = case(request);
+        category(&report, "unsupported");
+        assert_eq!(report["missingCapability"], "Temporal");
+        assert_eq!(report["harnessInclude"], "temporalHelpers.js");
+        assert_eq!(report["harnessScriptsCompleted"], 0);
+        // A test that uses Temporal without declaring it fails by itself.
+        let report = case(with_include(
+            input("Temporal.Now.instant();", "sloppy"),
+            "temporalHelpers.js",
+            helper,
+        ));
+        category(&report, "fail");
+        assert_eq!(report["errorType"], "ReferenceError");
     }
 
     #[test]
@@ -1482,17 +1962,131 @@ mod tests {
         category(&report, "unsupported");
         assert_eq!(report["dynamicCompilation"], true);
     }
+    /// A module request at a hierarchical URL, with importable resources.
+    fn module_input(source: &str, resources: &[(&str, &str)]) -> Value {
+        let mut request = input(source, "module");
+        request["url"] = json!("test262://corpus/test/case.js");
+        request["resources"] = resources
+            .iter()
+            .map(|(name, source)| json!({"url":format!("test262://corpus/test/{name}"),"source":source}))
+            .collect();
+        request
+    }
+    fn negative(mut request: Value, phase: &str, kind: &str) -> Value {
+        request["metadata"]["negative"] = json!({"phase":phase,"type":kind});
+        case(request)
+    }
     #[test]
-    fn module_parse_is_distinct_from_unimplemented_linking_and_evaluation() {
-        let mut request = input("export {", "module");
-        request["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
-        category(&case(request), "pass");
+    fn module_parse_resolution_and_runtime_phases_are_distinct() {
+        category(
+            &negative(input("export {", "module"), "parse", "SyntaxError"),
+            "pass",
+        );
         let report = case(input("0;", "module"));
-        category(&report, "unsupported");
-        assert_eq!(report["missingCapability"], "module");
-        let mut request = input("0;", "module");
-        request["metadata"]["negative"] = json!({"phase":"resolution","type":"SyntaxError"});
-        category(&case(request), "unsupported");
+        category(&report, "pass");
+        assert_eq!(report["harnessScriptsCompleted"], 2);
+        // A sender that delivers no module files cannot run an import, and
+        // that is neither a pass nor a failure of the engine.
+        for (source, phase) in [
+            ("import './dep_FIXTURE.js';", "test_resolution"),
+            (
+                "await import('./dep_FIXTURE.js').catch(function(){});",
+                "test_runtime",
+            ),
+        ] {
+            let mut request = input(source, "module");
+            request["url"] = json!("test262://corpus/test/case.js");
+            let report = case(request);
+            category(&report, "unsupported");
+            assert_eq!(report["missingCapability"], "module-resources");
+            assert_eq!(report["phase"], phase);
+        }
+        // A module that links and evaluates never satisfies a negative.
+        category(
+            &negative(input("0;", "module"), "resolution", "SyntaxError"),
+            "fail",
+        );
+        // A missing export is found while linking, before any module runs.
+        let missing = "import {absent} from './dep_FIXTURE.js';globalThis.ran=1;";
+        let fixture = [("dep_FIXTURE.js", "export var present=1;")];
+        let report = negative(module_input(missing, &fixture), "resolution", "SyntaxError");
+        category(&report, "pass");
+        assert_eq!(report["phase"], "test_resolution");
+        category(
+            &negative(module_input(missing, &fixture), "runtime", "SyntaxError"),
+            "fail",
+        );
+        category(
+            &negative(module_input(missing, &fixture), "resolution", "TypeError"),
+            "fail",
+        );
+        category(&case(module_input(missing, &fixture)), "fail");
+        // An evaluation error is a runtime error, never a resolution error.
+        let throws = "throw new TypeError('evaluation');";
+        let report = negative(module_input(throws, &[]), "runtime", "TypeError");
+        category(&report, "pass");
+        assert_eq!(report["phase"], "test_runtime");
+        category(
+            &negative(module_input(throws, &[]), "resolution", "TypeError"),
+            "fail",
+        );
+        // A syntax error in a dependency surfaces while loading the graph.
+        let broken = [("dep_FIXTURE.js", "export {")];
+        let imports = "import './dep_FIXTURE.js';";
+        category(
+            &negative(module_input(imports, &broken), "resolution", "SyntaxError"),
+            "pass",
+        );
+        category(
+            &negative(module_input(imports, &broken), "parse", "SyntaxError"),
+            "fail",
+        );
+    }
+    #[test]
+    fn module_imports_come_only_from_the_request_resources() {
+        let live = "import {count,bump} from './dep_FIXTURE.js';\
+                    import * as ns from './dep_FIXTURE.js';\
+                    assert(count===0);bump();assert(count===1&&ns.count===1);\
+                    assert(typeof order==='string');";
+        let fixture = [(
+            "dep_FIXTURE.js",
+            "export var count=0;export function bump(){count++;}",
+        )];
+        category(&case(module_input(live, &fixture)), "pass");
+        // The same test without its fixture cannot load, and that is a
+        // TypeError from the host, not the SyntaxError a negative may expect.
+        let report = case(module_input(live, &[]));
+        category(&report, "fail");
+        assert_eq!(report["phase"], "test_resolution");
+        category(
+            &negative(module_input(live, &[]), "resolution", "SyntaxError"),
+            "fail",
+        );
+        // Bare specifiers and files outside the request never resolve.
+        for source in ["import 'bare';", "import '../other/dep_FIXTURE.js';"] {
+            category(&case(module_input(source, &fixture)), "fail");
+        }
+        let json = "import value from './data_FIXTURE.json' with {type:'json'};\
+                    assert(value.answer===42);";
+        let data = [("data_FIXTURE.json", "{\"answer\":42}")];
+        category(&case(module_input(json, &data)), "pass");
+        let mut request = module_input("0;", &[]);
+        request["resources"] =
+            json!((0..=MAX_RESOURCES)
+            .map(|index| json!({"url":format!("test262://corpus/test/{index}.js"),"source":""}))
+            .collect::<Vec<_>>());
+        assert!(ModernTest262Runner::start(request.to_string().as_bytes()).is_err());
+    }
+    #[test]
+    fn module_top_level_await_and_dynamic_import_settle_before_the_verdict() {
+        let source = "var ns=await import('./dep_FIXTURE.js');assert(ns.default===7);\
+                      await Promise.resolve();throw new RangeError('late');";
+        let fixture = [("dep_FIXTURE.js", "export default await Promise.resolve(7);")];
+        category(
+            &negative(module_input(source, &fixture), "runtime", "RangeError"),
+            "pass",
+        );
+        category(&case(module_input(source, &fixture)), "fail");
     }
     #[test]
     fn raw_module_keeps_module_goal_and_omits_harness() {
@@ -1509,10 +2103,16 @@ mod tests {
         request["metadata"]["flags"] = json!(["raw", "module"]);
         request["metadata"]["negative"] = json!({"phase":"resolution","type":"SyntaxError"});
         request["harness"] = json!([]);
-        category(&case(request), "unsupported");
+        category(&case(request), "fail");
+        let mut request = input("if(typeof assert!=='undefined')throw 1;", "module");
+        request["metadata"]["flags"] = json!(["raw", "module"]);
+        request["harness"] = json!([]);
+        let report = case(request);
+        category(&report, "pass");
+        assert_eq!(report["harnessScriptsCompleted"], 0);
     }
     #[test]
-    fn async_requires_notification_and_agent_constraints_remain_unsupported() {
+    fn async_requires_notification_and_can_block_flags_set_the_agent() {
         let mut request = input("0;", "sloppy");
         request["metadata"]["flags"] = json!(["async"]);
         request["harness"]
@@ -1526,11 +2126,136 @@ mod tests {
         let mut request = input("0;", "raw");
         request["metadata"]["flags"] = json!(["raw", "async"]);
         category(&case(request), "fail");
-        for flag in ["CanBlockIsFalse", "CanBlockIsTrue"] {
-            let mut request = input("0;", "sloppy");
-            request["metadata"]["flags"] = json!([flag]);
-            category(&case(request), "unsupported");
+        // [[CanBlock]] comes from the flag and defaults to true.
+        let wait = "var result;try{result=Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,0);}\
+            catch(e){result=e.constructor===TypeError?'TypeError':'other';}";
+        for (flags, expected) in [
+            (json!(["CanBlockIsFalse"]), "TypeError"),
+            (json!(["CanBlockIsTrue"]), "timed-out"),
+            (json!([]), "timed-out"),
+        ] {
+            let source = format!("{wait}if(result!=='{expected}')throw new Error(result);");
+            let mut request = input(&source, "sloppy");
+            request["metadata"]["flags"] = flags;
+            category(&case(request), "pass");
         }
+    }
+    const AGENT: &str = "$262.agent.receiveBroadcast(function(buffer,amount){\
+        var view=new Int32Array(buffer);Atomics.add(view,1,amount);\
+        $262.agent.report('woke:'+Atomics.wait(view,0,0));$262.agent.leaving();});";
+    #[test]
+    fn agents_share_memory_on_their_own_threads_and_are_joined() {
+        let source = format!(
+            "var buffer=new SharedArrayBuffer(8),view=new Int32Array(buffer);\
+            $262.agent.start({AGENT:?});$262.agent.start({AGENT:?});\
+            $262.agent.broadcast(buffer,7);\
+            while(Atomics.load(view,1)!==14)$262.agent.sleep(1);\
+            var woken=0;while(woken<2){{woken+=Atomics.notify(view,0);$262.agent.sleep(1);}}\
+            var reports=[];while(reports.length<2){{var report=$262.agent.getReport();\
+              if(report===null)$262.agent.sleep(1);else reports.push(report);}}\
+            if(reports.join()!=='woke:ok,woke:ok'||$262.agent.getReport()!==null)throw new Error(reports);\
+            if(typeof $262.agent.monotonicNow()!=='number'||typeof setTimeout!=='undefined')throw new Error('host');"
+        );
+        let report = case(input(&source, "sloppy"));
+        category(&report, "pass");
+        assert_eq!(report["agents"]["started"], 2);
+        assert_eq!(report["agents"]["failed"], 0);
+        // The agents' work is charged to the test agent's job.
+        assert!(
+            report["statistics"]["chargedUnits"].as_u64().unwrap()
+                > report["statistics"]["instructions"].as_u64().unwrap()
+        );
+        // A case that starts no agent reports none.
+        assert!(case(input("$262.agent;", "sloppy"))["agents"].is_null());
+    }
+    #[test]
+    fn blocked_time_counts_toward_the_case_deadline() {
+        // A case that only waits uses no CPU. Its embedding still sees time
+        // pass, and dropping the runner ends the wait.
+        let mut runner = start(input(
+            "Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);",
+            "sloppy",
+        ));
+        let started = Instant::now();
+        while runner.active_time() < Duration::from_millis(100) {
+            assert!(runner.step().is_none());
+            assert!(started.elapsed() < Duration::from_secs(30));
+        }
+        drop(runner);
+        let mut runner = start(input("$262.agent.sleep(60);", "sloppy"));
+        category(&finish(&mut runner), "pass");
+        assert!(runner.active_time() >= Duration::from_millis(60));
+        let report = case(input("$262.agent.sleep(60001);", "sloppy"));
+        category(&report, "resource");
+    }
+    #[test]
+    fn a_failed_agent_fails_a_case_that_otherwise_completed() {
+        let wait = "var report;while((report=$262.agent.getReport())===null)$262.agent.sleep(1);";
+        let report = case(input(
+            &format!(
+                "$262.agent.start(\"$262.agent.report('up');throw new RangeError('agent');\");{wait}"
+            ),
+            "sloppy",
+        ));
+        category(&report, "fail");
+        assert_eq!(report["category"], "runtime");
+        assert_eq!(report["agents"]["failed"], 1);
+        assert!(report["message"].as_str().unwrap().contains("agent"));
+        // An agent that is still blocked when the test ends is stopped, not failed.
+        let report = case(input(
+            &format!(
+                "$262.agent.start(\"$262.agent.report('up');Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0);\");{wait}"
+            ),
+            "sloppy",
+        ));
+        category(&report, "pass");
+        assert_eq!(report["agents"]["started"], 1);
+        // Only a shared buffer and a Number or BigInt cross to an agent.
+        for source in [
+            "$262.agent.broadcast(new ArrayBuffer(4));",
+            "$262.agent.broadcast(new SharedArrayBuffer(4),{});",
+        ] {
+            let report = case(input(
+                &format!(
+                    "var threw=false;try{{{source}}}catch(e){{threw=e instanceof TypeError;}}if(!threw)throw new Error('accepted');"
+                ),
+                "sloppy",
+            ));
+            category(&report, "pass");
+        }
+    }
+    #[test]
+    fn timers_and_timed_async_waits_keep_an_idle_test_agent_running() {
+        let request = with_include(
+            async_input(
+                "var order=[];setTimeout(function(){order.push('late');\
+                    $DONE(order.join()==='early,late'?undefined:order.join());},20);\
+                setTimeout(function(){order.push('early');},1);",
+            ),
+            "atomicsHelper.js",
+            "",
+        );
+        let report = case(request);
+        category(&report, "pass");
+        // The host timer exists only for cases that include atomicsHelper.js.
+        category(
+            &case(input(
+                "if(typeof setTimeout!=='undefined')throw new Error('timer');",
+                "sloppy",
+            )),
+            "pass",
+        );
+        let report = case(async_input(
+            "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)),0,0,10).value\
+                .then(function(value){$DONE(value==='timed-out'?undefined:value);});",
+        ));
+        category(&report, "pass");
+        // Nothing can settle an unbounded wait once no agent is alive.
+        let report = case(async_input(
+            "Atomics.waitAsync(new Int32Array(new SharedArrayBuffer(4)),0,0).value.then($DONE);",
+        ));
+        category(&report, "fail");
+        assert_eq!(report["category"], "async");
     }
     fn async_input(source: &str) -> Value {
         let mut request = input(source, "sloppy");
@@ -1585,7 +2310,7 @@ mod tests {
         );
         category(&case(async_input("$DONE();while(true){}")), "resource");
         category(
-            &case(async_input("$DONE();try{$262.createRealm();}catch(e){}")),
+            &case(async_input("$DONE();try{$262.gc();}catch(e){}")),
             "unsupported",
         );
     }
@@ -1659,11 +2384,10 @@ mod tests {
     #[test]
     fn missing_hosts_are_explicit_even_when_caught_or_computed_dynamically() {
         for source in [
-            "try{$262.createRealm();}catch(e){}",
-            "try{globalThis['$'+'262']['create'+'Realm'];}catch(e){}",
-            "try{eval('$262.evalScript');}catch(e){}",
             "try{$262.gc();}catch(e){}",
-            "try{$262.agent;}catch(e){}",
+            "try{globalThis['$'+'262']['g'+'c'];}catch(e){}",
+            "try{eval('$262.AbstractModuleSource');}catch(e){}",
+            "try{$262.createRealm().gc;}catch(e){}",
             "try{$262.AbstractModuleSource;}catch(e){}",
         ] {
             let report = case(input(source, "sloppy"));
@@ -1674,10 +2398,7 @@ mod tests {
         request["metadata"]["hostRequirements"] = json!(["gc"]);
         category(&case(request), "unsupported");
         // Mere text mentioning the API is not scanned or rejected.
-        category(
-            &case(input("var text='$262.createRealm()';", "sloppy")),
-            "pass",
-        );
+        category(&case(input("var text='$262.gc()';", "sloppy")), "pass");
     }
 
     #[test]
@@ -1689,7 +2410,8 @@ mod tests {
                 throw new Error('host is not ordinary');
             if (typeof $262.detachArrayBuffer !== 'function')
                 throw new Error('missing detach');
-            if ('__mantle262Detach' in globalThis || '__mantle262MissingHost' in globalThis || '__mantle262Print' in globalThis || '__mantle262IsHTMLDDA' in globalThis)
+            if ('__mantle262Detach' in globalThis || '__mantle262MissingHost' in globalThis || '__mantle262Print' in globalThis || '__mantle262IsHTMLDDA' in globalThis
+                || '__mantle262EvalScript' in globalThis || '__mantle262CreateRealm' in globalThis || '__mantle262RealmSource' in globalThis)
                 throw new Error('private host hooks leaked');
             var d = Object.getOwnPropertyDescriptor(globalThis, '$262');
             if (!d.writable || !d.configurable || d.enumerable)
@@ -1791,11 +2513,12 @@ mod tests {
         );
         request["metadata"]["hostRequirements"] = json!(["$262.global", "detachArrayBuffer"]);
         category(&case(request.clone()), "pass");
-        request["metadata"]["hostRequirements"] = json!(["$262.detachArrayBuffer", "createRealm"]);
+        request["metadata"]["hostRequirements"] =
+            json!(["$262.detachArrayBuffer", "createRealm", "gc"]);
         let report = case(request);
         category(&report, "unsupported");
         assert_eq!(report["missingCapability"], "host");
-        assert!(report["message"].as_str().unwrap().ends_with("createRealm"));
+        assert!(report["message"].as_str().unwrap().ends_with(": gc"));
     }
     #[test]
     fn print_coercion_is_yieldable_bounded_and_preserves_utf16() {
@@ -1953,7 +2676,97 @@ mod tests {
         assert!(runner.step().is_none());
         let used = runner.runtime.as_ref().unwrap().stats().instructions - before;
         assert!(used > 0 && used <= 1024);
-        category(&finish(&mut runner), "pass");
+        let report = finish(&mut runner);
+        category(&report, "pass");
+        assert_eq!(report["limitProfile"], "production");
+        assert!(report["withinProductionLimits"].is_null());
         assert!(runner.active_time() > Duration::ZERO);
+    }
+
+    #[test]
+    fn a_request_chooses_the_limit_profile_and_every_report_names_it() {
+        let mut request = input("var x=1;", "sloppy");
+        request["limitProfile"] = json!("conformance");
+        let mut runner = start(request);
+        while !matches!(runner.phase, Phase::RunTest) {
+            assert!(runner.step().is_none())
+        }
+        let limits = runner.runtime.as_ref().unwrap().limits().clone();
+        let expected = JsLimits::conformance();
+        assert_eq!(limits.fuel, expected.fuel);
+        assert_eq!(limits.active_time, expected.active_time);
+        assert_eq!(limits.heap_bytes, expected.heap_bytes);
+        assert_eq!(limits.programs, expected.programs);
+        assert!(expected.fuel > JsLimits::default().fuel);
+        let report = finish(&mut runner);
+        category(&report, "pass");
+        assert_eq!(report["limitProfile"], "conformance");
+        assert_eq!(report["withinProductionLimits"], true);
+
+        // 12 million code units need more fuel and heap than a page has.
+        let large = "var s='ab'.repeat(6000000);if(s.length!==12000000)throw new Error('length');";
+        let mut production = input(large, "sloppy");
+        production["limitProfile"] = json!("production");
+        let report = case(production);
+        category(&report, "resource");
+        assert_eq!(report["limitProfile"], "production");
+        let mut conformance = input(large, "sloppy");
+        conformance["limitProfile"] = json!("conformance");
+        let report = case(conformance);
+        category(&report, "pass");
+        assert_eq!(report["withinProductionLimits"], false);
+        assert!(report["statistics"]["peakHeapBytes"].as_u64().unwrap() > 16 * 1024 * 1024);
+
+        // A case that never starts a realm is within every profile.
+        let mut negative = input("var = ;", "sloppy");
+        negative["metadata"]["negative"] = json!({"phase":"parse","type":"SyntaxError"});
+        negative["limitProfile"] = json!("conformance");
+        let report = case(negative);
+        category(&report, "pass");
+        assert!(report["statistics"].is_null());
+        assert_eq!(report["withinProductionLimits"], true);
+
+        // The profile is the sender's choice of one of two names.
+        for unknown in [json!("page"), json!(""), json!(1), json!(null)] {
+            let mut request = input("var x=1;", "sloppy");
+            request["limitProfile"] = unknown;
+            let report = ModernTest262Runner::start(request.to_string().as_bytes())
+                .err()
+                .unwrap();
+            assert_eq!(report["category"], "protocol", "{report}");
+        }
+    }
+
+    #[test]
+    fn the_structural_bounds_admit_the_last_test262_shapes_in_both_profiles() {
+        let functions = format!("{}{}", "(function(){".repeat(32), "})()".repeat(32));
+        let shapes = [
+            // 200 capture groups, each inside the one before.
+            "var p='';for(var i=0;i<200;i++)p+='(';p+='a';for(i=0;i<200;i++)p+=')';\
+             if(new RegExp(p).exec('a').length!==201)throw new Error('groups');"
+                .to_owned(),
+            // Two live matcher states for each of 3,000 repetitions.
+            "if(!/^(?:ab|c)+$/.test('ab'.repeat(3000)))throw new Error('states');".to_owned(),
+            // 32 nested function expressions: the test's own source, source
+            // given to `eval`, and a `Function` body.
+            functions.clone(),
+            format!("eval('{functions}');"),
+            format!("Function('{functions}')();"),
+        ];
+        for source in &shapes {
+            for profile in ["production", "conformance"] {
+                let mut request = input(source, "sloppy");
+                request["limitProfile"] = json!(profile);
+                let report = case(request);
+                category(&report, "pass");
+                if profile == "conformance" {
+                    assert_eq!(report["withinProductionLimits"], true, "{source}");
+                }
+            }
+        }
+        // Past the bounds the outcome is still a resource failure, never a
+        // pass or a syntax error.
+        let literal = format!("/{}/.test('a');", "(a)".repeat(257));
+        category(&case(input(&literal, "sloppy")), "resource");
     }
 }

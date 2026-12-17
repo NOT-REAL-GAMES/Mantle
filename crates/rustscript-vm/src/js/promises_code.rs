@@ -136,7 +136,7 @@ impl JsRuntime {
             "constructor" => {
                 callable(&mut c, 0);
                 get(&mut c, 9, 1, "prototype");
-                c.native(9, "newPromise", &[9]);
+                c.native(9, "newPromise", &[9, 1]);
                 c.native(10, "resolving", &[9]);
                 cap_parts(&mut c, 10);
                 let failed = catch(&mut c, 23);

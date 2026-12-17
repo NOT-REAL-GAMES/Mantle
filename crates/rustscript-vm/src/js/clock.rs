@@ -44,9 +44,10 @@ impl JsActiveClock {
         self.cpu_nanos.is_some()
     }
 
-    /// Return a precise sample unless an Apple raw-uptime bound proves that
-    /// this slice cannot yet have reached `deadline`. `None` is only a proof
-    /// that no deadline check is needed, never an elapsed-time measurement.
+    /// Return a precise sample unless an Apple raw-uptime bound, or on Linux
+    /// the time elapsed since the mark, proves that this slice cannot yet
+    /// have reached `deadline`. `None` is only a proof that no deadline check
+    /// is needed, never an elapsed-time measurement.
     /// Callers must still sample `elapsed()` when their slice returns.
     pub fn elapsed_if_may_reach(&self, deadline: Duration) -> Option<Duration> {
         #[cfg(all(
@@ -56,9 +57,22 @@ impl JsActiveClock {
         if self.cpu_nanos.is_some() && self.raw.is_some_and(|mark| mark.is_below(deadline)) {
             return None;
         }
+        // Linux reads thread CPU time with a system call and elapsed time
+        // without one. The thread cannot have used more CPU than the time
+        // elapsed since `wall`, which was marked first. The margin of one
+        // part in 32 requests early precise sampling and absorbs any rate
+        // difference between the two clocks; it is never charged.
+        #[cfg(all(target_pointer_width = "64", target_os = "linux"))]
+        if self.cpu_nanos.is_some()
+            && deadline
+                .checked_sub(deadline / 32 + Duration::from_micros(1))
+                .is_some_and(|bound| self.wall.elapsed() < bound)
+        {
+            return None;
+        }
         #[cfg(not(all(
             target_pointer_width = "64",
-            any(target_os = "macos", target_os = "ios")
+            any(target_os = "macos", target_os = "ios", target_os = "linux")
         )))]
         let _ = deadline;
         Some(self.elapsed())
@@ -247,6 +261,25 @@ mod tests {
         );
     }
 
+    #[cfg(all(target_pointer_width = "64", target_os = "linux"))]
+    #[test]
+    fn linux_gate_skips_the_sample_only_well_before_the_deadline() {
+        let clock = JsActiveClock::start();
+        assert!(clock.uses_thread_cpu());
+        assert!(
+            clock
+                .elapsed_if_may_reach(Duration::from_secs(60))
+                .is_none()
+        );
+        for deadline in [Duration::ZERO, Duration::from_micros(1)] {
+            assert!(clock.elapsed_if_may_reach(deadline).is_some());
+        }
+        // Inside the last part in 32 of the deadline the sample is precise.
+        std::thread::sleep(Duration::from_millis(32));
+        let sample = clock.elapsed_if_may_reach(Duration::from_millis(33));
+        assert!(sample.is_some_and(|cpu| cpu < Duration::from_millis(32)));
+    }
+
     #[test]
     fn apple_gate_samples_at_margin_and_exact_deadline() {
         let deadline = Duration::from_millis(4);
@@ -389,7 +422,7 @@ mod tests {
 
     #[cfg(not(all(
         target_pointer_width = "64",
-        any(target_os = "macos", target_os = "ios")
+        any(target_os = "macos", target_os = "ios", target_os = "linux")
     )))]
     #[test]
     fn other_platforms_always_sample_the_active_clock() {

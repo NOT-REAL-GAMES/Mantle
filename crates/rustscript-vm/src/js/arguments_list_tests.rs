@@ -3,6 +3,8 @@ use JsInstruction as I;
 
 fn program(code: Vec<I>, register_count: u16) -> JsProgram {
     JsProgram {
+        module: None,
+        source: None,
         source_url: "fixture:argument-storage.js".into(),
         entry: 0,
         functions: vec![JsFunction {
