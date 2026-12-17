@@ -1588,7 +1588,7 @@ impl JsRuntime {
             object
                 .properties
                 .iter_mut()
-                .find(|p| p.key == key("length"))
+                .find(|p| key_is(&p.key, "length"))
                 .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
                 .value = value;
         }
@@ -1600,7 +1600,7 @@ impl JsRuntime {
             .get_object_mut(id)?
             .properties
             .iter_mut()
-            .find(|p| p.key == key(name))
+            .find(|p| key_is(&p.key, name))
         {
             property.enumerable = false;
         }
@@ -1714,7 +1714,9 @@ impl JsRuntime {
                     .get_object(self.global_object)?
                     .properties
                     .iter()
-                    .any(|property| property.key == key(&definition.name) && !property.configurable)
+                    .any(|property| {
+                        key_is(&property.key, &definition.name) && !property.configurable
+                    })
             {
                 return Err(JsException::syntax_error(format!(
                     "{} conflicts with a restricted global",
@@ -1892,12 +1894,12 @@ impl JsRuntime {
             // Keeping this invariant also prevents impossible accessor-valued
             // ordinary constructor prototypes from entering construction.
             for property in &mut self.get_object_mut(*id)?.properties {
-                if property.key == key("name") || property.key == key("length") {
+                if key_is(&property.key, "name") || key_is(&property.key, "length") {
                     property.writable = false;
-                } else if property.key == key("prototype") {
+                } else if key_is(&property.key, "prototype") {
                     property.configurable = false;
                 } else if legacy
-                    && (property.key == key("caller") || property.key == key("arguments"))
+                    && (key_is(&property.key, "caller") || key_is(&property.key, "arguments"))
                 {
                     property.writable = false;
                     property.configurable = false;
@@ -2053,7 +2055,7 @@ impl JsRuntime {
                     && !global
                         .properties
                         .iter()
-                        .any(|property| property.key == key(name))
+                        .any(|property| key_is(&property.key, name))
                 {
                     return Err(JsException::type_error("global object is not extensible").into());
                 }
@@ -2148,7 +2150,7 @@ impl JsRuntime {
                     .get_object_mut(id)?
                     .properties
                     .iter_mut()
-                    .find(|property| property.key == key("callee"))
+                    .find(|property| key_is(&property.key, "callee"))
                     .expect("strict arguments callee");
                 callee.enumerable = false;
                 callee.configurable = false;
@@ -3207,17 +3209,7 @@ impl JsRuntime {
                 args,
             } => {
                 let args = self.fixed_arguments(&args)?;
-                match self.invoke(
-                    self.reg(callee),
-                    self.reg(this),
-                    args,
-                    Some(dst),
-                    false,
-                    host,
-                )? {
-                    InvocationResult::Value(value) => self.put(dst, value)?,
-                    InvocationResult::Frame => {}
-                }
+                self.call_or_tail_call(dst, self.reg(callee), self.reg(this), args, host)?;
             }
             JsInstruction::DirectEval { dst, callee, args } => {
                 let args = self.fixed_arguments(&args)?;
@@ -3238,17 +3230,7 @@ impl JsRuntime {
                 list,
             } => {
                 let args = self.arguments_take_for_call(&self.reg(list))?;
-                match self.invoke(
-                    self.reg(callee),
-                    self.reg(this),
-                    args,
-                    Some(dst),
-                    false,
-                    host,
-                )? {
-                    InvocationResult::Value(value) => self.put(dst, value)?,
-                    InvocationResult::Frame => {}
-                }
+                self.call_or_tail_call(dst, self.reg(callee), self.reg(this), args, host)?;
             }
             JsInstruction::ConstructArguments { dst, callee, list } => {
                 let args = self.arguments_take_for_call(&self.reg(list))?;
@@ -3894,6 +3876,97 @@ impl JsRuntime {
         }
         result.map_err(Into::into)
     }
+    /// Whether the call whose result goes to `dst` is a proper tail call
+    /// (PrepareForTailCall): the next instruction returns that result, the
+    /// running strict function has nothing left that a return would consult,
+    /// and the callee is an ordinary function that runs in a frame of its
+    /// own. No catch or pending finally may be open, because either would
+    /// still see the callee's completion. A finally that is already running
+    /// only holds a completion this return overrides.
+    fn tail_call_ready(&self, dst: u16, callee: &JsValue) -> Result<bool, Fault> {
+        let frame = self.frames.last().expect("frame");
+        let function = &self.programs[frame.program as usize].functions[frame.function as usize];
+        if !function.strict
+            || function.generator
+            || function.async_function
+            || !matches!(
+                function.code.get(frame.pc),
+                Some(JsInstruction::Return { value }) if *value == dst
+            )
+            || !matches!(frame.kind, FrameKind::Function | FrameKind::Arrow)
+            || self.helper_programs[frame.program as usize / 64] & (1 << (frame.program % 64)) != 0
+        {
+            return Ok(false);
+        }
+        // A frame whose return is more than handing a value to its caller,
+        // or which still owns native state, finishes in the ordinary way.
+        if frame.class_derived.is_some()
+            || frame.constructed.is_some()
+            || frame.super_return.is_some()
+            || frame.pending_class_init.is_some()
+            || frame.typeof_return
+            || frame.generator.is_some()
+            || frame.async_state.is_some()
+            || frame.parameters.is_some()
+            || frame.caught_origin.is_some()
+            || frame.spread_state.is_some()
+            || frame.binary_scratch.is_some()
+            || frame.typed_list.is_some()
+            || frame.bigint_scratch.is_some()
+            || frame.typed_method_scratch.is_some()
+            || frame.array_copy_scratch.is_some()
+            || frame.promise_combinator_finish.is_some()
+            || frame.iterator_helper_active.is_some()
+            || frame
+                .handlers
+                .iter()
+                .any(|handler| !matches!(handler.kind, HandlerKind::ActiveFinally(_)))
+        {
+            return Ok(false);
+        }
+        let JsValue::Object(id) = callee else {
+            return Ok(false);
+        };
+        let ObjectKind::Function {
+            program,
+            function,
+            class_derived: None,
+            ..
+        } = &self.get_object(*id)?.kind
+        else {
+            return Ok(false);
+        };
+        let callee = &self.programs[*program as usize].functions[*function as usize];
+        Ok(!callee.generator && !callee.async_function)
+    }
+    /// A call instruction of the running frame. In tail position the frame
+    /// is finished first, so the callee returns to this frame's caller and
+    /// a chain of tail calls never deepens the stack.
+    fn call_or_tail_call(
+        &mut self,
+        dst: u16,
+        callee: JsValue,
+        this: JsValue,
+        args: Vec<JsValue>,
+        host: &mut impl JsHost,
+    ) -> Result<(), Fault> {
+        if !self.tail_call_ready(dst, &callee)? {
+            if let InvocationResult::Value(value) =
+                self.invoke(callee, this, args, Some(dst), false, host)?
+            {
+                self.put(dst, value)?;
+            }
+            return Ok(());
+        }
+        let mut frame = self.frames.pop().expect("frame");
+        self.release_frame_owners(&mut frame);
+        match self.invoke(callee, this, args, frame.destination, false, host)? {
+            InvocationResult::Frame => Ok(()),
+            InvocationResult::Value(_) => {
+                Err(JsError::Internal("tail callee did not enter a frame".into()).into())
+            }
+        }
+    }
     fn invoke(
         &mut self,
         callee: JsValue,
@@ -4200,7 +4273,7 @@ impl JsRuntime {
             if object
                 .properties
                 .iter()
-                .any(|p| p.key == key("valueOf") || p.key == key("toString"))
+                .any(|p| key_is(&p.key, "valueOf") || key_is(&p.key, "toString"))
             {
                 return Err(JsException::unsupported("user-defined primitive conversion in this synchronous builtin requires yielding conversion").into());
             }
@@ -5033,7 +5106,7 @@ impl JsRuntime {
                 .get_object_mut(self.function_prototype)?
                 .properties
                 .iter_mut()
-                .find(|property| property.key == key(name))
+                .find(|property| key_is(&property.key, name))
                 .expect("restricted function property");
             property.enumerable = false;
             property.configurable = true;
@@ -5068,7 +5141,7 @@ impl JsRuntime {
                 .get_object_mut(self.global_object)?
                 .properties
                 .iter_mut()
-                .find(|property| property.key == key(name))
+                .find(|property| key_is(&property.key, name))
             {
                 property.writable = false;
                 property.configurable = false;
@@ -6700,7 +6773,7 @@ impl JsRuntime {
             object
                 .properties
                 .iter_mut()
-                .find(|p| p.key == key("length"))
+                .find(|p| key_is(&p.key, "length"))
                 .ok_or_else(|| JsError::Internal("array length descriptor is absent".into()))?
                 .value = value;
         }
@@ -8116,6 +8189,11 @@ const CATCH_SCOPE: &str = "\0catch";
 fn key(text: &str) -> Vec<u16> {
     text.encode_utf16().collect()
 }
+/// `candidate == key(text)` without building the code units, for the
+/// property scans that run on every call and every function object.
+fn key_is(candidate: &Key, text: &str) -> bool {
+    matches!(candidate, Key::String(units) if units.iter().copied().eq(text.encode_utf16()))
+}
 fn pkey(text: &str) -> Key {
     Key::String(key(text))
 }
@@ -8535,7 +8613,7 @@ impl JsRuntime {
                 .get_object(*id)?
                 .properties
                 .iter()
-                .find(|p| p.key == key("lastIndex"))
+                .find(|p| key_is(&p.key, "lastIndex"))
                 .map(|p| p.value.clone())
                 .unwrap_or(JsValue::Number(0.0));
             self.number_value(&value)?.max(0.0) as usize
@@ -8659,7 +8737,7 @@ impl JsRuntime {
                     object
                         .properties
                         .iter()
-                        .any(|p| p.key == key("name") && p.value == JsValue::string(name))
+                        .any(|p| key_is(&p.key, "name") && p.value == JsValue::string(name))
                 })
             } else {
                 false
@@ -8895,7 +8973,7 @@ impl JsRuntime {
                             && object
                             .properties
                             .iter()
-                            .any(|p| p.key == key("name") && p.value == JsValue::string(name))
+                            .any(|p| key_is(&p.key, "name") && p.value == JsValue::string(name))
                     })
                 } else {
                     false

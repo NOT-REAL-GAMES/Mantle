@@ -252,6 +252,121 @@ impl Compiler<'_> {
             span,
         )
     }
+    /// HasCallInTailPosition for the operand of a `return`: whether the last
+    /// thing the expression evaluates is a call whose value it yields.
+    fn has_tail_call(e: &Expression<'_>) -> bool {
+        match e {
+            Expression::ParenthesizedExpression(v) => Self::has_tail_call(&v.expression),
+            Expression::ConditionalExpression(v) => {
+                Self::has_tail_call(&v.consequent) || Self::has_tail_call(&v.alternate)
+            }
+            Expression::LogicalExpression(v) => Self::has_tail_call(&v.right),
+            Expression::SequenceExpression(v) => {
+                v.expressions.last().is_some_and(Self::has_tail_call)
+            }
+            Expression::CallExpression(v) => {
+                !matches!(v.callee.get_inner_expression(), Expression::Super(_))
+            }
+            Expression::TaggedTemplateExpression(_) => true,
+            _ => false,
+        }
+    }
+    /// Emits `return e`. The VM makes a proper tail call of a call instruction
+    /// that the Return of its own result follows directly. A strict function
+    /// that neither suspends nor awaits therefore returns from each branch of
+    /// a conditional, logical or comma operand that ends in a call, instead of
+    /// joining the branches in one register first.
+    fn return_value(&mut self, f: &mut FunctionBuilder, e: &Expression<'_>, span: Span) -> R<()> {
+        let split = f.function.strict
+            && !f.function.generator
+            && !f.function.async_function
+            && Self::has_tail_call(e);
+        match e {
+            Expression::ParenthesizedExpression(v) if split => {
+                return self.return_value(f, &v.expression, span);
+            }
+            Expression::ConditionalExpression(v) if split => {
+                let condition = self.expr(f, &v.test)?;
+                let no = self.emit(
+                    f,
+                    I::JumpIfFalse {
+                        condition,
+                        target: 0,
+                    },
+                    span,
+                )?;
+                self.return_value(f, &v.consequent, span)?;
+                Self::patch(f, no, f.function.code.len());
+                return self.return_value(f, &v.alternate, span);
+            }
+            Expression::LogicalExpression(v) if split => {
+                let left = self.expr(f, &v.left)?;
+                match v.operator.as_str() {
+                    "??" => {
+                        // Only undefined and null select the right operand.
+                        let keep = self.nullish_skip(f, left, span)?;
+                        self.return_value(f, &v.right, span)?;
+                        Self::patch(f, keep, f.function.code.len());
+                    }
+                    "&&" => {
+                        let keep = self.emit(
+                            f,
+                            I::JumpIfFalse {
+                                condition: left,
+                                target: 0,
+                            },
+                            span,
+                        )?;
+                        self.return_value(f, &v.right, span)?;
+                        Self::patch(f, keep, f.function.code.len());
+                    }
+                    "||" => {
+                        let right = self.emit(
+                            f,
+                            I::JumpIfFalse {
+                                condition: left,
+                                target: 0,
+                            },
+                            span,
+                        )?;
+                        self.emit(f, I::Return { value: left }, span)?;
+                        Self::patch(f, right, f.function.code.len());
+                        return self.return_value(f, &v.right, span);
+                    }
+                    _ => return Err(self.err(span, "unsupported logical operator")),
+                }
+                self.emit(f, I::Return { value: left }, span)?;
+                return Ok(());
+            }
+            Expression::SequenceExpression(v) if split => {
+                let Some((last, effects)) = v.expressions.split_last() else {
+                    return Err(self.err(span, "empty sequence expression"));
+                };
+                for e in effects {
+                    self.expr(f, e)?;
+                }
+                return self.return_value(f, last, span);
+            }
+            _ => {}
+        }
+        let mut value = self.expr(f, e)?;
+        if f.function.generator && f.function.async_function {
+            // Async generator ReturnStatement awaits before creating
+            // the return completion, including before any finally.
+            let awaited = self.reg(f, span)?;
+            self.emit(
+                f,
+                I::Await {
+                    dst: awaited,
+                    value,
+                },
+                span,
+            )?;
+            value = awaited;
+        }
+        self.emit(f, I::Return { value }, span)?;
+        Ok(())
+    }
     fn patch(f: &mut FunctionBuilder, pc: usize, target: usize) {
         match &mut f.function.code[pc] {
             I::Jump { target: t }
@@ -582,8 +697,7 @@ impl Compiler<'_> {
             .body
             .as_expression()
             .ok_or_else(|| self.err(arrow.span, "unsupported arrow body"))?;
-        let value = self.expr(&mut builder, expression)?;
-        self.emit(&mut builder, I::Return { value }, arrow.span)?;
+        self.return_value(&mut builder, expression, arrow.span)?;
         self.functions[index as usize] = builder.function;
         Ok(index)
     }
@@ -1253,28 +1367,12 @@ impl Compiler<'_> {
                 }
             }
             Statement::ReturnStatement(v) => {
-                let value = if let Some(e) = &v.argument {
-                    let value = self.expr(f, e)?;
-                    if f.function.generator && f.function.async_function {
-                        // Async generator ReturnStatement awaits before creating
-                        // the return completion, including before any finally.
-                        let awaited = self.reg(f, span)?;
-                        self.emit(
-                            f,
-                            I::Await {
-                                dst: awaited,
-                                value,
-                            },
-                            span,
-                        )?;
-                        awaited
-                    } else {
-                        value
-                    }
+                if let Some(e) = &v.argument {
+                    self.return_value(f, e, span)?;
                 } else {
-                    self.constant(f, C::Undefined, span)?
-                };
-                self.emit(f, I::Return { value }, span)?;
+                    let value = self.constant(f, C::Undefined, span)?;
+                    self.emit(f, I::Return { value }, span)?;
+                }
             }
             Statement::ThrowStatement(v) => {
                 let value = self.expr(f, &v.argument)?;

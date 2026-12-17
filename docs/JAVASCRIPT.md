@@ -957,6 +957,24 @@ acquisition or stepping fails, and later arguments are skipped. Invocation uses
 the captured function without consulting mutable `call`, `apply`, `Array` or
 `push` helpers.
 
+Strict code has proper tail calls. The VM recognises one at run time: a call
+instruction whose result the next instruction returns, in a strict function that
+is no generator and not async, when no catch and no pending finally is open in its
+frame. A finally that is already running does not count, because the return
+overrides the completion it holds. The running frame is then finished before the
+callee starts, so the callee returns to that frame's caller and recursion through
+tail calls is bounded by fuel and active time, not by the limit of 128 call
+frames. The compiler supports this by returning from each branch of a conditional,
+logical or comma operand that ends in a call. Calls through `obj.f()`, spread
+arguments, tagged templates and an identifier that only spells `eval` take part;
+`new`, `super()`, optional calls and a real direct eval do not. The frame is kept,
+and the call is an ordinary one, when the callee is not an ordinary function
+running in a frame of its own (a builtin, a bound function, a Proxy, a class
+constructor, a generator or async function), and when the return has more to do
+than pass the value on: a constructor's result check, a `typeof` applied to a
+global getter's result, or native state the frame still owns. Sloppy functions
+never make tail calls.
+
 `eval(...items)` preserves direct eval's caller environment, `this` and inherited
 strictness; all arguments are evaluated even though eval consumes only the first.
 Shadowed eval remains an ordinary call, while property and comma-expression eval
