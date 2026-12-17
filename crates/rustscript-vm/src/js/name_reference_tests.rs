@@ -330,6 +330,7 @@ fn non_strict_immutable_self_binding_ignores_only_sloppy_references() {
                 mutable: false,
                 lexical: false,
                 deletable: false,
+                alias: None,
             },
         );
         let reference = vm

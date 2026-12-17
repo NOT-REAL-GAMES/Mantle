@@ -139,11 +139,9 @@ impl JsRuntime {
             "RegExp.prototype.get multiline" => regex.multiline,
             "RegExp.prototype.get sticky" => regex.sticky,
             "RegExp.prototype.get dotAll" => regex.dot_all(),
-            // These modes remain rejected by Regex::new. Their real accessors
-            // expose the admitted instance's slots; installing them adds no dialect.
-            "RegExp.prototype.get hasIndices"
-            | "RegExp.prototype.get unicode"
-            | "RegExp.prototype.get unicodeSets" => false,
+            "RegExp.prototype.get hasIndices" => regex.has_indices(),
+            "RegExp.prototype.get unicode" => regex.unicode(),
+            "RegExp.prototype.get unicodeSets" => regex.unicode_sets(),
             _ => return Err(JsError::Verification("unknown RegExp slot accessor".into()).into()),
         };
         Ok(InvocationResult::Value(JsValue::Boolean(flag)))

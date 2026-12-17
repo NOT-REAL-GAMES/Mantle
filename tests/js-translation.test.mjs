@@ -206,6 +206,7 @@ const cases = [
   ['direct eval', 'function f(){var x=40;return eval("x+2");}var result=f();'],
   ['Function constructor', 'var f=new Function("x","return x+2;");var result=f(40);'],
   ['named expression', 'var f=function rec(n){return n?rec(n-1)+1:0;};var result=f(42);'],
+  ['prototype initializer', 'var o={__proto__:{x:42}};var result=o.x;'],
 ];
 function normalized(value) {
   if(value===null)return {type:'null'};
@@ -267,9 +268,9 @@ for (const [name, setup, expected] of [
 }
 
 // These are valid JavaScript. The current compatibility lane must reject them
-// explicitly until it implements their scope/prototype semantics.
+// explicitly until it implements their scope/prototype semantics. The list is
+// empty since object-literal prototype initializers became a differential case.
 for (const [name, source, stage] of [
-  ['prototype initializer', 'var o={__proto__:{x:42}};var result=o.x;', 'compile'],
 ]) {
   test(`Unsupported JS rejects explicitly: ${name}`, {skip: !existsSync(binary) ? 'Build rustscript-js examples before differential execution' : false}, () => {
     new vm.Script(source).runInContext(vm.createContext(Object.create(null)), {timeout:250});

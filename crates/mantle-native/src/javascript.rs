@@ -559,6 +559,21 @@ impl Javascript {
                             compile(&url, &source, self.host.trust)
                         }
                         .map_err(|e| e.to_string())?;
+                        // The document loader does not fetch module graphs yet.
+                        // Refuse before any code runs instead of failing later
+                        // inside the engine's default host hooks.
+                        if let Some(module) = &program.module {
+                            if !module.requests.is_empty() {
+                                return Err(format!(
+                                    "{url}: static import module dependencies are not supported yet"
+                                ));
+                            }
+                            if module.top_level_await {
+                                return Err(format!(
+                                    "{url}: top-level await is not supported in document modules yet"
+                                ));
+                            }
+                        }
                         if script.module {
                             self.runtime.install_module(program)
                         } else {
@@ -1501,23 +1516,33 @@ impl JsHost for WebHost {
         url: &str,
         context: &rustscript_vm::js::JsEvalContext,
     ) -> Result<rustscript_vm::js::JsProgram, JsException> {
-        let source = String::from_utf16(source).map_err(|_| {
-            JsException::unsupported("dynamic source containing a lone surrogate is unsupported")
-        })?;
-        let (compiled, profile) = rustscript_js::compile_eval_context_profiled(
-            url,
-            &source,
-            self.trust,
-            context,
-            rustscript_js::CompileLimits::default(),
-        );
+        // Unpaired surrogates travel through the frontend as placeholders.
+        let trust = self.trust;
+        let ((compiled, profile), source_bytes) =
+            rustscript_js::with_dynamic_source(source, |source| {
+                (
+                    rustscript_js::compile_eval_context_profiled(
+                        url,
+                        source,
+                        trust,
+                        context,
+                        rustscript_js::CompileLimits::default(),
+                    ),
+                    source.len(),
+                )
+            })
+            .ok_or_else(|| {
+                JsException::unsupported(
+                    "dynamic source mixing unpaired surrogates with their private-use stand-ins is unsupported",
+                )
+            })?;
         let active = profile.worker_active_time;
         let phase = profile.phases.last().map(|p| p.phase);
         self.external_active_time = self.external_active_time.saturating_add(active);
         self.work_units.set(
             self.work_units
                 .get()
-                .saturating_add(source.len().div_ceil(16) as u64),
+                .saturating_add(source_bytes.div_ceil(16) as u64),
         );
         compiled.map_err(|e| match e.kind {
             rustscript_js::DiagnosticKind::Resource | rustscript_js::DiagnosticKind::Internal => {

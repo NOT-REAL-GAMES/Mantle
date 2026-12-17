@@ -108,7 +108,7 @@ impl JsRuntime {
                         )
                         .into());
                     }
-                    _ => self.object_prototype,
+                    _ => self.fallback_prototype(&new_target, self.object_prototype)?,
                 };
                 let object = self.object(ObjectKind::Ordinary, Some(prototype))?;
                 return self.invoke_guest_prepared(
@@ -318,7 +318,12 @@ impl JsRuntime {
                     // The fallback comes from GetFunctionRealm(newTarget),
                     // which throws for a revoked Proxy.
                     self.proxy_function_realm(arg(3))?;
-                    arg(2)
+                    match arg(2) {
+                        JsValue::Object(fallback) => {
+                            JsValue::Object(self.fallback_prototype(&arg(3), fallback)?)
+                        }
+                        fallback => fallback,
+                    }
                 }
             },
             "ordinary" | "error" => {
@@ -450,7 +455,7 @@ impl JsRuntime {
                 if !matches!(self.get_object(id)?.kind, ObjectKind::RegExp(_)) {
                     return Err(invalid().into());
                 }
-                if source.len() > 4096 {
+                if source.len() > crate::js::regexp::MAX_SOURCE_UNITS {
                     return Err(JsError::Resource(
                         "regular expression source limit exceeded".into(),
                     )
@@ -459,6 +464,7 @@ impl JsRuntime {
                 self.charge_category((source.len() + flags.len()) as u64, ChargeKind::Regex)?;
                 self.charge_bytes((source.len() + flags.len()) * 2 + source.len() * 16 + 4096)?;
                 let regex = Regex::new(source.to_vec(), &flags)?;
+                self.charge_bytes(regex.heap_bytes() - (source.len() * 16 + 4096))?;
                 self.get_object_mut(id)?.kind = ObjectKind::RegExp(regex);
                 // Fresh, unpublished RegExpAlloc owns nonconfigurable writable
                 // lastIndex; no guest can have replaced it during conversion.

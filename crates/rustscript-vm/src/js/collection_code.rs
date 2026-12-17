@@ -61,7 +61,7 @@ impl JsRuntime {
                 let map = operation == "constructMap";
                 c.constant(11, C::Boolean(map));
                 get(&mut c, 7, 0, "prototype");
-                c.native(7, "prototype", &[7, 11]);
+                c.native(7, "prototype", &[7, 11, 0]);
                 c.native(0, "new", &[11, 7]);
                 c.binary(40, B::StrictEqual, 1, 3);
                 let not_undefined = c.unless(40);

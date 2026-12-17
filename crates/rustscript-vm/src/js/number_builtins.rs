@@ -202,6 +202,9 @@ impl JsRuntime {
             JsValue::Symbol(_) => {
                 return Err(JsException::type_error("cannot convert a Symbol to a number").into());
             }
+            JsValue::BigInt(_) => {
+                return Err(JsException::type_error("cannot convert a BigInt to a number").into());
+            }
             _ => {
                 return Err(JsError::Verification(
                     "numeric parser radix was not converted to a primitive".into(),
