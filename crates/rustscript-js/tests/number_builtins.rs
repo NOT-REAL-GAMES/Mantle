@@ -545,3 +545,54 @@ fn long_primitive_string_numeric_conversion_is_metered_across_consumers() {
         assert_eq!(vm.get_global("finalized"), JsValue::Boolean(false));
     }
 }
+
+#[test]
+fn number_formatting_rounds_exact_ties_up_and_validates_in_specified_order() {
+    check(
+        r#"
+var range=0;
+try{(1).toFixed(101);}catch(e){range+=e instanceof RangeError;}
+try{(1).toExponential(-1);}catch(e){range+=e instanceof RangeError;}
+try{(1).toPrecision(0);}catch(e){range+=e instanceof RangeError;}
+try{(1).toString(37);}catch(e){range+=e instanceof RangeError;}
+try{(1).toString(1);}catch(e){range+=e instanceof RangeError;}
+var result=range===5 &&
+ (0.5).toFixed(0)==='1' && (2.5).toFixed(0)==='3' && (1.005).toFixed(2)==='1.00' &&
+ (-1.5).toFixed(0)==='-2' && (1e21).toFixed(2)==='1e+21' && (0).toFixed(2)==='0.00' &&
+ (123456).toExponential(2)==='1.23e+5' && (123456).toExponential()==='1.23456e+5' &&
+ (0).toExponential()==='0e+0' && NaN.toExponential(1000)==='NaN' &&
+ (123.456).toPrecision(4)==='123.5' && (0.0000001234).toPrecision(2)==='1.2e-7' &&
+ (123456).toPrecision(2)==='1.2e+5' && (1.25).toPrecision()==='1.25' &&
+ Infinity.toPrecision(1000)==='Infinity' &&
+ (255).toString(16)==='ff' && (0.5).toString(2)==='0.1' && (-0.75).toString(4)==='-0.3' &&
+ NaN.toString(2)==='NaN' && (-Infinity).toString(36)==='-Infinity' &&
+ Math.pow(2,70).toString(16)==='400000000000000000' &&
+ Number.prototype.toExponential.length===1 && Number.prototype.toPrecision.length===1;
+"#,
+    );
+}
+
+#[test]
+fn math_additions_keep_signed_zero_integer_and_special_value_results() {
+    check(
+        r#"
+function neg(v){return v===0 && 1/v===-Infinity;}
+function pos(v){return v===0 && 1/v===Infinity;}
+var result=
+ Math.clz32(1)===31 && Math.clz32(0)===32 && Math.clz32(-1)===0 && Math.clz32(4294967296)===32 &&
+ Math.imul(0xffffffff,5)===-5 && Math.imul(2,4)===8 && Math.imul.length===2 &&
+ Math.fround(5.5)===5.5 && Math.fround(5.05)!==5.05 && Math.f16round(1.337)===1.3369140625 &&
+ Math.hypot()===0 && Math.hypot(3,4)===5 && Math.hypot(NaN,Infinity)===Infinity && Math.hypot.length===2 &&
+ Math.cbrt(27)===3 && neg(Math.cbrt(-0)) && Math.log2(8)===3 && Math.log1p(0)===0 && Math.expm1(0)===0 &&
+ neg(Math.asinh(-0)) && neg(Math.sinh(-0)) && neg(Math.tanh(-0)) && neg(Math.atanh(-0)) &&
+ Math.cosh(0)===1 && Math.acosh(1)===0 && Math.acosh(0)!==Math.acosh(0) && Math.tanh(Infinity)===1 &&
+ neg(Math.round(-0)) && neg(Math.round(-0.5)) && Math.round(0.49999999999999994)===0 && Math.round(2.5)===3 &&
+ neg(Math.min(0,-0)) && pos(Math.max(-0,0)) &&
+ Math.pow(1,NaN)!==Math.pow(1,NaN) && Math.pow(-1,Infinity)!==Math.pow(-1,Infinity) &&
+ (1)**NaN!==(1)**NaN && (-1)**-Infinity!==(-1)**-Infinity && 2**10===1024;
+var order='';
+Math.hypot({valueOf(){order+='a';return 3;}},{valueOf(){order+='b';return 4;}});
+result=result && order==='ab';
+"#,
+    );
+}

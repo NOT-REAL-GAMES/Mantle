@@ -529,6 +529,10 @@ impl Walk {
             }
             1 => {
                 frame.value = input;
+                if vm.is_proxy(&frame.value) {
+                    frame.stage = 5;
+                    return vm.proxy_json_request("jsonShape", frame.value.clone(), true);
+                }
                 if is_object(&frame.value) {
                     if let JsValue::Object(id) = frame.value
                         && let ObjectKind::Array(length) = vm.get_object(id)?.kind
@@ -546,6 +550,12 @@ impl Walk {
                 } else {
                     frame.keys[frame.index - 1].clone()
                 };
+                if vm.is_proxy(&frame.value) {
+                    // [[Delete]] and CreateDataProperty run the Proxy's traps;
+                    // their Boolean results are ignored, abrupt ones are not.
+                    frame.stage = 6;
+                    return vm.proxy_json_update(frame.value.clone(), name, input);
+                }
                 if matches!(input, JsValue::Undefined) {
                     vm.delete(&frame.value, &name.into(), host)?;
                 } else {
@@ -560,6 +570,13 @@ impl Walk {
                 }
                 return self.step(vm, input, reviver, host);
             }
+            5 => {
+                let (length, keys) = vm.proxy_json_shape(&input)?;
+                frame.length = length;
+                frame.keys = keys;
+                frame.stage = 2;
+            }
+            6 => frame.stage = 2,
             _ => unreachable!(),
         }
         let frame = self.frames.last_mut().expect("reviver frame");

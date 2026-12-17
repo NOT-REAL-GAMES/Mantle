@@ -117,6 +117,15 @@ impl JsRuntime {
         let utc = self.builtin("Date.prototype.toUTCString")?;
         self.hidden(self.date_prototype, "toUTCString", utc.clone())?;
         self.hidden(self.date_prototype, "toGMTString", utc)?;
+        // Annex B: trimLeft and trimRight are the trimStart and trimEnd
+        // function objects themselves, not copies.
+        for (alias, name) in [("trimLeft", "trimStart"), ("trimRight", "trimEnd")] {
+            let function = self
+                .descriptor(self.string_prototype, &pkey(name))?
+                .ok_or_else(|| JsError::Verification("missing String trim intrinsic".into()))?
+                .value;
+            self.hidden(self.string_prototype, alias, function)?;
+        }
         Ok(())
     }
     pub(super) fn is_legacy_builtin(name: &str) -> bool {

@@ -325,18 +325,30 @@ impl JsRuntime {
             "[[content.replaceFinish]]" => {
                 let text = self.coerce_units(&arg(0))?;
                 let matches = self.content_matches(&arg(1), &text)?;
+                let regex = self.regex(&arg(1));
                 if self.is_callable(&arg(2)) {
-                    return self.content_replace_callback(text, matches, arg(2), destination, host);
+                    return self.content_replace_callback(
+                        text,
+                        matches,
+                        regex,
+                        arg(2),
+                        destination,
+                        host,
+                    );
                 }
                 {
                     let replacement = self.coerce_units(&arg(2))?;
-                    self.content_replace_text(&text, &matches, &replacement)?
+                    self.content_replace_text(&text, &matches, regex.as_ref(), &replacement)?
                 }
             }
             "[[content.callbackArgs]]" => {
                 let captures = self.array_values(&arg(0), host)?;
                 let mut values = captures.into_iter().map(Some).collect::<Vec<_>>();
                 values.extend([Some(arg(1)), Some(arg(2))]);
+                // A pattern with named groups also passes its groups object.
+                if !matches!(arg(3), JsValue::Undefined) {
+                    values.push(Some(arg(3).clone()));
+                }
                 self.content_array(values)?
             }
             _ => return Err(JsError::Internal("unknown component builtin".into()).into()),
@@ -823,6 +835,7 @@ impl JsRuntime {
         &mut self,
         text: &[u16],
         matches: &[Match],
+        regex: Option<&Regex>,
         replacement: &[u16],
     ) -> ResultValue {
         let mut output = Vec::new();
@@ -842,6 +855,16 @@ impl JsRuntime {
                         39 => Some(&text[matched.end..]),
                         _ => None,
                     };
+                    if *next == 60
+                        && let Some((capture, consumed)) =
+                            regexp_results::named_reference(regex, matched, replacement, i)
+                    {
+                        if let Some((a, b)) = capture {
+                            self.content_extend(&mut output, &text[a..b])?;
+                        }
+                        i += consumed;
+                        continue;
+                    }
                     if let Some(slice) = slice {
                         self.content_extend(&mut output, slice)?;
                         i += 2;
@@ -894,6 +917,7 @@ impl JsRuntime {
         &mut self,
         text: Arc<[u16]>,
         matches: Vec<Match>,
+        regex: Option<Regex>,
         callback: JsValue,
         destination: Option<u16>,
         host: &mut impl JsHost,
@@ -903,6 +927,13 @@ impl JsRuntime {
         for matched in matches {
             self.content_output_admit(matched.start - cursor)?;
             let prefix = JsValue::utf16(text[cursor..matched.start].to_vec());
+            let groups = match &regex {
+                Some(regex) => self.regex_groups(regex, &matched, |vm, _, (a, b)| {
+                    vm.content_output_admit(b - a)?;
+                    Ok(JsValue::utf16(text[a..b].to_vec()))
+                })?,
+                None => JsValue::Undefined,
+            };
             let mut captures = Vec::new();
             for capture in matched.captures {
                 captures.push(Some(if let Some((a, b)) = capture {
@@ -917,6 +948,7 @@ impl JsRuntime {
                 Some(prefix),
                 Some(captures),
                 Some(JsValue::Number(matched.start as f64)),
+                Some(groups),
             ])?;
             entries.push(Some(entry));
             cursor = matched.end;
@@ -990,7 +1022,9 @@ impl JsRuntime {
         c.add(13, 13, 17);
         c.get(17, 16, 9);
         c.get(18, 16, 10);
-        c.call(17, 4, 7, &[17, 18, 3]);
+        c.constant(19, C::Number(3.0));
+        c.get(19, 16, 19);
+        c.call(17, 4, 7, &[17, 18, 3, 19]);
         c.call(17, 5, 0, &[7, 17]);
         c.call(17, 6, 7, &[17, 12]);
         c.emit(I::PrimitiveToString { dst: 17, value: 17 });
@@ -1014,7 +1048,7 @@ impl JsRuntime {
             .map(str::to_owned)
             .into(),
             c.0,
-            19,
+            20,
         )
     }
 }
